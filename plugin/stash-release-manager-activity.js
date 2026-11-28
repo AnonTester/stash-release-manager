@@ -600,8 +600,10 @@
           onClick: (e) => {
             confirmInline(e.currentTarget,
               wantedElsewhere
-                ? `The file is "${known.title || known.id}", which is on your ${known.list === 'upgrade' ? 'upgrade list' : 'wishlist'}. Move it to the recycle bin anyway, blocklist the download and put "${r.title}" back on the wishlist?`
-                : `Move the wrong file for "${r.title}" to the recycle bin, blocklist that download, and put the scene back on the wishlist for a new search?`,
+                ? `The file is "${known.title || known.id}", which is on your ${known.list === 'upgrade' ? 'upgrade list' : 'wishlist'}. Move it to the recycle bin anyway, blocklist the download and ${r.upgrade_of ? `keep the upgrade of "${r.title}" wanted` : `put "${r.title}" back on the wishlist`}?`
+                : r.upgrade_of
+                  ? `Move the wrong download for "${r.title}" to the recycle bin and blocklist it? Your file in the library stays, the upgrade is wanted again.`
+                  : `Move the wrong file for "${r.title}" to the recycle bin, blocklist that download, and put the scene back on the wishlist for a new search?`,
               async () => {
                 fixStatus.textContent = ' fixing...';
                 try {
@@ -650,9 +652,35 @@
             }
           },
         });
+        // An UPGRADE download replaces a library file: the question names both files first, and says so when the new one is shorter.
+        const upgradeQuestion = async () => {
+          const cmp = await window.SRW.runOp('releases_upgrade_compare', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
+          if (cmp.error) throw new Error(cmp.error);
+          const clock = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}` : '?');
+          const fmt = (f) => (f ? `${f.width}x${f.height}, ${clock(Math.round(f.duration || 0))} min, ${f.size ? `${(f.size / 1e9).toFixed(2)} GB` : '? GB'}` : 'not in Stash');
+          const missing = cmp.old && cmp.new ? Math.round((cmp.old.duration || 0) - (cmp.new.duration || 0)) : 0;
+          const warning = missing > 30 ? `WARNING: the new file is ${clock(missing)} min SHORTER than yours. ` : '';
+          return `${warning}Replace your file of "${r.title}" with this download? Yours: ${fmt(cmp.old)}. New: ${fmt(cmp.new)}. `
+            + 'The old file goes to the recycle bin; rating, markers and play history stay with the scene.';
+        };
+        // Asks (upgrades: after fetching both files' numbers), then runs `action`.
+        const askConfirm = async (button, question, action, options) => {
+          if (!r.upgrade_of) { confirmInline(button, question, action, options); return; }
+          button.disabled = true;
+          fixStatus.textContent = ' comparing the files...';
+          try {
+            const upgradeText = await upgradeQuestion();
+            fixStatus.textContent = '';
+            button.disabled = false;
+            confirmInline(button, upgradeText + (options && options.suffix ? ` ${options.suffix}` : ''), action, { ...options, danger: true });
+          } catch (err) {
+            button.disabled = false;
+            fixStatus.textContent = ` error: ${err.message}`;
+          }
+        };
         const confirmBtn = window.SRW.iconButton('button', 'faCheck', 'File is correct', {
           title: 'The video IS this scene (e.g. a re-cut nobody registered a fingerprint for): keep the file and count it as imported',
-          onClick: (e) => confirmInline(e.currentTarget,
+          onClick: (e) => askConfirm(e.currentTarget,
             `Keep the file for "${r.title}" although it doesn't match the fingerprints? The scene gets this release's metadata and counts as imported.`,
             async () => {
               fixStatus.textContent = ' applying...';
@@ -670,7 +698,7 @@
         if (r.provider === 'stashdb' && uploadEnabled) { // hidden while submitting is off (Settings > Schedule & Import)
           uploadBtn = window.SRW.iconButton('button', 'faCloudArrowUp', 'Correct + submit to StashDB', {
             title: 'Like "File is correct", and the fingerprints of the file are submitted to StashDB (public, cannot be undone)',
-            onClick: (e) => confirmInline(e.currentTarget,
+            onClick: (e) => askConfirm(e.currentTarget,
               `Keep the file for "${r.title}" AND submit its fingerprints to StashDB? That is public and cannot be undone.`,
               async () => {
                 fixStatus.textContent = ' applying...';
@@ -681,7 +709,7 @@
                 if (result.submit_error) window.SRW.notify('Submit to StashDB', `The file is confirmed, but the submission failed: ${result.submit_error}`, 'error');
                 else window.SRW.notify('File is correct', `"${r.title}" is imported and its fingerprints were submitted to StashDB.`, 'success');
                 if (onChanged) onChanged();
-              }, { danger: true }),
+              }, { danger: true, suffix: 'The fingerprints are also submitted to StashDB: public, cannot be undone.' }),
           });
         }
         // Which scene the wrong file really is (v0.260.0): found at the mismatch (older rows: "Which scene is it?"). On the wishlist -> the file can be used for it.
@@ -693,9 +721,12 @@
         const listName = (l) => (l === 'wishlist' ? 'your wishlist' : l === 'upgrade' ? 'your upgrade list' : '');
         if (found) {
           const where = found.list ? ` — which is on ${listName(found.list)}${found.list === 'upgrade' ? ' (not placed automatically)' : ''}.` : ' — not one you are looking for.';
-          foundNote.textContent = found.source === 'name'
-            ? `The release name looks like the scene "${found.title || found.id}"${found.list ? `, which is on ${listName(found.list)}` : ''} — the hashes of the file do not confirm it.`
-            : `The file is the scene "${found.title || found.id}"${where}` + (found.source === 'known' ? ' (same hashes as a release we already know)' : '');
+          // The scene's name opens it at the provider (stash-box), its studio is named next to it -- the same title can belong to another studio.
+          const sceneLink = () => el('a', { href: sceneUrl(r.provider, found.id), target: '_blank', rel: 'noopener noreferrer', textContent: `"${found.title || found.id}"` });
+          const studioPart = found.studio ? ` (${found.studio})` : '';
+          foundNote.replaceChildren(...(found.source === 'name'
+            ? ['The release name looks like the scene ', sceneLink(), studioPart + (found.list ? `, which is on ${listName(found.list)}` : '') + ' — the hashes of the file do not confirm it.']
+            : ['The file is the scene ', sceneLink(), studioPart + where + (found.source === 'known' ? ' (same hashes as a release we already know)' : '')]));
         } else if (check && check.checked) {
           foundNote.textContent = `Checked ${check.checked}: no other scene is known for this file (provider and our own records). `
             + (check.name_fits === true ? 'The release name fits this scene, so this is probably an encode nobody has registered — "File is correct" keeps it.'
