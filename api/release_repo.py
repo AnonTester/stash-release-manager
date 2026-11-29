@@ -74,6 +74,8 @@ def tags_text(tags):
 _GENDER_LETTER = {"MALE": "B", "FEMALE": "G", "TRANSGENDER_MALE": "T", "TRANSGENDER_FEMALE": "T", "INTERSEX": "T", "NON_BINARY": "T"}
 _LETTER_ORDER = "BGT?"
 PAIRING_GROUP_FROM = 5
+PAIRING_NONE = "(none)"  # filter value: the provider lists no cast ('' in the table)
+PAIRING_UNREAD = "(unread)"  # filter value: the cast was never read (NULL)
 
 
 def pairing_code(performers):
@@ -281,7 +283,7 @@ _DAY_EXPR = "COALESCE(release.scene_date, substr(release.scene_created, 1, 10))"
 
 def query_releases(db, statuses=("new",), q="", search_description=False, entity_type=None, vr=None,
                    providers=None, date_from=None, date_until=None, page=1, per_page=100, ids_only=False, light=False,
-                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None):
+                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None, pairing=None):
     """Server-side filtered + paged release listing (2026-09-26, List view
     paging -- replaces loading up to list_view_limit rows and filtering
     in the browser). Filters apply per release ROW, exactly like the old
@@ -301,7 +303,8 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     provider id). `late_addition`: True/False to show only / hide
     back-catalogue additions (see watcher._is_late_addition()). `order`:
     'day' (scene day, newest first -- default), 'handoff' (newest
-    hand-off first, for the wishlist section) or 'imported'. `upgrades`: 'only' / 'hide' rows that replace a library file (release.upgrade_of)."""
+    hand-off first, for the wishlist section) or 'imported'. `upgrades`: 'only' / 'hide' rows that replace a library file (release.upgrade_of).
+    `pairing`: one scene pairing ('B/G' ...), PAIRING_NONE (the provider lists no cast) or PAIRING_UNREAD (cast never read)."""
     where = [f"release.status IN ({','.join('?' * len(statuses))})"]
     params = list(statuses)
     if "dismissed" in statuses and len(statuses) > 1:  # "Show dismissed" next to other statuses (v0.253.8): releases of a hidden studio stay hidden
@@ -340,6 +343,11 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     if late_addition is not None:
         where.append("release.late_addition = ?")
         params.append(1 if late_addition else 0)
+    if pairing == PAIRING_UNREAD:
+        where.append("release.cast_pairing IS NULL")
+    elif pairing:
+        where.append("release.cast_pairing = ?")
+        params.append("" if pairing == PAIRING_NONE else pairing)
     if date_from:
         where.append(f"{_DAY_EXPR} >= ?")
         params.append(date_from)
@@ -388,6 +396,21 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     if light:  # v0.249.8: only what decides how a Calendar card looks -- the page compares this with what it shows before it asks for the full rows
         return {"total": total, "rows": [{k: r[k] for k in LIGHT_KEYS if k in r.keys()} for r in rows]}
     return {"total": total, "rows": [_listed(r) for r in rows]}
+
+
+def pairing_counts(db, statuses, entities):
+    """{pairing: number of scenes} of these watched entities' releases in these statuses, for the pairing filter's drop-down. The other
+    filters do not count: the drop-down shows what the list holds. PAIRING_NONE / PAIRING_UNREAD stand for '' and NULL."""
+    pairs = [(t, i) for t, i in entities or [] if t in ("studio", "performer") and i]
+    if not pairs or not statuses:
+        return {}
+    sql = f"""SELECT cast_pairing AS code, COUNT(DISTINCT provider || '|' || scene_stashdb_id) AS n FROM release
+              WHERE status IN ({','.join('?' * len(statuses))})
+                AND ({' OR '.join('(entity_type = ? AND entity_stashdb_id = ?)' for _ in pairs)})
+              GROUP BY cast_pairing"""
+    with db.connect() as conn:
+        rows = conn.execute(sql, list(statuses) + [v for pair in pairs for v in pair]).fetchall()
+    return {PAIRING_UNREAD if r["code"] is None else r["code"] or PAIRING_NONE: r["n"] for r in rows}
 
 
 LIGHT_KEYS = ("provider", "scene_stashdb_id", "entity_type", "entity_stashdb_id", "status", "last_search_result", "download_job_id", "is_vr",

@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.263.0';
+  const PLUGIN_VERSION = '0.263.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2507,12 +2507,21 @@
   // filterLocally(items, f, fields) applies it in the browser.
   // Scene pairing (v0.182.0): release.cast_pairing -- 'B/G', 'G/G' ... ; '' = the provider lists no cast (filter key PAIRING_NONE).
   const PAIRING_NONE = '(none)';
+  const PAIRING_UNREAD = '(unread)'; // the cast was never read
   // [{key, label, count}] for the filter's drop-down, most frequent first, from the rows' cast_pairing (null = not read: not counted).
   function pairingOptionsFor(items) {
     const counts = new Map();
     items.forEach((r) => { if (r.cast_pairing != null) counts.set(r.cast_pairing, (counts.get(r.cast_pairing) || 0) + 1); });
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([code, count]) => ({ key: code === '' ? PAIRING_NONE : code, label: code === '' ? 'No cast listed' : code, count }));
+  }
+
+  // The same drop-down for a list the SERVER pages (v0.263.1): from releases_query's `pairings` {code: scenes}; "none" and "not read" come last.
+  function pairingOptionsFromCounts(counts) {
+    const last = { [PAIRING_NONE]: 'No cast listed', [PAIRING_UNREAD]: 'Cast not read' };
+    return Object.entries(counts || {})
+      .sort((a, b) => Number(a[0] in last) - Number(b[0] in last) || b[1] - a[1] || a[0].localeCompare(b[0]))
+      .map(([code, count]) => ({ key: code, label: last[code] || code, count }));
   }
 
   // [{name, count}] of the performers in these scenes (cast_names '|A|B|'), most scenes first; `exclude` = the page's own performer.
@@ -2559,6 +2568,7 @@
       date_until: f.dateUntil || null,
       late_addition: f.late === 'all' ? null : f.late === 'only',
       upgrades: f.upgrades === 'all' ? null : f.upgrades,
+      pairing: f.pairing || null,
     };
   }
 
@@ -2791,7 +2801,7 @@
       if (state.upgrades !== 'all' && filters.includes('upgrades')) add(state.upgrades === 'only' ? 'Only upgrades' : 'Hide upgrades', () => { state.upgrades = 'all'; });
       if (state.late !== 'all' && filters.includes('late')) add(state.late === 'only' ? 'Added late' : 'Not added late', () => { state.late = 'all'; });
       if (state.cast && state.cast.trim() && filters.includes('cast')) add(`With ${state.cast.trim()}`, () => { state.cast = ''; });
-      if (state.pairing && filters.includes('pairing')) add(`Pairing ${label([[PAIRING_NONE, 'none listed']], state.pairing)}`, () => { state.pairing = ''; });
+      if (state.pairing && filters.includes('pairing')) add(`Pairing ${label([[PAIRING_NONE, 'none listed'], [PAIRING_UNREAD, 'not read']], state.pairing)}`, () => { state.pairing = ''; });
       if ((state.dateFrom || state.dateUntil) && filters.includes('dates')) {
         add(`${state.dateFrom || '…'} – ${state.dateUntil || '…'}`, () => { state.dateFrom = ''; state.dateUntil = ''; });
       }
@@ -3301,6 +3311,14 @@
       state,
       reload: () => load(page, true),
       reset: () => load(1),
+      // New choices for the pairing filter; a bar that is already there is built again only when they differ.
+      setPairingOptions(options) {
+        const chosen = state.pairing; // stays choosable (with 0) when its last scene left the list
+        const next = !chosen || options.some((o) => o.key === chosen) ? options : [...options, { key: chosen, label: chosen, count: 0 }];
+        if (JSON.stringify(next) === JSON.stringify(state.pairingOptions)) return;
+        state.pairingOptions = next;
+        if (barShown) mountBar();
+      },
       patchItems,
       softReload,
       // Read the shown page again: quietly (drawn only when it differs) for a list that keeps its pages, as reload() for the others.
@@ -3515,7 +3533,7 @@
     watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
-    buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, castOptionsFor, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
+    buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,

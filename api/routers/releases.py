@@ -125,7 +125,7 @@ def query(body: dict):
     Calendar's one-month view (2026-09-26), see
     release_repo.query_releases() for the parameters."""
     providers = body.get("providers")
-    return _add_studio_local_ids(release_repo.query_releases(
+    result = _add_studio_local_ids(release_repo.query_releases(
         _db, statuses=tuple(body.get("statuses") or ["new"]), q=body.get("q") or "",
         search_description=bool(body.get("search_description")), search_tags=bool(body.get("search_tags")), entity_type=body.get("entity_type"),
         vr=body.get("vr"), providers=list(providers) if providers is not None else None,
@@ -136,7 +136,12 @@ def query(body: dict):
         late_addition=body.get("late_addition"),
         order=body.get("order") or "day",
         upgrades=body.get("upgrades") if body.get("upgrades") in ("only", "hide") else None,
+        pairing=body.get("pairing") or None,
     ))
+    if body.get("with_pairings") and body.get("entities") is not None:  # the entity page's pairing filter (v0.263.1)
+        result["pairings"] = release_repo.pairing_counts(_db, [s for s in body.get("statuses") or ["new"] if s != "dismissed"],
+                                                         [tuple(e) for e in body["entities"]])
+    return result
 
 
 def _eta(seconds):
