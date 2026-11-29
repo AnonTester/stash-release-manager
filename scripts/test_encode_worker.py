@@ -37,6 +37,8 @@ def clip(name):
     return p
 
 done = threading.Event(); fi.on_encode_done = done.set
+from routers import convert_api  # a worker asking for work is also offered Convert jobs
+convert_api.init_convert_router(DB, lambda: None, lambda p: p, lambda p: None)
 app = FastAPI(); ew.init_encode_worker_router(DB); app.include_router(ew.router)
 with socket.socket() as s: s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
@@ -119,7 +121,7 @@ check("a silent worker loses the job to the next one", eq.get("stashdb", "w4")["
 # 6. the check of a worker's result runs in the background: the worker's /done must not wait for it (a NAS needs minutes to decode)
 import time as _time
 orig_verify = tc.verify_output
-tc.verify_output = lambda dst, info: (_time.sleep(2), "boom")[1]
+tc.verify_output = lambda dst, info, **kw: (_time.sleep(2), "boom")[1]
 eq.add(DB, "stashdb", "w6", src, {"width": 3840, "height": 2160, "duration": 3})
 eq.claim_remote("pcC")
 t0 = _time.time()

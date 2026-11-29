@@ -6,6 +6,11 @@ import json
 import sys
 import zipfile
 
+
+if len(sys.argv) < 3:  # needs a running sidecar: not part of the unattended test run
+    print("skipped: needs a running sidecar -- venv/bin/python scripts/test_upload.py ws://localhost:6964 <export zip>")
+    sys.exit(0)
+
 import websockets
 
 URL, GOOD = sys.argv[1].rstrip("/") + "/transfer/upload", sys.argv[2]

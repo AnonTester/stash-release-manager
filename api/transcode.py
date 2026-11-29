@@ -146,6 +146,31 @@ def build_command(src, dst, info, quality, use_hw, codec="h265", preset="fast"):
     return cmd
 
 
+def readable_seconds(path, timeout=900):
+    """How many seconds of video the file really HOLDS: every video packet is read and its duration added up, nothing is decoded (seconds even
+    for a long file). The length in a file's header can be wrong in both directions (found 2026-11-29 on old MPEG-1 and AVI files: 90 s in
+    the header, 930 s of video). None when it can't be told (unreadable, or too many packets carry no duration)."""
+    try:
+        res = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=duration_time", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=timeout)
+    except Exception:  # noqa: BLE001
+        logger.exception("transcode.readable_seconds: ffprobe failed for %s", path)
+        return None
+    total, known, unknown = 0.0, 0, 0
+    for line in res.stdout.splitlines():
+        value = line.split(",")[0].strip()
+        if not value:
+            continue
+        try:
+            total += float(value)
+            known += 1
+        except ValueError:
+            unknown += 1
+    if res.returncode != 0 or not known or unknown > known / 20:
+        return None
+    return total
+
+
 def decode_problem(path, timeout_hours=2, progress=None, duration=None):
     """None when ffmpeg decodes the whole video (and the first audio track) without an error, else the first error line. A hardware encoder can
     report success and still write a broken stream (found 2026-10-17: a VAAPI encode on a GPU that hangs, "CABAC_MAX_BIN" in every other frame).

@@ -570,6 +570,8 @@ def main():
         result = _get(sidecar_url, f"/maintenance/convert/history?status={args.get('status') or 'done'}", timeout=30)
     elif mode == "convert_refresh":
         result = _post(sidecar_url, "/maintenance/convert/refresh", {}, timeout=300)
+    elif mode == "convert_check_length":
+        result = _post(sidecar_url, "/maintenance/convert/check-length", {"id": args.get("id")}, timeout=900)
     elif mode in ("convert_queue", "convert_cancel", "convert_dismiss"):
         body = {"ids": args.get("ids") or []}
         if mode == "convert_dismiss":

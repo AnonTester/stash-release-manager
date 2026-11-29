@@ -7,7 +7,7 @@ class Db:
     def __init__(self):
         self.c = sqlite3.connect(":memory:"); self.c.row_factory = sqlite3.Row
         self.c.execute("""CREATE TABLE duration_check (scene_id TEXT PRIMARY KEY, file_path TEXT, file_size INTEGER, scene_title TEXT DEFAULT '',
-            provider TEXT, provider_scene_id TEXT, file_sec REAL, provider_sec REAL, status TEXT DEFAULT 'checked', checked_at TEXT DEFAULT '')""")
+            provider TEXT, provider_scene_id TEXT, file_sec REAL, provider_sec REAL, status TEXT DEFAULT 'checked', checked_at TEXT DEFAULT '', in_group INTEGER NOT NULL DEFAULT 0)""")
     def connect(self):
         c = self.c
         class Ctx:

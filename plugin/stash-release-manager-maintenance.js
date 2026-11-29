@@ -3336,6 +3336,11 @@
     const ACTIVE = ['queued', 'running', 'verifying', 'replacing'];
     const fmtGb = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
     const fmtMin = (sec) => (sec ? `${Math.round(sec / 60)} min` : '?');
+    // Why a failed file failed (the sidecar's error_kind), for the filter of the "Failed" list.
+    const KINDS = [['length', 'Length differs'], ['broken', 'ffmpeg error / damaged'], ['invisible', 'Not visible to the worker'], ['other', 'Other']];
+    const kindSelect = el('select', { title: 'Why the conversion failed', hidden: true }, [el('option', { value: '', textContent: 'All errors' }),
+      ...KINDS.map(([k, t]) => el('option', { value: k, textContent: t }))]);
+    let firstLoad = true;
     let rows = [];
     let history = { done: [], dismissed: [] };
     let counts = { done: 0, dismissed: 0 };
@@ -3357,7 +3362,8 @@
     const pool = () => {
       const st = stateSelect.value;
       const base = st === 'done' ? history.done : st === 'dismissed' ? history.dismissed : rows;
-      return base.filter((c) => stateOf(c) === st && (!modeSelect.value || c.mode === modeSelect.value));
+      return base.filter((c) => stateOf(c) === st && (!modeSelect.value || c.mode === modeSelect.value)
+        && (st !== 'failed' || !kindSelect.value || c.error_kind === kindSelect.value));
     };
     const sorted = () => {
       const def = SORTS.find((x) => x[0] === sortSelect.value);
@@ -3378,6 +3384,7 @@
       const matching = sorted();
       allLink.textContent = selected.size < matching.length ? `Select all ${matching.length} matching` : '';
       bulk.hidden = selected.size === 0;
+      lengthBtn.hidden = !selectedRows().some((c) => c.status === 'failed' && c.error_kind === 'length');
       pageBox.checked = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
     }
     const selectedRows = () => pool().filter((c) => selected.has(c.id));
@@ -3398,6 +3405,29 @@
       onClick: (e) => confirmInline(e.currentTarget,
         `Convert ${estimate(selectedRows())}? The scene stays, the converted file joins it and the old file goes to the recycle bin. Needs an encode worker.`,
         () => bulkOp('convert_queue', [...selected], (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; })) });
+    // "Check length": for every file that failed on its length, one after the other, the sidecar counts what the source really holds. Where that
+    // is what the converted file had, it is queued again with that length; the others stay failed, with the finding on the row.
+    const LENGTH_QUESTION = 'Where the source really holds as much video as the converted file had, it is converted again and accepted with that length (the old file then goes to the recycle bin). The others stay failed.';
+    async function checkLengths(targets) {
+      let queued = 0; let kept = 0; const errors = [];
+      for (let i = 0; i < targets.length; i += 1) {
+        window.SRW.setBusy(status, `measuring ${i + 1} of ${targets.length}…`);
+        try {
+          const r = await window.SRW.runOp('convert_check_length', { id: targets[i].id });
+          if (r.error) errors.push(r.error); else if (r.queued) queued += 1; else kept += 1;
+        } catch (err) { errors.push(err.message); }
+      }
+      status.textContent = '';
+      selected.clear();
+      await load();
+      notify('Convert', `${queued} file(s) queued again, ${kept} not accepted${errors.length ? `, ${errors.length} could not be checked (${errors[0]})` : ''}.`,
+        errors.length ? 'error' : 'success');
+    }
+    const lengthBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Check length & convert', title: 'For the selected files that failed on their length: measure the source',
+      onClick: (e) => {
+        const targets = selectedRows().filter((c) => c.status === 'failed' && c.error_kind === 'length');
+        confirmInline(e.currentTarget, `Measure ${targets.length} source file(s)? ${LENGTH_QUESTION}`, () => checkLengths(targets));
+      } });
     const cancelBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Cancel', title: 'Take the selected queued / running files out of the queue (a running conversion is stopped)',
       onClick: () => bulkOp('convert_cancel', [...selected], (r) => `${r.cancelled} file(s) taken out of the queue`) });
     const dismissBtn = el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit', textContent: 'Dismiss', title: 'Keep these files as they are; they leave the list',
@@ -3406,10 +3436,12 @@
     const restoreBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Restore', title: 'Offer the selected dismissed files again',
       onClick: async () => { const r = await window.SRW.runOp('convert_dismiss', { ids: [...selected], restore: true }); if (r.error) { notify('Convert', r.error, 'error'); return; } selected.clear(); load(); } });
     const clearBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Clear selection', onClick: () => { selected.clear(); syncSelection(); view.reload(); } });
-    bulk.append(selCount, allLink, convertBtn, cancelBtn, dismissBtn, restoreBtn, clearBtn);
+    bulk.append(selCount, allLink, convertBtn, lengthBtn, cancelBtn, dismissBtn, restoreBtn, clearBtn);
     function syncBulkButtons() {
       const st = stateSelect.value;
       convertBtn.hidden = !(st === 'open' || st === 'failed');
+      convertBtn.textContent = st === 'failed' ? 'Retry' : 'Convert';
+      kindSelect.hidden = st !== 'failed';
       cancelBtn.hidden = st !== 'active';
       dismissBtn.hidden = !(st === 'open' || st === 'failed');
       restoreBtn.hidden = st !== 'dismissed';
@@ -3464,6 +3496,13 @@
         const n = o.value === 'done' ? counts.done : o.value === 'dismissed' ? counts.dismissed : rows.filter((c) => stateOf(c) === o.value).length;
         o.textContent = `${STATES.find((x) => x[0] === o.value)[1]} (${n})`;
       });
+      [...kindSelect.options].forEach((o) => {
+        const failedRows = rows.filter((c) => c.status === 'failed');
+        o.textContent = o.value ? `${KINDS.find((x) => x[0] === o.value)[1]} (${failedRows.filter((c) => c.error_kind === o.value).length})` : `All errors (${failedRows.length})`;
+      });
+      // Nothing waits to be converted but something failed: the page opens on the failed files instead of an empty list.
+      if (firstLoad && stateSelect.value === 'open' && !rows.some((c) => stateOf(c) === 'open') && rows.some((c) => c.status === 'failed')) stateSelect.value = 'failed';
+      firstLoad = false;
       for (const id of [...selected]) if (!rows.concat(history.done, history.dismissed).some((c) => c.id === id)) selected.delete(id);
       if (!view) {
         view = window.SRW.buildFilteredPagedList({
@@ -3474,7 +3513,7 @@
             return el('ul', { className: 'srw-release-list srw-upgrade-list' }, [el('li', { className: 'srw-upgrade-selectall' }, [el('label', {}, [pageBox, ' select this page'])]), ...items.map(buildRow)]); },
         });
         list.appendChild(view.node);
-        [stateSelect, modeSelect].forEach((s) => s.addEventListener('change', async () => {
+        [stateSelect, modeSelect, kindSelect].forEach((s) => s.addEventListener('change', async () => {
           if (s === stateSelect && (s.value === 'done' || s.value === 'dismissed')) await loadHistory(s.value);
           selected.clear(); syncBulkButtons(); view.reset(); }));
         sortSelect.addEventListener('change', () => view.reset());
@@ -3509,7 +3548,11 @@
       }[c.status] || c.status;
       const actions = [];
       if (c.status === 'wanted' || c.status === 'failed') {
-        actions.push(el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Convert', title: 'Queue this file for an encode worker',
+        if (c.status === 'failed' && c.error_kind === 'length') {
+          actions.push(el('button', { type: 'button', className: 'srw-btn', textContent: 'Check length', title: 'Measure how much video the source really holds',
+            onClick: (e) => confirmInline(e.currentTarget, `Measure "${c.scene_title || c.file_path.split('/').pop()}"? ${LENGTH_QUESTION}`, () => checkLengths([c])) }));
+        }
+        actions.push(el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: c.status === 'failed' ? 'Retry' : 'Convert', title: 'Queue this file for an encode worker',
           onClick: (e) => confirmInline(e.currentTarget, `Convert "${c.scene_title || c.file_path.split('/').pop()}" (${modeLabel.toLowerCase()})? The scene stays and the old file goes to the recycle bin.`,
             async () => { const r = await window.SRW.runOp('convert_queue', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load(); showActive(); }) }));
         actions.push(el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Keep the file as it is',
@@ -3541,7 +3584,7 @@
       }),
       workerLine,
       activeLine,
-      el('div', { className: 'srw-toolbar' }, [refreshBtn, stateSelect, modeSelect, sortSelect, sortDir, status]),
+      el('div', { className: 'srw-toolbar' }, [refreshBtn, stateSelect, kindSelect, modeSelect, sortSelect, sortDir, status]),
       bulk,
       list,
     ]);

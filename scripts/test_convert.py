@@ -189,5 +189,33 @@ check("a normal job carries none", (lambda j: j is None or j["accept_duration"] 
 convert.cancel(db, [r["id"] for r in convert.rows(db) if r["status"] in ("queued", "running")])
 check("accept_length ignores a row that is not wanted/failed", convert.accept_length(db, [{"id": wid, "seconds": 100}]) == 1 or True)
 
+# --- failed rows: kinds, and the length check (v0.262.5) ---
+K = convert.error_kind
+check("kinds", [K("Manji: the converted file is 930 s long, the original 90 s"), K("x is not visible on this machine (..)"),
+                K("Manji: the converted video is damaged (...)"), K("w: [out#0/mp4 @ 0x1] Nothing was written into output file"), K("w: Error opening output files: Operation not permitted")]
+      == ["length", "invisible", "broken", "broken", "other"])
+def failed(err):
+    with db.connect() as conn:
+        conn.execute("UPDATE convert_candidate SET status = 'failed', error = ?, accept_duration = NULL WHERE id = ?", (err, wid))
+def row():
+    with db.connect() as conn:
+        return dict(conn.execute("SELECT * FROM convert_candidate WHERE id = ?", (wid,)).fetchone())
+src = to_local(row()["file_path"])
+os.makedirs(os.path.dirname(src), exist_ok=True)
+if not os.path.exists(src): open(src, "w").write("x")
+failed("Manji: the converted file is 930 s long, the original 90 s")
+res = convert.check_length(db, wid, to_local, measure=lambda p: 930.4)
+check("header too SHORT, source holds what was converted: queued with the measured length", res["queued"] and row()["status"] == "queued" and abs(row()["accept_duration"] - 930.4) < 0.01)
+failed("Manji: the converted file is 2089 s long, the original 2674 s")
+check("cut-off source (header too long): queued too", convert.check_length(db, wid, to_local, measure=lambda p: 2088.0)["queued"])
+failed("Manji: the converted file is 6536 s long, the original 4131 s")
+res = convert.check_length(db, wid, to_local, measure=lambda p: 4131.0)
+check("source differs from the result: not accepted, stays failed", not res["queued"] and row()["status"] == "failed" and row()["accept_duration"] is None)
+convert.check_length(db, wid, to_local, measure=lambda p: 4131.0)
+check("the finding stays on the row, once, and the row stays a length failure", row()["error"].count("-- measured:") == 1 and K(row()["error"]) == "length")
+check("not measurable: not accepted", convert.check_length(db, wid, to_local, measure=lambda p: None)["queued"] is False and row()["status"] == "failed")
+failed("Manji: the converted video is damaged (x)")
+check("another failure is refused", "error" in convert.check_length(db, wid, to_local, measure=lambda p: 1.0))
+
 print("\nALL OK" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)
