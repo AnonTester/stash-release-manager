@@ -10,6 +10,7 @@ Out of scope on purpose: HEVC / VR files, and files whose only problem is AC3 so
 """
 import logging
 import os
+import re
 import threading
 import time
 
@@ -107,11 +108,63 @@ def _wait_scan(stash_client, job_id, row_id, step):
     set_phase(row_id, step, 100)
 
 
+_LENGTH_ERROR = re.compile(r"the converted file is (\d+) s long, the original (\d+) s")
+_MEASURED_NOTE = " -- measured: "
+
+
+def error_kind(error):
+    """Why a row failed, for the filter of the Failed list: 'length' (the result is not as long as the header promises), 'invisible' (the
+    worker doesn't see the file), 'broken' (ffmpeg failed or the result doesn't decode), 'other'."""
+    text = error or ""
+    if _LENGTH_ERROR.search(text):
+        return "length"
+    if "is not visible on this machine" in text:
+        return "invisible"
+    if any(m in text for m in ("is damaged", "Invalid data found", "Nothing was written into output file", "Error at MB", "Terminating thread",
+                               "Error submitting packet", "cannot be read")):
+        return "broken"
+    return "other"
+
+
+def check_length(db, row_id, to_local, measure=transcode.readable_seconds):
+    """A row that failed on the length: how much video does the source really hold? When that is what the converted file had, the conversion
+    was complete and only the header was wrong (too long: a cut-off file; too short: seen on old MPEG-1): the row is queued again and checked
+    against the measured length. Otherwise nothing is queued. Either way the finding stays on the row. Returns {"queued", "header",
+    "converted", "readable", "message"} or {"error"}."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM convert_candidate WHERE id = ?", (int(row_id),)).fetchone()
+    if row is None or row["status"] != "failed":
+        return {"error": "this file is not in the failed list (any more)"}
+    found = _LENGTH_ERROR.search(row["error"] or "")
+    if not found:
+        return {"error": "this file did not fail on its length"}
+    converted, header = float(found.group(1)), float(found.group(2))
+    source = to_local(row["file_path"])
+    if not os.path.exists(source):
+        return {"error": f"the file is not there: {source}"}
+    readable = measure(source)
+    if readable is None:
+        message, ok = "the length of the source can't be told from its packets", False
+    else:
+        ok = abs(converted - readable) <= max(2.0, readable * 0.01)
+        message = (f"the source holds {readable:.0f} s of video, which the converted file had ({converted:.0f} s); its header is wrong" if ok else
+                   f"the source holds {readable:.0f} s of video, the converted file had {converted:.0f} s -- not accepted")
+    if ok:
+        accept_length(db, [{"id": row["id"], "seconds": readable}])
+    else:
+        _set(db, row["id"], error=(row["error"].split(_MEASURED_NOTE)[0] + _MEASURED_NOTE + message)[:500])
+    history.event("info", "convert", f"Convert, length check of {row['scene_title'] or row['file_path']}: {message}"
+                  + (" -- converting again" if ok else ""), details={"file": row["file_path"], "scene": row["scene_id"]})
+    return {"queued": ok, "header": header, "converted": converted, "readable": readable, "message": message}
+
+
 def rows(db):
     """Every row the page shows (everything but done and dismissed; those come with `include`)."""
     with db.connect() as conn:
         out = [dict(r) for r in conn.execute("SELECT * FROM convert_candidate WHERE status IN ('wanted', 'queued', 'running', 'verifying', 'replacing', 'failed') ORDER BY id")]
     for r in out:
+        if r["status"] == "failed":
+            r["error_kind"] = error_kind(r.get("error"))
         if r["status"] in ("verifying", "replacing") and r["id"] in _phase:
             p = dict(_phase[r["id"]])
             p["step_seconds"] = int(time.time() - p["step_since"])  # told as a duration, so a clock that differs between NAS and browser does not matter

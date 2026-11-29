@@ -25,6 +25,7 @@ PLUGINS = [
     plugin("sceneMover", "Scene Mover", "Moves files into folders by tag", [("move", "", ["Scene.Update.Post"])], enabled=False),
 ]
 class FakeStash:
+    stashdb_endpoint, theporndb_endpoint = "https://stashdb.org/graphql", "https://theporndb.net/graphql"
     def __init__(self, plugins, libraries=("/data/scenes", "/data/Movies"), old=False, down=False):  # noqa: E704
         self.plugins, self.libraries, self.old, self.down = plugins, libraries, old, down
     def _graphql(self, query, variables):  # noqa: E301

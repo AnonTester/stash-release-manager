@@ -54,7 +54,7 @@ class Client:
         Client.calls.append(list(ids))
         return {"s2": [{"performer": {"gender": "FEMALE", "name": "Cy"}}, {"performer": {"gender": "FEMALE", "name": "Di"}}]}  # s5 would be unknown to StashDB
 backlog._db = DB
-backlog._get_stashdb_client = lambda: Client()
+backlog._get_stashdb_client = lambda provider: Client()
 r = backlog.pairings("stashdb", "performer", "p1")
 check("endpoint reads and reports", r == {"filled": 1, "remaining": 0} and Client.calls == [["s2"]])
 with DB.connect() as c:
@@ -75,7 +75,7 @@ class Gone:
     def get_scenes_cast_batch(self, ids): return {}
 with DB.connect() as c:
     rr.insert_release(DB, c, scene("s7", None), "stashdb", "performer", "p3", status="backlog")
-backlog._get_stashdb_client = lambda: Gone()
+backlog._get_stashdb_client = lambda provider: Gone()
 backlog.pairings("stashdb", "performer", "p3")
 with DB.connect() as c:
     check("scene StashDB no longer knows -> '' (not asked again)", c.execute("SELECT cast_pairing FROM release WHERE scene_stashdb_id='s7'").fetchone()[0] == "")

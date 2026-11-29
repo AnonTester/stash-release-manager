@@ -32,7 +32,8 @@ r = rel.reject_review_candidate("stashdb", "s1")
 check("reject answers ok without the candidate (it carries a download link)", r == {"ok": True})
 rows = release_repo.list_rows_for_scene(db, "stashdb", "s1")
 check("rejected: blocklisted on every row, candidate gone, search result changed",
-      all("Some.Release.1080p" in release_repo.get_review_rejected_titles(db, "stashdb", "s1") for _ in rows)
+      release_repo.get_review_rejected_titles(db, "stashdb", "s1") == ["exact:Some.Release.1080p"]  # only this very file (v0.246.13)
+      and all("exact:Some.Release.1080p" in (x["review_rejected_titles"] or "") for x in rows)
       and release_repo.get_review_candidate_for_scene(db, "stashdb", "s1") is None and rows[0]["last_search_result"] != "needs_review")
 
 r = rel.restore_review_candidate("stashdb", "s1")

@@ -78,12 +78,12 @@ search_router._endpoint_for = lambda provider, sc: "https://stashdb.org/graphql"
 watchlist_source.is_watched = lambda db_, sc, kind, lid: (lid == 5, {})
 watchlist_source.get_mode = lambda db_: "favorites"
 watchlist_source.get_tag_name = lambda db_: "Watch"
-e = us.entity_state("https://stashdb.org", "performer", "p1")
+e = us.entity_state("performer", "p1", origin="https://stashdb.org")
 check("known performer: local id and watched", e["local_id"] == "5" and e["watched"] is True and e["mode"] == "favorites")
-e = us.entity_state("https://stashdb.org", "studio", "s9")
+e = us.entity_state("studio", "s9", origin="https://stashdb.org")
 check("unknown studio: no local id, not watched", e["local_id"] is None and e["watched"] is False)
 try:
-    us.entity_state("https://stashdb.org", "scene", "x"); check("bad kind rejected", False)
+    us.entity_state("scene", "x", origin="https://stashdb.org"); check("bad kind rejected", False)
 except HTTPException as ex:
     check("bad kind rejected", ex.status_code == 400)
 calls = []

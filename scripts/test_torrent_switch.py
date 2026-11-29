@@ -1,29 +1,19 @@
 """search_and_grab as the torrent monitor uses it (v0.231.0): the dead torrent is excluded by hash, a running download does not stop the grab
 (replace_job), the scene's length is asked from the provider, and a same-named torrent with another hash stays eligible."""
 import os
-import sqlite3
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 import history
 import indexer_search as ix
 import release_repo
+from db import Database  # noqa: E402
 
 fails = []
 def check(name, cond):
     print(("ok   " if cond else "FAIL ") + name)
     if not cond: fails.append(name)
-
-class Db:
-    def __init__(self):
-        self.c = sqlite3.connect(":memory:"); self.c.row_factory = sqlite3.Row
-        self.c.execute("CREATE TABLE setting (key TEXT PRIMARY KEY, value TEXT)")
-    def connect(self):
-        c = self.c
-        class Ctx:
-            def __enter__(s): return c
-            def __exit__(s, *a): c.commit()
-        return Ctx()
 
 H = lambda n: f"{n:040x}"
 NAME = "Joymii.13.09.08.Alexis.B.Wet.And.Clean.XXX.1080p.MP4-KTR"
@@ -48,16 +38,18 @@ release_repo.set_grabbed_for_scene = lambda *a: None
 release_repo.set_review_candidate_for_scene = lambda *a: None
 release_repo.get_review_candidate_for_scene = lambda *a: None
 history.scene = lambda *a, **k: None
+import upgrades  # noqa: E402
+upgrades.filter_for_scene = lambda *a: None  # not an upgrade: no "must be better" filter
 ix.parent_studio_names = lambda *a: []
 ix.studio_site_names = lambda *a, **k: []
 ix.fallback_resolutions = lambda *a, **k: []
-def fake_send(db, candidate, warn):
+def fake_send(db, candidate, warn, **kw):  # kw: force (v0.260.4)
     state["grabbed"].append(candidate.get("infoHash"))
     return {"result": ix.RESULT_GRABBED, "client_row": {"id": 1, "name": "qbit"}, "nzo_id": candidate.get("infoHash")}
 ix.send_to_download_client = fake_send
 ix.set_duration_resolver(lambda p, s: (state["duration_calls"].append(s), 17 * 60)[1])
 
-db = Db()
+db = Database(os.path.join(tempfile.mkdtemp(), "t.sqlite3"))
 QP = {"resolutions": [1080, 720]}
 dead, other, same = H(1), H(2), H(3)
 results = [rel(dead, 0), rel(other, 25, name=NAME.replace("KTR", "OTHER")), rel(same, 9)]  # `same` has the dead one's name and another hash

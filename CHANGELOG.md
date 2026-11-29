@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.263.0
+- **Convert: failed files can be worked through.** The page opens on "Failed" when nothing else waits, failures are filtered by kind, and files that failed on their length can be checked: when the source really holds as much video as the converted file had (only its header is wrong), it is converted again and accepted. Sidecar + plugin (rebuild, Reload plugins).
+
 ## 0.262.4
 - **Calendar: a dismissed card no longer reappears for a while** (an outdated reading of the month was drawn over the change). Plugin only.
 

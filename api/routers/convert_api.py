@@ -1,7 +1,7 @@
 """Maintenance > Convert (v0.245.0, see convert.py): the list, the buttons, and the hook the encode worker's "done" report calls."""
 import threading
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 import convert
 import encode_queue
@@ -76,6 +76,15 @@ def convert_queue(body: dict):
 def convert_accept_length(body: dict):
     """Body {"items": [{"id", "seconds"}]}: a source whose header is longer than what it holds; convert again and check against `seconds`."""
     return {"queued": convert.accept_length(_db, body.get("items") or [])}
+
+
+@router.post("/check-length")
+def convert_check_length(body: dict):
+    """Body {"id"}: a row that failed on the length -- measures the source and queues the file again when the converted file had all it holds."""
+    result = convert.check_length(_db, body.get("id") or 0, _to_local)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    return result
 
 
 @router.post("/cancel")
