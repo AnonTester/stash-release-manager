@@ -827,7 +827,7 @@
       perPage: 40,
       showFilterBarFrom: 10,
       fetchPage: window.SRW.localPageFetcher(() => sorted, fields),
-      onTotal: (total, active) => { shownFiltered = active; },
+      onTotal: (total, active) => { shownFiltered = active; if (drawReasonButtons) drawReasonButtons(); },
       renderItems: (items) => {
         shownItems = items;
         const ul = el('ul', { className: 'srw-release-list' }, items.map(renderRow));
@@ -836,6 +836,21 @@
         return ul;
       },
     });
+    // The reasons as buttons right above the list (v0.264.0): the filter bar's own drop-down hides behind the funnel button. The counts follow the rows.
+    let drawReasonButtons = null;
+    if (reasonOptions.length) {
+      const buttons = el('div', { className: 'srw-toolbar srw-reason-buttons' });
+      drawReasonButtons = () => {
+        const options = choice(fields.reason, stuckReasons.groups.map((g) => [g.key, g.label]));
+        const all = [{ key: '', label: 'All', count: sorted.length }, ...options];
+        buttons.replaceChildren(...all.map((o) => el('button', {
+          type: 'button', className: `srw-btn${view.state.reason === o.key ? ' srw-btn-primary' : ''}`, textContent: `${o.label} (${o.count})`,
+          title: o.key ? 'Show only the scenes stuck for this reason' : 'Show every stuck scene',
+          onClick: () => view.setFilter({ reason: o.key }),
+        })));
+      };
+      group.appendChild(buttons);
+    }
     if (hasDismiss && sorted.some(dismissible)) group.appendChild(bar.node);
     group.appendChild(view.node);
     await view.reset(); // rows (and their progress bars) exist before the poll below starts

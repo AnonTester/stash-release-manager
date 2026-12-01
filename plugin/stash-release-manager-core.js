@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.264.0';
+  const PLUGIN_VERSION = '0.264.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -3327,6 +3327,12 @@
       state,
       reload: () => load(page, true),
       reset: () => load(1),
+      // Set some filter values from outside (the Stuck tab's reason buttons): the bar is built again so its controls follow, the list starts at page 1.
+      setFilter(patch) {
+        Object.assign(state, patch);
+        if (barShown) mountBar();
+        return load(1);
+      },
       // New choices for the pairing filter; a bar that is already there is built again only when they differ.
       setPairingOptions(options) {
         const chosen = state.pairing; // stays choosable (with 0) when its last scene left the list
