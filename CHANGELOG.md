@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.264.0
+- **Activity > Stuck says why a scene is stuck:** a reason in words on each row, and filters by Reason (nothing found / only other scenes / not in the quality profile / blocklisted / download failed / search problem) and by Age. Torrent results and failed torrent downloads are covered. Sidecar + plugin (rebuild, Reload plugins).
+
 ## 0.263.2
 - **The download folder is cleaned after an import.** When the download client reports a finished job as its single file, the empty job folder stayed behind; it is now removed (only empty folders, never a file). Sidecar only (rebuild).
 

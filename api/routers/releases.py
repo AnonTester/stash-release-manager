@@ -807,6 +807,15 @@ def imported_file(provider: str, scene_stashdb_id: str):
     return {"scene_id": scene["id"], "path": paths[0]}
 
 
+@router.post("/stuck-reasons")
+def stuck_reasons(body: dict):
+    """Why each of these wishlist scenes is stuck (Activity > Stuck's Reason filter, v0.264.0), see stuck_reasons.py. Read-only.
+    {"scenes": [{provider, scene_stashdb_id}]} -> {"groups": [{key, label}], "reasons": {"provider:id": {group, detail, torrents}}}."""
+    import stuck_reasons
+    return {"groups": [{"key": k, "label": label} for k, label in stuck_reasons.GROUPS],
+            "reasons": stuck_reasons.reasons(_db, body.get("scenes") or [])}
+
+
 @router.post("/fill-cast")
 def fill_cast(body: dict):
     """The performers of wishlist scenes whose cast was never read (v0.213.7): a studio hit shows the studio only, so the Stuck / On Wishlist

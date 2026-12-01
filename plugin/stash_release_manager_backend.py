@@ -291,6 +291,9 @@ def main():
         result = _get(sidecar_url, f"/history?{urlencode(params)}", timeout=30)
     elif mode == "history_add":
         result = _post(sidecar_url, "/history", {k: args.get(k) for k in ("level", "title", "message", "details")})
+    elif mode == "releases_stuck_reasons":
+        # Activity > Stuck: why each scene is stuck, see stuck_reasons.py.
+        result = _post(sidecar_url, "/releases/stuck-reasons", {"scenes": args.get("scenes") or []}, timeout=60)
     elif mode == "releases_query":
         # Server-side filtered/paged listing (2026-09-26), see
         # routers/releases.py's query().

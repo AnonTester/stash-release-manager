@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.263.2';
+  const PLUGIN_VERSION = '0.264.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2543,12 +2543,13 @@
     return {
       search: '', description: false, tags: false, type: 'both', vr: 'all', kind: 'all', dateFrom: '', dateUntil: '',
       providers: { stashdb: true, theporndb: true }, late: 'all', upgrades: 'all', showDismissed: false, pairing: '', pairingOptions: [], cast: '', castOptions: [],
+      reason: '', reasonOptions: [], age: '', ageOptions: [], // Activity > Stuck: why a scene is stuck / how old it is (v0.264.0)
     };
   }
 
   function isFilterActive(f) {
     return Boolean(f.search.trim() || f.type !== 'both' || f.vr !== 'all' || f.kind !== 'all' || f.dateFrom || f.dateUntil
-      || !providersAllOn(f.providers) || f.late !== 'all' || f.upgrades !== 'all' || Boolean(f.pairing) || Boolean(f.cast.trim()));
+      || !providersAllOn(f.providers) || f.late !== 'all' || f.upgrades !== 'all' || Boolean(f.pairing) || Boolean(f.cast.trim()) || Boolean(f.reason) || Boolean(f.age));
   }
 
   // The statuses a list asks for: its own, plus 'dismissed' while the filter "Show dismissed" is ticked (v0.253.18).
@@ -2598,6 +2599,8 @@
       if (f.late !== 'all' && fields.late && Boolean(fields.late(x)) !== (f.late === 'only')) return false;
       if (f.upgrades !== 'all' && fields.upgrade && Boolean(fields.upgrade(x)) !== (f.upgrades === 'only')) return false;
       if (f.cast.trim() && fields.cast && !(fields.cast(x) || '').toLowerCase().includes(f.cast.trim().toLowerCase())) return false;
+      if (f.reason && fields.reason && fields.reason(x) !== f.reason) return false;
+      if (f.age && fields.age && fields.age(x) !== f.age) return false;
       if (f.pairing && fields.pairing && (fields.pairing(x) || '') !== (f.pairing === PAIRING_NONE ? '' : f.pairing)) return false;
       return true;
     });
@@ -2763,6 +2766,14 @@
       sel.addEventListener('change', () => { state.pairing = sel.value; change(); });
       what.push(sel);
     }
+    [['reason', 'reasonOptions', 'All reasons', 'Why the scene is stuck, from its last search'], ['age', 'ageOptions', 'Any age', 'How long ago the scene was released']].forEach(([key, optionsKey, all, hint]) => {
+      if (!filters.includes(key) || !state[optionsKey].length) return;
+      const sel = el('select', { className: 'srw-provider-filter-item', title: hint }, [el('option', { value: '', textContent: all }),
+        ...state[optionsKey].map((o) => el('option', { value: o.key, textContent: `${o.label} (${o.count})` }))]);
+      sel.value = state[key];
+      sel.addEventListener('change', () => { state[key] = sel.value; change(); });
+      what.push(sel);
+    });
     const when = [];
     if (filters.includes('dates')) {
       const from = el('input', { type: 'date', className: 'srw-list-date-filter', value: state.dateFrom });
@@ -2801,6 +2812,9 @@
       if (state.upgrades !== 'all' && filters.includes('upgrades')) add(state.upgrades === 'only' ? 'Only upgrades' : 'Hide upgrades', () => { state.upgrades = 'all'; });
       if (state.late !== 'all' && filters.includes('late')) add(state.late === 'only' ? 'Added late' : 'Not added late', () => { state.late = 'all'; });
       if (state.cast && state.cast.trim() && filters.includes('cast')) add(`With ${state.cast.trim()}`, () => { state.cast = ''; });
+      [['reason', 'reasonOptions', 'Reason'], ['age', 'ageOptions', 'Age']].forEach(([key, optionsKey, name]) => {
+        if (state[key] && filters.includes(key)) add(`${name}: ${label(state[optionsKey].map((o) => [o.key, o.label]), state[key])}`, () => { state[key] = ''; });
+      });
       if (state.pairing && filters.includes('pairing')) add(`Pairing ${label([[PAIRING_NONE, 'none listed'], [PAIRING_UNREAD, 'not read']], state.pairing)}`, () => { state.pairing = ''; });
       if ((state.dateFrom || state.dateUntil) && filters.includes('dates')) {
         add(`${state.dateFrom || '…'} – ${state.dateUntil || '…'}`, () => { state.dateFrom = ''; state.dateUntil = ''; });
@@ -2816,7 +2830,7 @@
       clusters: [{ label: 'What', nodes: what }, { label: 'When', nodes: when }, { label: 'Source', nodes: source }, { label: 'Also show', nodes: also }],
       describe, hasText: () => Boolean((state.search || '').trim()) || state.description || state.tags,
       onClear: () => {
-        Object.assign(state, { ...defaultFilterState(), pairingOptions: state.pairingOptions, castOptions: state.castOptions });
+        Object.assign(state, { ...defaultFilterState(), pairingOptions: state.pairingOptions, castOptions: state.castOptions, reasonOptions: state.reasonOptions, ageOptions: state.ageOptions });
         rebuild();
       },
     });
@@ -3184,7 +3198,7 @@
   function buildFilteredPagedList({
     filters = [], fetchPage, renderItems, perPage = 40,
     emptyText = 'Nothing here.', filteredEmptyText = 'Nothing matches the current filter.',
-    onTotal = null, showFilterBarFrom = 0, pairingOptions = [], castOptions = [], barTarget = null,
+    onTotal = null, showFilterBarFrom = 0, pairingOptions = [], castOptions = [], reasonOptions = [], ageOptions = [], barTarget = null,
     // keep: true (v0.250.0, for lists the SERVER pages -- every fetch goes through Stash, ~2 s): a page already read is shown AT ONCE when it is asked
     // for again (back to a page, a filter seen before) and re-read quietly behind it (drawn again only when it differs); patchItems() changes the
     // page that is shown without any request. itemSig(item) = what decides how a row looks.
@@ -3192,6 +3206,8 @@
   }) {
     const state = defaultFilterState();
     state.pairingOptions = pairingOptions;
+    state.reasonOptions = reasonOptions;
+    state.ageOptions = ageOptions;
     state.castOptions = castOptions;
     const listArea = el('div', { className: 'srw-paged-list' });
     const barSlot = el('div');
@@ -3209,7 +3225,7 @@
     }
     const kept = new Map(); // 'filters|page' -> { result, sig }
     const sigOf = (result) => `${result.total}|${(result.items || []).map(itemSig || ((it) => `${it.provider || ''}:${it.scene_stashdb_id || it.id || ''}:${it.status || ''}:${it.last_search_result || ''}:${it.download_job_id || ''}`)).join(',')}`;
-    const keyFor = (targetPage) => `${JSON.stringify({ ...state, pairingOptions: 0, castOptions: 0 })}|${targetPage}|${perPage}`;
+    const keyFor = (targetPage) => `${JSON.stringify({ ...state, pairingOptions: 0, castOptions: 0, reasonOptions: 0, ageOptions: 0 })}|${targetPage}|${perPage}`;
     let shownSig = null;
     let shownKey = null;
 
