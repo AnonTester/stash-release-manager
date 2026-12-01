@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.265.0
+- **A too-large 2160p release is still a source for the re-encode:** in the last-resort pass a 2160p release above the 2160p limit is taken (up to the new `max_file_gb_2160_source`, default 25 GB), behind every other result, and re-encoded to 1080p at the import. Sidecar + plugin (rebuild, Reload plugins).
+
 ## 0.264.2
 - **Stuck: a result refused for its size shows its size and limit, and can be accepted anyway** (smallest one, after a confirmation). Sidecar + plugin (rebuild, Reload plugins).
 

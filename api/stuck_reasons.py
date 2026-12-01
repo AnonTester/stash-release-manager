@@ -115,6 +115,11 @@ def classify(result, details, scene_date, fallback_days, today=None, limits=None
         if big:
             bits.append(f"{len(big)} too large for the size limit: " + ", ".join(
                 f"{_gb(b['size'])}" + (f" (limit {_gb(b['limit'])})" if b["limit"] else "") for b in big))
+            cap = (limits or {}).get("source2160") or 0
+            usable = [b for b in big if b.get("resolution") == 2160 and b["size"] <= cap]
+            if usable and fallback_days > 0:  # v0.265.0: such a release is taken as the source of a re-encode once the last-resort qualities apply
+                bits.append(f"{len(usable)} of them 2160p up to {_gb(cap)}: usable as a re-encode source "
+                            + ("once the scene is old enough" if (_age_days(scene_date, today) or 0) < fallback_days else "(searched again at the next run)"))
         if counts.get("quality_not_allowed"):
             sizes = sorted({str(c.get("est_resolution") or c.get("resolution") or "?") + "p" for c in candidates if c.get("verdict") == "quality_not_allowed"})
             bits.append(f"{counts['quality_not_allowed']} outside the profile ({'/'.join(sizes)})")

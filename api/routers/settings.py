@@ -364,6 +364,7 @@ DEFAULTS = {
     "torrent_alt_search_hours": "6",       # a stuck torrent looks for an alternative at most this often
     "max_file_gb": "8",
     "max_file_gb_2160": "12",
+    "max_file_gb_2160_source": "25",       # a 2160p release above max_file_gb_2160 is still a last-resort source for the re-encode up to this size (0 = never)
     # Back-catalogue additions (2026-09-26): a scene the scan finds whose
     # release date is more than this many days before it was added to
     # StashDB/ThePornDB goes to the backlog (marked "New" there) instead
@@ -765,7 +766,7 @@ def set_one(key: str, body: dict):
                 raise ValueError
         except ValueError:
             raise HTTPException(400, f"{key} must be a number between {low} and {high}, got {value!r}")
-    if key in ("max_file_gb", "max_file_gb_2160"):
+    if key in ("max_file_gb", "max_file_gb_2160", "max_file_gb_2160_source"):
         try:
             if not 0 <= float(value) <= 1000:
                 raise ValueError

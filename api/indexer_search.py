@@ -625,14 +625,15 @@ DEFAULT_SIZE_LIMITS = {"default": 8 * 10**9, 2160: 12 * 10**9}
 
 
 def load_size_limits(db):
-    """`max_file_gb` / `max_file_gb_2160` from settings (0 = no cap)."""
+    """`max_file_gb` / `max_file_gb_2160` from settings (0 = no cap); "source2160" = `max_file_gb_2160_source`: how large a 2160p release may be to
+    still serve as the last-resort source of a re-encode to 1080p (v0.265.0; 0 = such a release is never taken)."""
     from routers.settings import get_setting_value
     def gb(key, default):
         try:
             return int(float(get_setting_value(db, key, "") or default) * 10**9)
         except ValueError:
             return int(default * 10**9)
-    return {"default": gb("max_file_gb", 8), 2160: gb("max_file_gb_2160", 12)}
+    return {"default": gb("max_file_gb", 8), 2160: gb("max_file_gb_2160", 12), "source2160": gb("max_file_gb_2160_source", 25)}
 
 
 # Torrent choice (v0.231.0): a torrent with fewer seeders than `min_seeders` is a last resort; a lower resolution wins over the best one when the
@@ -884,8 +885,14 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
             rank = -vr_height(title)
             size_key = abs(size - (vr_rules or DEFAULT_VR_RULES)["target_bytes"]) if size else float("inf")
         else:
+            oversize = False
             if too_large(r, False, size_limits):
-                continue
+                # Last-resort pass for an older scene (v0.265.0): a 2160p release over the 2160p limit is still good as the source of the re-encode to
+                # 1080p, up to its own cap; it ranks behind everything else (tier 2). Only the pass that added 2160p as a last resort sets the flag.
+                resolution_now = (quality.get("resolution"))
+                if not ((size_limits or {}).get("oversize_source") and resolution_now == 2160 and 0 < (r.get("size") or 0) <= (size_limits or {}).get("source2160", 0)):
+                    continue
+                oversize = True
             resolution = quality.get("resolution")
             codec = torrent_estimate.codec_of(title)
             # A name without a resolution: judged from the scene's length and the size (v0.231.0), ranked just after a named one.
@@ -906,6 +913,8 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
                 tier = 1
             if torrent and r.get("seeders") is not None and r["seeders"] < cfg["min_seeders"]:
                 tier = 1
+            if oversize:
+                tier = 2
         pool.append({"r": r, "title": title, "rank": rank, "size_key": size_key, "tier": tier, "torrent": torrent,
                      "seeders": r.get("seeders") if r.get("seeders") is not None else cfg["min_seeders"]})
 
@@ -1678,7 +1687,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             best = _select_best(releases, wider, priorities, scene_title, scene_date, performer_names,
                                  require_vr=is_vr, rejected_titles=rejected_titles, vr_rules=vr_rules,
                                  allow_unknown_resolution=allow_unknown_resolution, taken_titles=taken_titles,
-                                 size_limits=size_limits, duration_s=duration_s, torrent_cfg=torrent_cfg)
+                                 size_limits={**size_limits, "oversize_source": 2160 in extra}, duration_s=duration_s, torrent_cfg=torrent_cfg)
             if best is not None:
                 allowed_resolutions = wider
     if best is None:
