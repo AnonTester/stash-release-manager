@@ -55,8 +55,32 @@ def _plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
-def classify(result, details, scene_date, fallback_days, today=None):
-    """(group, detail, torrent count) for one scene from its last_search_result and the stored search log (`details`, may be None)."""
+def _gb(size):
+    return f"{size / 1e9:.2f} GB" if size >= 999.5e6 else f"{round(size / 1e6)} MB"
+
+
+def _limit_gb(c, limits):
+    """The size limit (bytes) that applied to this result: the VR limit, or the one of its resolution; None = unknown / none."""
+    if not limits:
+        return None
+    if c.get("verdict") == "vr_too_large":
+        return limits.get("vr")
+    return limits.get(c.get("resolution"), limits.get("default"))
+
+
+def too_large_results(candidates, limits=None):
+    """The results the size limit refused, smallest first: [{title, indexer, size, resolution, protocol, info_hash, limit}] -- what "Accept anyway" offers."""
+    out = []
+    for c in candidates or []:
+        if c.get("verdict") in ("too_large", "vr_too_large") and c.get("size"):
+            out.append({"title": c.get("title"), "indexer": c.get("indexer"), "size": c.get("size"), "resolution": c.get("resolution"),
+                        "protocol": c.get("protocol") or "usenet", "info_hash": c.get("info_hash"), "limit": _limit_gb(c, limits)})
+    return sorted(out, key=lambda b: b["size"])[:3]
+
+
+def classify(result, details, scene_date, fallback_days, today=None, limits=None):
+    """(group, detail, torrent count) for one scene from its last_search_result and the stored search log (`details`, may be None).
+    `limits` {"default": bytes, 2160: bytes, "vr": bytes} puts the size limit next to a refused size."""
     today = today or date.today()
     result = result or ""
     candidates = (details or {}).get("candidates") or []
@@ -84,8 +108,13 @@ def classify(result, details, scene_date, fallback_days, today=None):
         for c in candidates:
             counts[c.get("verdict")] = counts.get(c.get("verdict"), 0) + 1
         bits = []
-        if counts.get("too_large"):
-            bits.append(f"{counts['too_large']} too large for the size limit")
+        big = too_large_results(candidates, limits)
+        n_big = counts.get("too_large", 0) + counts.get("vr_too_large", 0)
+        if n_big and not big:  # a result without a size
+            bits.append(f"{n_big} too large for the size limit")
+        if big:
+            bits.append(f"{len(big)} too large for the size limit: " + ", ".join(
+                f"{_gb(b['size'])}" + (f" (limit {_gb(b['limit'])})" if b["limit"] else "") for b in big))
         if counts.get("quality_not_allowed"):
             sizes = sorted({str(c.get("est_resolution") or c.get("resolution") or "?") + "p" for c in candidates if c.get("verdict") == "quality_not_allowed"})
             bits.append(f"{counts['quality_not_allowed']} outside the profile ({'/'.join(sizes)})")
@@ -105,6 +134,8 @@ def classify(result, details, scene_date, fallback_days, today=None):
 def reasons(db, scenes, today=None):
     """{"provider:scene id": {"group", "detail", "torrents"}} for these scenes ([{provider, scene_stashdb_id}], at most 1000)."""
     from routers.settings import get_setting_value  # (here: routers.settings imports half the app)
+    import indexer_search
+    limits = {**indexer_search.load_size_limits(db), "vr": indexer_search.load_vr_rules(db)["max_bytes"]}
     try:
         fallback_days = int(float(get_setting_value(db, "fallback_resolution_days", "10") or 0))
     except ValueError:
@@ -124,6 +155,7 @@ def reasons(db, scenes, today=None):
                 details = json.loads(row["last_search_details"]) if row["last_search_details"] else None
             except ValueError:
                 details = None
-            group, detail, torrents = classify(row["last_search_result"], details, row["day"], fallback_days, today)
-            out[f"{provider}:{sid}"] = {"group": group, "detail": detail, "torrents": torrents}
+            group, detail, torrents = classify(row["last_search_result"], details, row["day"], fallback_days, today, limits)
+            out[f"{provider}:{sid}"] = {"group": group, "detail": detail, "torrents": torrents,
+                                        "too_large": too_large_results((details or {}).get("candidates"), limits)}
     return out

@@ -27,6 +27,11 @@ check("other scenes, counted by verdict", cls("title_mismatch_only", [{"verdict"
 check("all blocklisted", cls("all_blocklisted")[0] == "blocklisted")
 g, text, _ = cls("no_quality_match", [{"verdict": "quality_not_allowed", "est_resolution": 480}, {"verdict": "too_large"}], day="2026-11-28")
 check("quality: what was found, and the last-resort wait (3 days old, 10 needed -> 7 days)", g == "quality" and "outside the profile (480p)" in text and "1 too large" in text and "in 7 days" in text)
+g, text, _ = sr.classify("no_quality_match", {"candidates": [{"verdict": "too_large", "resolution": 2160, "size": 13950000000, "title": "x", "indexer": "i"}]}, "2026-10-01", 10, T,
+                         {"default": 9 * 10**9, 2160: 12 * 10**9, "vr": 15 * 10**9})
+check("a refused size is shown next to the limit", "13.95 GB (limit 12.00 GB)" in text)
+big = sr.too_large_results([{"verdict": "too_large", "size": 30e9, "title": "b"}, {"verdict": "vr_too_large", "size": 20e9, "title": "a"}, {"verdict": "too_large", "title": "nosize"}, {"verdict": "lower_rank", "size": 1}])
+check("too-large results: smallest first, none without a size, other verdicts left out", [b["title"] for b in big] == ["a", "b"])
 check("quality, old enough: no wait announced", "last resort in" not in cls("no_quality_match", [{"verdict": "quality_not_allowed"}], day="2026-10-01")[1])
 check("quality, last resort switched off says so", "switched off" in cls("no_quality_match", [], fb=0)[1])
 check("a download that failed keeps its reason (torrent removed by hand)", cls("download failed: torrent removed by hand") == ("failed", "torrent removed by hand", 0))

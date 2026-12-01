@@ -463,6 +463,31 @@
           textContent: r._why ? r._why.detail : window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result),
         }));
       }
+      // A result the size limit refused (v0.264.2): "Accept anyway" downloads the smallest of them (the sizes and the limit are in the reason text; the
+      // others can be picked in Last search). The grab does not look at the limit again; it is the same call as Grab in Last search.
+      const refused = showSearchStatus && r._why && r._why.too_large && r._why.too_large[0];
+      if (refused) {
+        const sizeLabel = (b) => (b >= 999.5e6 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
+        const askStatus = el('span', { className: 'srw-key-status' });
+        li.push(el('button', {
+          type: 'button', className: 'srw-btn', textContent: `Accept anyway (${sizeLabel(refused.size)})`,
+          title: `Download the smallest result the size limit refused: ${refused.title}`,
+          onClick: (e) => confirmInline(e.currentTarget,
+            `Download "${window.SRW.cleanReleaseTitle ? window.SRW.cleanReleaseTitle(refused.title) : refused.title}" (${sizeLabel(refused.size)}${refused.limit ? `, the limit is ${sizeLabel(refused.limit)}` : ''}) although it is larger than the limit?`
+              + (refused.resolution === 2160 ? ' A 2160p file is scaled down to 1080p when it is imported.' : ''),
+            async () => {
+              window.SRW.setBusy(askStatus, 'searching the indexers again and grabbing...');
+              try {
+                const result = await window.SRW.runOp('releases_last_search_grab', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, candidate: refused });
+                if (result.error) { askStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Accept anyway', result.error, 'error'); return; }
+                if (!result.grab) { askStatus.textContent = ` not grabbed: ${String(result.result || 'refused').replace(/_/g, ' ')}`; return; }
+                window.SRW.notify('Accept anyway', `"${r.title}" is downloading: ${refused.title}`, 'success');
+                if (onChanged) onChanged();
+              } catch (err) { askStatus.textContent = ` error: ${err.message}`; }
+            }),
+        }));
+        li.push(askStatus);
+      }
       // The same search actions as on the Releases page's On Wishlist rows (v0.106.9): Last search (what was searched and why
       // nothing was taken), Search via Whisparr, and Search… (own query + Grab).
       if (showSearchActions) li.push(window.SRW.buildSearchActions(r, () => (onChanged ? onChanged() : null)));
