@@ -105,7 +105,7 @@ def import_downloaded(db, stash_client, film, job, cfg):
         targets.append(_to_remote(target, cfg))
     if not keep_source:
         file_importer._delete_extra_files(out)
-        file_importer._cleanup_source_dir(out)
+        file_importer._cleanup_source_dir(out, job.get("local_mount") or cfg["sab_local_mount"])
     film_repo.update(db, film["id"], pending_import_path=json.dumps(targets), import_error=None)
     stash_client.scan_paths([_to_remote(f, cfg) for f in folders])
     history.event("info", "movies", f"{film['title']}: {len(targets)} file(s) moved into the library, Stash scan started",

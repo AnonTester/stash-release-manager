@@ -266,18 +266,27 @@ def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path):
                     "before replacing it", target_path, dest)
 
 
-def _cleanup_source_dir(output_path):
-    """Best-effort: remove the now-empty download folder (and any
-    empty parent directories left behind) -- swallows the error once a
-    directory still has something left in it (extras we didn't move,
-    or output_path was itself a single file with no folder to clean
-    up), matching Whisparr's own "Delete empty folders" behavior."""
+def _cleanup_source_dir(output_path, root=None):
+    """Best-effort: remove the now-empty download folder (and any empty parent directories left behind) -- swallows the error once a
+    directory still has something left in it. Only ever removes EMPTY folders (rmdir), never a file.
+
+    SABnzbd reports the finished job as the FILE (".../Job/Job.mp4") when the job holds one file, not as the folder (found 2026-12-01: 239
+    empty job folders in the download folder). The file is gone after the import, so the path no longer is a file nor a folder: the folder
+    it was in is cleaned instead. `root` (the client's downloads folder) and any mount point are never removed."""
     if os.path.isfile(output_path):
         return
-    try:
-        os.removedirs(output_path)
-    except OSError:
-        pass
+    path = output_path.rstrip("/")
+    stop = os.path.realpath(root) if root else None
+    while path and path != "/":
+        real = os.path.realpath(path)
+        if os.path.ismount(real) or (stop and (real == stop or not real.startswith(stop + os.sep))):
+            return
+        if os.path.isdir(path):
+            try:
+                os.rmdir(path)
+            except OSError:
+                return  # not empty (or not ours to remove): the folders above it are not empty either
+        path = os.path.dirname(path)
 
 
 def _provider_client(provider, stashdb_client, get_provider_client):
@@ -424,7 +433,7 @@ def _import_one(db, stash_client, stashdb_client, source_item, source_remote_roo
     _apply_permissions(target_path, set_permissions, chmod_folder, chown_group)
     if not keep_source:  # a torrent's folder stays complete for seeding
         _delete_extra_files(local_output_path)
-        _cleanup_source_dir(local_output_path)
+        _cleanup_source_dir(local_output_path, source_item.get("local_mount") or source_local_mount)
 
     remote_target_path = whisparr_root_folder_path.rstrip("/") + target_path[len(local_media_mount.rstrip("/")):]
 
