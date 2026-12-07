@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.265.2
+- **"No Whisparr" really leaves Whisparr alone.** With the Whisparr scope "no_whisparr" but URL and API key still filled in, the blocklist sync, the safety sweep and the import check kept calling Whisparr (an unreachable Whisparr logged a ConnectionError in the History every day). They now skip like the movie jobs do. Sidecar only (rebuild).
+
 ## 0.265.1
 - **The search turns down fewer right releases and asks more widely.** The release check knows the scene's studio names (studio, parents, site, and the names the studio was really posted under, learned from your own imports): a release that starts with the studio, a platform prefix or an episode code is no longer refused for those words, and nothing else may be left in the name. A release with the studio, the exact date and only the performer's first name is accepted. The performer queries leave out the studio's regular performer and male performers and, last, ask each woman alone -- a release posted under a studio name we do not know is found that way, and a release of another studio found like this must name nothing else. Sidecar only (rebuild).
 
