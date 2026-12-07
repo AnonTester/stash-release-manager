@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.265.1
+- **The search turns down fewer right releases and asks more widely.** The release check knows the scene's studio names (studio, parents, site, and the names the studio was really posted under, learned from your own imports): a release that starts with the studio, a platform prefix or an episode code is no longer refused for those words, and nothing else may be left in the name. A release with the studio, the exact date and only the performer's first name is accepted. The performer queries leave out the studio's regular performer and male performers and, last, ask each woman alone -- a release posted under a studio name we do not know is found that way, and a release of another studio found like this must name nothing else. Sidecar only (rebuild).
+
 ## 0.265.0
 - **A too-large 2160p release is still a source for the re-encode:** in the last-resort pass a 2160p release above the 2160p limit is taken (up to the new `max_file_gb_2160_source`, default 25 GB), behind every other result, and re-encoded to 1080p at the import. Sidecar + plugin (rebuild, Reload plugins).
 

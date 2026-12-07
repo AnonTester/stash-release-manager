@@ -1171,6 +1171,60 @@ def studio_of_scene(db, provider, scene_stashdb_id):
     return (r["studio_id"], r["studio_name"]) if r else (None, None)
 
 
+_POSTED_DATE_RE = re.compile(r"(?:^|[^0-9])((?:19|20)?\d{2})[ ._-](\d{2})[ ._-](\d{2})(?=[^0-9]|$)")
+
+
+def _compact(text):
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def learned_posting_names(db, studio_name, limit=4):
+    """Names this studio's scenes were really POSTED under, learned from our own imports (v0.265.1): "EvilAngel.26.12.05..." imported for a
+    "Secret Crush" scene says Secret Crush is posted as EvilAngel. Only a single leading name in front of the release date ("EvilAngel",
+    "LittleCaprice-Dreams"), not the studio itself, most frequent first. Nothing stored: read from the release rows each time."""
+    own = _compact(studio_name)
+    if not own:
+        return []
+    with db.connect() as conn:
+        rows = conn.execute("SELECT grabbed_title FROM release WHERE studio_name = ? AND status = 'imported' AND grabbed_title IS NOT NULL",
+                            (studio_name,)).fetchall()
+    counts = {}
+    for r in rows:
+        title = r["grabbed_title"] or ""
+        m = _POSTED_DATE_RE.search(title)
+        if not m:
+            continue
+        raw = title[:m.start() + 1].strip(" ._-")
+        if not raw or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", raw):
+            continue  # "Some.Site", "SomeSite.Some.Title" -- not one name
+        key = _compact(raw)
+        if len(key) < 4 or key == own or key in own or own in key:
+            continue
+        name, n = counts.get(key, (raw, 0))
+        counts[key] = (name, n + 1)
+    return [name for name, _ in sorted(counts.values(), key=lambda x: -x[1])][:limit]
+
+
+def studio_regular_performers(db, studio_name, min_scenes=5, share=0.6):
+    """Performers who are in (nearly) every scene of this studio (v0.265.1: "Tyler Nixon" at Hot Milfs Fuck, "Host Name" at his own studio):
+    a query naming them says nothing about WHICH scene, and paired with the other performer it finds nothing (release names name the other
+    one). A performer whose name is the studio's own name counts too. Read from the stored casts of this studio's scenes."""
+    own = _compact(studio_name)
+    with db.connect() as conn:
+        rows = conn.execute("SELECT scene_stashdb_id, MAX(cast_names) AS cast_names FROM release WHERE studio_name = ? AND cast_names IS NOT NULL "
+                            "AND cast_names != '' GROUP BY provider, scene_stashdb_id", (studio_name,)).fetchall()
+        # A WATCHED performer is never a regular: this studio's stored scenes are mostly hers BECAUSE she is watched
+        watched = {_compact(r["name"]) for r in conn.execute("SELECT name FROM watchlist WHERE entity_type = 'performer'")}
+    counts, names = {}, {}
+    for r in rows:
+        for n in {x for x in (r["cast_names"] or "").split("|") if x}:
+            counts[_compact(n)] = counts.get(_compact(n), 0) + 1
+            names[_compact(n)] = n
+    out = {names[k] for k, c in counts.items() if len(rows) >= min_scenes and c >= share * len(rows) and k not in watched}
+    out |= {n for k, n in names.items() if own and len(k) >= 4 and (k == own or k in own or own in k) and k not in watched}
+    return sorted(out)
+
+
 def get_scene_urls(db, provider, scene_stashdb_id):
     """[{url, site}] stored for this scene, or None when they were never fetched."""
     with db.connect() as conn:
