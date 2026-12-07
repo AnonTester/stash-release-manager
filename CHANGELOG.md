@@ -6,6 +6,30 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.265.2
+- **"No Whisparr" really leaves Whisparr alone.** With the Whisparr scope "no_whisparr" but URL and API key still filled in, the blocklist sync, the safety sweep and the import check kept calling Whisparr (an unreachable Whisparr logged a ConnectionError in the History every day). They now skip like the movie jobs do. Sidecar only (rebuild).
+
+## 0.265.1
+- **The search turns down fewer right releases and asks more widely.** The release check knows the scene's studio names (studio, parents, site, and the names the studio was really posted under, learned from your own imports): a release that starts with the studio, a platform prefix or an episode code is no longer refused for those words, and nothing else may be left in the name. A release with the studio, the exact date and only the performer's first name is accepted. The performer queries leave out the studio's regular performer and male performers and, last, ask each woman alone -- a release posted under a studio name we do not know is found that way, and a release of another studio found like this must name nothing else. Sidecar only (rebuild).
+
+## 0.265.0
+- **A too-large 2160p release is still a source for the re-encode:** in the last-resort pass a 2160p release above the 2160p limit is taken (up to the new `max_file_gb_2160_source`, default 25 GB), behind every other result, and re-encoded to 1080p at the import. Sidecar + plugin (rebuild, Reload plugins).
+
+## 0.264.2
+- **Stuck: a result refused for its size shows its size and limit, and can be accepted anyway** (smallest one, after a confirmation). Sidecar + plugin (rebuild, Reload plugins).
+
+## 0.264.1
+- **Stuck: the reasons are buttons above the list** (with their counts), instead of only a drop-down inside the filter panel. Plugin only (Reload plugins).
+
+## 0.264.0
+- **Activity > Stuck says why a scene is stuck:** a reason in words on each row, and filters by Reason (nothing found / only other scenes / not in the quality profile / blocklisted / download failed / search problem) and by Age. Torrent results and failed torrent downloads are covered. Sidecar + plugin (rebuild, Reload plugins).
+
+## 0.263.2
+- **The download folder is cleaned after an import.** When the download client reports a finished job as its single file, the empty job folder stayed behind; it is now removed (only empty folders, never a file). Sidecar only (rebuild).
+
+## 0.263.1
+- **Pairing filter on the Releases tab** of a performer or studio page (B/G, G/G, B/G/G, ...), with the number of scenes per pairing; "Dismiss all matching" obeys it. Sidecar + plugin (rebuild, Reload plugins).
+
 ## 0.263.0
 - **Convert: failed files can be worked through.** The page opens on "Failed" when nothing else waits, failures are filtered by kind, and files that failed on their length can be checked: when the source really holds as much video as the converted file had (only its header is wrong), it is converted again and accepted. Sidecar + plugin (rebuild, Reload plugins).
 

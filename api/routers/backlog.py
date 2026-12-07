@@ -269,7 +269,7 @@ def start_catalog_load(provider: str, entity_type: str, entity_stashdb_id: str, 
     return {"started": bool(years), "years": years}
 
 
-PAIRING_STATUSES = ("backlog", "sent_to_whisparr", "import_failed")  # what the Missing from Catalog panel lists
+PAIRING_STATUSES = ("new", "backlog", "sent_to_whisparr", "import_failed")  # what the entity page's two release lists show
 PAIRING_BATCH = 200  # scenes per call (8 StashDB requests); the panel calls again until nothing remains
 
 

@@ -157,6 +157,11 @@ class AliasName(str):
         return obj
 
 
+class MaleName(str):
+    """A credited performer the provider lists as MALE (v0.265.1). Still a performer for every check; only the single-performer QUERIES skip
+    him -- release names are named after the women ("HotMilfsFuck.26.10.25.Sofia.Fine...", never "...Tyler.Nixon")."""
+
+
 def primary_names(performer_names):
     return [n for n in performer_names or [] if not isinstance(n, AliasName)]
 
@@ -293,11 +298,35 @@ _RELEASE_NOISE_WORDS = {
     "rf52", "fb360", "oculus", "gearvr", "quest", "psvr", "rift", "vive", "pico", "go", "smartphone", "mobile",
     "original", "remastered", "remaster", "digitally", "hq", "lq", "re", "encode", "reencode", "full", "scene",
     "part", "episode", "ep", "lr", "tb", "mono", "stereo", "the", "and", "with", "his", "her", "for", "you",
-    "real", "new", "edition", "pov", "xvid", "divx", "4k", "5k", "6k", "7k", "8k", "sd", "480p", "720p", "1080p", "1440p", "2160p",
+    "real", "new", "edition", "pov", "alpha", "xvid", "divx", "4k", "5k", "6k", "7k", "8k", "sd", "480p", "720p", "1080p", "1440p", "2160p",
 }
 
 
-def _foreign_words(scene_title, performer_names, candidate_title):
+# Platforms / tube sites / networks that lead a release name in front of the real studio ("LegalPorno.Monika.Akai.Playing.the.Piano...",
+# "Fansly.2026.PornForce.Monika.Akai...", "PornHub.com.<performer>.<title>"): they say nothing about WHICH scene (v0.265.1). Compact spellings.
+_PLATFORM_WORDS = {
+    "legalporno", "analvids", "pornbox", "only" + "fans", "fansly", "manyvids", "pornhub", "clips4sale", "c4s", "iwantclips", "loyalfans",
+    "fancentro", "justforfans", "modelhub", "xvideos", "xhamster", "youporn", "com", "net", "official",
+}
+# Episode / catalogue codes some studios put in front of the title ("Fit18.E74...", "...SS023.1080p", "SZ2530"): never a foreign word.
+_EPISODE_CODE_RE = re.compile(r"(?:e|ep|s\d+e)\d{1,4}|[a-z]{1,3}\d{2,5}")
+
+
+def _studio_known_words(studio_names):
+    """The words and compact spellings of the scene's own studio, its parents, site names and learned posting names (v0.265.1): a release that
+    starts with "Fit18." or "PornForce." names the scene's studio, not something foreign to the scene."""
+    known = set()
+    for name in studio_names or ():
+        words = re.sub(r"[^a-z0-9]+", " ", str(name or "").lower()).split()
+        known.update(w for w in words if len(w) > 2)
+        if words:
+            known.add("".join(words))
+        for v in _studio_variants(str(name or "")):
+            known.add(v)
+    return known
+
+
+def _foreign_words(scene_title, performer_names, candidate_title, studio_names=()):
     """Words of a release name that neither the scene's title nor its
     performers explain (2026-09-26, found live on an upgrade: the scene
     "New Star Is Cuming" (Lulu Chu, 2022) matched the release
@@ -325,9 +354,18 @@ def _foreign_words(scene_title, performer_names, candidate_title):
         known.add("".join(words))  # "Van Wylde" written as "VanWylde" or vice versa
     # A release that splits a compound the scene writes as one word
     # ("VanWylde" vs "Van.Wylde"): both halves count as known.
+    studio_known = _studio_known_words(studio_names)
+    known |= studio_known
     for i in range(len(tokens) - 1):
         if tokens[i] + tokens[i + 1] in known:
             known.update((tokens[i], tokens[i + 1]))
+    if studio_names:
+        # only with the studio known (v0.265.1): platform prefixes, episode codes and a possessive of a known word ("Murkovskis")
+        return [t for t in tokens
+                if len(t) > 2 and not t.isdigit() and not re.fullmatch(r"\d+p|\d+k|x\d+|h\d+", t)
+                and t not in known and t not in _RELEASE_NOISE_WORDS and t not in _TITLE_STOPWORDS
+                and t not in _PLATFORM_WORDS and not _EPISODE_CODE_RE.fullmatch(t)
+                and not (t.endswith("s") and t[:-1] in known)]
     return [t for t in tokens
             if len(t) > 2 and not t.isdigit() and not re.fullmatch(r"\d+p|\d+k|x\d+|h\d+", t)
             and t not in known and t not in _RELEASE_NOISE_WORDS and t not in _TITLE_STOPWORDS]
@@ -382,7 +420,7 @@ def _studio_variants(studio_name):
     return [c for c in (re.sub(r"[^a-z0-9]", "", n.lower()) for n in names) if c]
 
 
-def _near_date_studio_match(scene_title, scene_date, performer_names, studio_name, candidate_title):
+def _near_date_studio_match(scene_title, scene_date, performer_names, studio_name, candidate_title, studio_names=()):
     """A release of the scene's own studio dated ONE day off, whose name holds nothing the scene's title / performers do not explain (v0.218.3,
     case: scene "Layla" 25.09., release "SomeStudio.26.09.26.Layla.XXX.2160p" -- studios date their releases a day apart from the provider). Too
     uncertain for an automatic grab (and a re-encode skips the fingerprint check) -> only ever offered under "Needs review"."""
@@ -394,7 +432,7 @@ def _near_date_studio_match(scene_title, scene_date, performer_names, studio_nam
     variants = _studio_variants(studio_name)
     if not prefix or not any(len(v) >= 5 and (prefix == v or prefix.startswith(v) or v.startswith(prefix)) for v in variants):
         return False
-    return not _foreign_words(scene_title, performer_names, candidate_title)
+    return not _foreign_words(scene_title, performer_names, candidate_title, studio_names)
 
 
 _YEAR_RE = re.compile(r"(?<![0-9])(19[89][0-9]|20[0-3][0-9])(?![0-9])")
@@ -478,7 +516,7 @@ def _single_performer_evidence(scene_title, scene_date, performer_names, candida
     return len({w for w in words if w in tokens}) >= min(2, len(set(words)))
 
 
-def _candidate_plausible(scene_title, scene_date, performer_names, candidate_title):
+def _candidate_plausible(scene_title, scene_date, performer_names, candidate_title, studio_names=()):
     """The single combined gate `_select_best()`/`search_and_grab()`
     both use: a candidate is accepted if EITHER its own title plausibly
     matches the scene's StashDB title, OR its filename embeds both the
@@ -492,8 +530,18 @@ def _candidate_plausible(scene_title, scene_date, performer_names, candidate_tit
     date_and_performer = (_date_plausible(scene_date, candidate_title)
                           and _performer_plausible(performer_names, candidate_title))
     if date_and_performer:
+        # v0.265.1: a release under ANOTHER studio's name (found by a performer-only query) may carry that one name and nothing else --
+        # "OtherStudio.26.01.22.<performer>.And.<other performer>" or a different scene title of the same day is another scene
+        # (a release carrying the scene's own title words, or the studio exactly in front of the date, is not concerned)
+        if (studio_names and not _names_own_studio(candidate_title, studio_names, performer_names)
+                and not _release_prefix_is_studio(candidate_title, studio_names)
+                and not _title_plausible(scene_title, candidate_title, performer_names)
+                and _foreign_words(scene_title, performer_names, candidate_title, studio_names)):  # the leading site name is already skipped there
+            return False
         return True
-    if _date_title_plausible(scene_title, scene_date, performer_names, candidate_title):
+    if _date_title_plausible(scene_title, scene_date, performer_names, candidate_title, studio_names):
+        return True
+    if studio_names and _studio_date_first_name(scene_title, scene_date, performer_names, candidate_title, studio_names):
         return True
     # Title match only counts when the release name doesn't ALSO name
     # something else (another performer, a different subtitle) -- see
@@ -503,13 +551,58 @@ def _candidate_plausible(scene_title, scene_date, performer_names, candidate_tit
     # from StashDB's (checked 2026-09-26 on two verified AcademyPOV grabs).
     if not _title_plausible(scene_title, candidate_title, performer_names):
         return False
+    # With the scene's studio names known (v0.265.1) the studio / platform / episode code words are explained -- then NOTHING else may be left;
+    # the one word the old rule tolerates is exactly the studio word it could not explain, and must not let ANOTHER name through
+    # ("NetGirl.Melody.Omg.The.Latest.NG" for another girl's "omg the latest ng" episode).
+    if (studio_names and not _foreign_words(scene_title, performer_names, candidate_title, studio_names)
+            and not _date_contradicts(scene_date, candidate_title)):
+        return True
     foreign = len(_foreign_words(scene_title, performer_names, candidate_title))
     if foreign > _MAX_FOREIGN_WORDS:
         return False
     return not (foreign == 1 and _date_contradicts(scene_date, candidate_title))
 
 
-def _date_title_plausible(scene_title, scene_date, performer_names, candidate_title):
+def _release_prefix_is_studio(candidate_title, studio_names):
+    """True when the part of the release name before its date is one of the scene's studio names ("ExploitedCollegeGirls" in
+    "ExploitedCollegeGirls.26.12.03.Anastasia..."), compared compact, at least 5 letters (v0.265.1)."""
+    m = _RELEASE_DATE_RE.search(candidate_title or "")
+    prefix = re.sub(r"[^a-z0-9]", "", (candidate_title or "")[:m.start() + 1].lower()) if m else ""
+    if len(prefix) < 5:
+        return False
+    variants = [v for name in studio_names or () for v in _studio_variants(str(name or ""))]
+    return any(len(v) >= 5 and prefix == v for v in variants)
+
+
+def _names_own_studio(candidate_title, studio_names, performer_names):
+    """True when the release name carries one of the scene's studio names anywhere ("Bang.Surprise.26.10.21...", "PerfectGirlfriend.2022.SiteRip
+    ..._PerfectGirlfriend.22.03.08..."), as a word or (6+ letters) inside a run of words. Words that are also a performer's name do not count:
+    for a studio named after its performer, her name says nothing about the studio (v0.265.1)."""
+    performer_words = set()
+    for name in performer_names or ():
+        words = re.sub(r"[^a-z0-9]+", " ", str(name).lower()).split()
+        performer_words.update(words)
+        performer_words.add("".join(words))
+    keys = {k for k in _studio_known_words(studio_names) if k not in performer_words and len(k) >= 4}
+    tokens = set(re.sub(r"[^a-z0-9]+", " ", (candidate_title or "").lower()).split())
+    compact = re.sub(r"[^a-z0-9]", "", (candidate_title or "").lower())
+    return any(k in tokens or (len(k) >= 6 and k in compact) for k in keys)
+
+
+def _studio_date_first_name(scene_title, scene_date, performer_names, candidate_title, studio_names):
+    """Fourth way in (v0.265.1, case: "ExploitedCollegeGirls.26.12.03.Anastasia.XXX.2160p" for "Anastasia West"): some groups write only the
+    performer's FIRST name. Accepted when the release is named after the scene's own studio, carries the scene's EXACT date, names the first name
+    of a credited performer (5+ letters, whole word) and nothing foreign. A day off stays a review case (_near_date_studio_match())."""
+    if not _date_plausible(scene_date, candidate_title) or not _release_prefix_is_studio(candidate_title, studio_names):
+        return False
+    tokens = set(re.sub(r"[^a-z0-9]+", " ", (candidate_title or "").lower()).split())
+    firsts = {re.sub(r"[^a-z0-9]", "", str(n).split()[0].lower()) for n in primary_names(performer_names) if str(n).strip()}
+    if not any(len(f) >= 5 and f in tokens for f in firsts):
+        return False
+    return not _foreign_words(scene_title, performer_names, candidate_title, studio_names)
+
+
+def _date_title_plausible(scene_title, scene_date, performer_names, candidate_title, studio_names=()):
     """Third way in (v0.213.5, tested offline first on 23 stuck scenes / 516 stored candidates: only the compilation below was newly accepted): the release name carries the scene's date AND at least two of the title's significant
     words (the studio name counts as one), and names nothing else that is foreign to the scene. For a studio compilation ("FeetishPOV
     Compilation - Your Tight & Slender Favorites", six performers) the release is only "FeetishPOV.26.08.13.Compilation.XXX...": it names no
@@ -523,6 +616,8 @@ def _date_title_plausible(scene_title, scene_date, performer_names, candidate_ti
     normalized = re.sub(r"[^a-z0-9]+", " ", (candidate_title or "").lower())
     if sum(1 for w in words if w in normalized) < 2:
         return False
+    if studio_names and not _foreign_words(scene_title, performer_names, candidate_title, studio_names):
+        return True  # v0.265.1: nothing unexplained once the studio names are known (see _candidate_plausible())
     return len(_foreign_words(scene_title, performer_names, candidate_title)) <= _MAX_FOREIGN_WORDS
 
 
@@ -625,14 +720,15 @@ DEFAULT_SIZE_LIMITS = {"default": 8 * 10**9, 2160: 12 * 10**9}
 
 
 def load_size_limits(db):
-    """`max_file_gb` / `max_file_gb_2160` from settings (0 = no cap)."""
+    """`max_file_gb` / `max_file_gb_2160` from settings (0 = no cap); "source2160" = `max_file_gb_2160_source`: how large a 2160p release may be to
+    still serve as the last-resort source of a re-encode to 1080p (v0.265.0; 0 = such a release is never taken)."""
     from routers.settings import get_setting_value
     def gb(key, default):
         try:
             return int(float(get_setting_value(db, key, "") or default) * 10**9)
         except ValueError:
             return int(default * 10**9)
-    return {"default": gb("max_file_gb", 8), 2160: gb("max_file_gb_2160", 12)}
+    return {"default": gb("max_file_gb", 8), 2160: gb("max_file_gb_2160", 12), "source2160": gb("max_file_gb_2160_source", 25)}
 
 
 # Torrent choice (v0.231.0): a torrent with fewer seeders than `min_seeders` is a last resort; a lower resolution wins over the best one when the
@@ -820,7 +916,7 @@ def normalize_prowlarr_release(raw):
 
 def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title, scene_date, performer_names,
                   require_vr=False, rejected_titles=(), vr_rules=None, allow_unknown_resolution=False,
-                  taken_titles=(), size_limits=None, duration_s=None, torrent_cfg=None):
+                  taken_titles=(), size_limits=None, duration_s=None, torrent_cfg=None, studio_names=()):
     """Lowest sort key wins: (quality rank, indexer priority, age,
     -size) -- see module docstring for how this maps to Whisparr's own
     comparer chain. A candidate whose resolution isn't in
@@ -867,7 +963,7 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
             continue
         if predates_scene(scene_date, r):
             continue
-        if not _candidate_plausible(scene_title, scene_date, performer_names, title):
+        if not _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             continue
         quality = (r.get("quality") or {}).get("quality") or {}
         size = r.get("size") or 0
@@ -884,8 +980,14 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
             rank = -vr_height(title)
             size_key = abs(size - (vr_rules or DEFAULT_VR_RULES)["target_bytes"]) if size else float("inf")
         else:
+            oversize = False
             if too_large(r, False, size_limits):
-                continue
+                # Last-resort pass for an older scene (v0.265.0): a 2160p release over the 2160p limit is still good as the source of the re-encode to
+                # 1080p, up to its own cap; it ranks behind everything else (tier 2). Only the pass that added 2160p as a last resort sets the flag.
+                resolution_now = (quality.get("resolution"))
+                if not ((size_limits or {}).get("oversize_source") and resolution_now == 2160 and 0 < (r.get("size") or 0) <= (size_limits or {}).get("source2160", 0)):
+                    continue
+                oversize = True
             resolution = quality.get("resolution")
             codec = torrent_estimate.codec_of(title)
             # A name without a resolution: judged from the scene's length and the size (v0.231.0), ranked just after a named one.
@@ -906,6 +1008,8 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
                 tier = 1
             if torrent and r.get("seeders") is not None and r["seeders"] < cfg["min_seeders"]:
                 tier = 1
+            if oversize:
+                tier = 2
         pool.append({"r": r, "title": title, "rank": rank, "size_key": size_key, "tier": tier, "torrent": torrent,
                      "seeders": r.get("seeders") if r.get("seeders") is not None else cfg["min_seeders"]})
 
@@ -991,7 +1095,7 @@ def torrent_facts(r, duration_s=None):
 
 def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, performer_names,
                         require_vr, rejected_titles, chosen, review, vr_rules=None, allow_unknown_resolution=False,
-                        taken_titles=(), size_limits=None, duration_s=None):
+                        taken_titles=(), size_limits=None, duration_s=None, studio_names=()):
     """Per-candidate verdicts for the search log -- the SAME predicates
     `_select_best()` applies, in the same order, just recorded instead of
     silently `continue`d past, so the log shows exactly why each result
@@ -1016,7 +1120,7 @@ def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, 
             verdict = "other_scene"
         elif predates_scene(scene_date, r):
             verdict = "too_old"
-        elif not _candidate_plausible(scene_title, scene_date, performer_names, title):
+        elif not _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             verdict = "title_mismatch"
         elif require_vr and quality.get("source") != "vr":
             verdict = "not_vr"
@@ -1197,7 +1301,7 @@ def _review_identity(candidate_title):
 
 def _select_review_candidate(releases, scene_title, scene_date, performer_names, rejected_titles,
                              is_vr=False, size_limits=None, vr_rules=None, allowed_resolutions=None, allow_unknown_resolution=False,
-                             studio_name=None):
+                             studio_name=None, studio_names=()):
     """Finds the single best "needs review" candidate among `releases`
     -- one that names EVERY one of the movie's credited performers (see
     `_all_performers_plausible()`) but doesn't clear `_candidate_plausible()`'s
@@ -1220,9 +1324,9 @@ def _select_review_candidate(releases, scene_title, scene_date, performer_names,
         title = r.get("title")
         if _is_rejected(title, rejected, r) or predates_scene(scene_date, r):
             continue
-        if _candidate_plausible(scene_title, scene_date, performer_names, title):
+        if _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             continue  # already auto-acceptable, not a "review" case
-        near_date = _near_date_studio_match(scene_title, scene_date, performer_names, studio_name, title)
+        near_date = _near_date_studio_match(scene_title, scene_date, performer_names, studio_name, title, studio_names)
         if not near_date and not _all_performers_plausible(performer_names, title):
             continue
         if _year_contradicts(scene_title, scene_date, title):
@@ -1393,17 +1497,26 @@ def _title_without_cast(scene_title, performer_names):
     return ""
 
 
-def _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles):
+def _safe(fn, default):
+    """fn() or `default` when it fails -- a helper lookup must never stop a search."""
+    try:
+        return fn()
+    except Exception:
+        logger.warning("indexer_search: helper lookup failed", exc_info=True)
+        return default
+
+
+def _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles, studio_names=()):
     """True when a result looks like this scene AND is not blocklisted / not already taken for another scene -- the only kind of lead that makes
     the next, wider query unnecessary. (A plausible but blocklisted name used to end the search at the first query: 0.217.1.)"""
     rejected = _split_rejected(rejected_titles)
     taken_identities = {_review_identity(t) for t in taken_titles}
-    return any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title"))
+    return any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names)
                and not _is_rejected(r.get("title"), rejected, r) and _review_identity(r.get("title")) not in taken_identities
                for r in releases)
 
 
-def _build_queries(scene_title, performer_names, studio_name, scene_date, parent_names=(), site_names=()):
+def _build_queries(scene_title, performer_names, studio_name, scene_date, parent_names=(), site_names=(), learned_names=(), regulars=()):
     """Staged queries for a sidecar-side search (2026-09-25, user
     report: an I Love POV scene "Exes and Oral" got "no indexer results"
     while 7 correct releases existed). Many studios name releases
@@ -1419,6 +1532,10 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
     4. the same with each PARENT studio's name (v0.103.0), see parent_studio_names()
     5. (v0.230.0) the title without a trailing " - <cast>" (right after the full title), and the SITE of the scene's "Studio" link with the
        first performer ("examplesite Jane Roe") and with the date -- see studio_site_names()
+    6. (v0.265.1) the names the studio was really POSTED under in our own imports + date (release_repo.learned_posting_names()); the
+       studio's regular performers (release_repo.studio_regular_performers(): "Tyler Nixon" in every Hot Milfs Fuck scene) are left out of
+       the performer queries while another performer remains; last, each of the first two remaining performers ALONE -- a release posted
+       under a studio name we do not know is found by its performer, and date + performer decide.
     search_and_grab() only moves on to the next query while nothing
     plausible has turned up, to keep indexer API hits (and their daily
     limits) low. Empty/duplicate queries are skipped."""
@@ -1428,7 +1545,11 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
         bare = _title_without_cast(scene_title, performer_names)
         if bare:
             queries.append(bare)
-    names = [str(n) for n in primary_names(performer_names) if n and n.strip()]
+    names = [n for n in primary_names(performer_names) if n and n.strip()]
+    regular_keys = {re.sub(r"[^a-z0-9]", "", str(r).lower()) for r in regulars or ()}
+    others = [n for n in names if re.sub(r"[^a-z0-9]", "", n.lower()) not in regular_keys]
+    if others:
+        names = others
     if names:
         queries.append(" ".join(names[:2]))
         for brand in site_names or ():
@@ -1445,7 +1566,7 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
             if studio_compact:
                 queries.append(f"{studio_compact} {scene_date[2:4]}.{scene_date[5:7]}.{scene_date[8:10]}")
     if scene_date and re.match(r"\d{4}-\d{2}-\d{2}$", scene_date):
-        for parent in parent_names or ():
+        for parent in [*(parent_names or ()), *(learned_names or ())]:
             parent_compact = re.sub(r"[^A-Za-z0-9]", "", parent or "")
             if parent_compact:
                 queries.append(f"{parent_compact} {scene_date[2:4]}.{scene_date[5:7]}.{scene_date[8:10]}")
@@ -1458,6 +1579,10 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
             neighbour = base_day + timedelta(days=offset)
             if first:
                 queries.append(f"{first} {neighbour:%y.%m.%d}")
+    # each of the first two remaining women ALONE (the men only when the provider names no woman, or has no gender at all)
+    women = [n for n in names if not isinstance(n, MaleName)]
+    for name in (women or names)[:2]:
+        queries.append(str(name))
     seen, unique = set(), []
     for q in queries:
         if q.lower() not in seen:
@@ -1576,6 +1701,12 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
     rejected_titles = list(release_repo.get_review_rejected_titles(db, provider, scene_stashdb_id)) + [
         HASH_PREFIX + str(h).lower() for h in exclude_hashes or ()]
     taken_titles = list(release_repo.grabbed_titles_of_other_scenes(db, provider, scene_stashdb_id))
+    # Every name the scene's studio goes by (v0.265.1): the studio, its parents, the site of its "Studio" link and the names it was really
+    # posted under in our own imports -- a release that starts with one of them names the scene's studio, not something foreign.
+    parents = parent_studio_names(db, provider, scene_stashdb_id, studio_name)
+    site_names = studio_site_names(db, provider, scene_stashdb_id, studio_name, parents)
+    learned_names = _safe(lambda: release_repo.learned_posting_names(db, studio_name), [])
+    studio_names = tuple(n for n in [studio_name, *parents, *site_names, *learned_names] if n)
 
     try:
         if search_source is not None:
@@ -1586,9 +1717,8 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
                 return _finish(RESULT_SEARCH_BACKEND_UNAVAILABLE)
             releases = []
             seen = set()
-            parents = parent_studio_names(db, provider, scene_stashdb_id, studio_name)
-            for q in _build_queries(scene_title, performer_names, studio_name, scene_date, parents,
-                                    studio_site_names(db, provider, scene_stashdb_id, studio_name, parents)):
+            regulars = _safe(lambda: release_repo.studio_regular_performers(db, studio_name), [])
+            for q in _build_queries(scene_title, performer_names, studio_name, scene_date, parents, site_names, learned_names, regulars):
                 try:
                     batch = search_source.search(q)
                 except Exception as e:
@@ -1601,7 +1731,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
                     if key not in seen:
                         seen.add(key)
                         releases.append(r)
-                if _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles):
+                if _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles, studio_names):
                     break  # something that could really be taken found, no need to widen the search
             if queries_sent and all(q["error"] for q in queries_sent):
                 raise RuntimeError("; ".join(q["error"] for q in queries_sent))
@@ -1669,7 +1799,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
     best = _select_best(releases, allowed_resolutions, priorities, scene_title, scene_date, performer_names,
                          require_vr=is_vr, rejected_titles=rejected_titles, vr_rules=vr_rules,
                          allow_unknown_resolution=allow_unknown_resolution, taken_titles=taken_titles,
-                         size_limits=size_limits, duration_s=duration_s, torrent_cfg=torrent_cfg)
+                         size_limits=size_limits, duration_s=duration_s, torrent_cfg=torrent_cfg, studio_names=studio_names)
     if best is None and not is_vr and candidate_filter is None:
         # Last resort for an older scene (v0.218.0): 2160p (scaled down to 1080p at the import) or SD, after everything in the profile.
         extra = [r for r in fallback_resolutions(db, scene_date) if r not in allowed_resolutions]
@@ -1678,7 +1808,8 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             best = _select_best(releases, wider, priorities, scene_title, scene_date, performer_names,
                                  require_vr=is_vr, rejected_titles=rejected_titles, vr_rules=vr_rules,
                                  allow_unknown_resolution=allow_unknown_resolution, taken_titles=taken_titles,
-                                 size_limits=size_limits, duration_s=duration_s, torrent_cfg=torrent_cfg)
+                                 size_limits={**size_limits, "oversize_source": 2160 in extra}, duration_s=duration_s, torrent_cfg=torrent_cfg,
+                                 studio_names=studio_names)
             if best is not None:
                 allowed_resolutions = wider
     if best is None:
@@ -1702,7 +1833,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
                                                           size_limits=size_limits, vr_rules=vr_rules,
                                                           allowed_resolutions=review_resolutions,
                                                           allow_unknown_resolution=allow_unknown_resolution,
-                                                          studio_name=studio_name)
+                                                          studio_name=studio_name, studio_names=studio_names)
             if review_candidate is None:
                 break
             if own_names is None:
@@ -1715,7 +1846,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
         taken_titles = taken_titles + unrelated
         _log(_explain_candidates(releases, review_resolutions, scene_title, scene_date, performer_names,
                                  is_vr, rejected_titles, None, review_candidate, vr_rules,
-                                 allow_unknown_resolution, taken_titles, size_limits, duration_s))
+                                 allow_unknown_resolution, taken_titles, size_limits, duration_s, studio_names))
         if not dry_run:
             previous = release_repo.get_review_candidate_for_scene(db, provider, scene_stashdb_id)
             release_repo.set_review_candidate_for_scene(db, provider, scene_stashdb_id, review_candidate)
@@ -1733,10 +1864,10 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
         # "something looked right but the quality/VR tag didn't match"
         # -- both are None from _select_best(), but they mean very
         # different things to a user checking why nothing was grabbed.
-        any_title_match = any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title")) and not predates_scene(scene_date, r)
+        any_title_match = any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names) and not predates_scene(scene_date, r)
                                for r in releases)
         if any_title_match:
-            looks_like = [r for r in releases if _candidate_plausible(scene_title, scene_date, performer_names, r.get("title")) and not predates_scene(scene_date, r)]
+            looks_like = [r for r in releases if _candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names) and not predates_scene(scene_date, r)]
             split = _split_rejected(list(rejected_titles) + taken_titles)
             if looks_like and all(_is_rejected(r.get("title"), split, r) for r in looks_like):
                 return _finish(RESULT_ALL_BLOCKLISTED)  # not a quality problem: every fitting release was refused before
@@ -1744,7 +1875,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
 
     _log(_explain_candidates(releases, allowed_resolutions, scene_title, scene_date, performer_names,
                              is_vr, rejected_titles, best, None, vr_rules, allow_unknown_resolution, taken_titles,
-                             size_limits, duration_s))
+                             size_limits, duration_s, studio_names))
     if dry_run:
         dry_info["would_grab"] = {"title": best.get("title"), "indexer": best.get("indexer"),
                                   "size": best.get("size"), "info_url": safe_info_url(best.get("infoUrl"))}

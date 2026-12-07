@@ -291,11 +291,15 @@ def main():
         result = _get(sidecar_url, f"/history?{urlencode(params)}", timeout=30)
     elif mode == "history_add":
         result = _post(sidecar_url, "/history", {k: args.get(k) for k in ("level", "title", "message", "details")})
+    elif mode == "releases_stuck_reasons":
+        # Activity > Stuck: why each scene is stuck, see stuck_reasons.py.
+        result = _post(sidecar_url, "/releases/stuck-reasons", {"scenes": args.get("scenes") or []}, timeout=60)
     elif mode == "releases_query":
         # Server-side filtered/paged listing (2026-09-26), see
         # routers/releases.py's query().
         keys = ("statuses", "q", "search_description", "search_tags", "entity_type", "vr", "providers",
-                "date_from", "date_until", "page", "per_page", "ids_only", "light", "entities", "late_addition", "order", "upgrades")
+                "date_from", "date_until", "page", "per_page", "ids_only", "light", "entities", "late_addition", "order", "upgrades",
+                "pairing", "with_pairings")
         result = _post(sidecar_url, "/releases/query", {k: args[k] for k in keys if k in args}, timeout=60)
     elif mode == "releases_bulk_status":
         # Calendar/List "Dismiss N shown" + its Undo, see

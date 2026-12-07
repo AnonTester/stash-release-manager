@@ -19,7 +19,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import release_repo
-from indexer_search import _build_queries, alias_variants, parent_studio_names, search_and_grab, studio_site_names, RESULT_PROVIDER_LOOKUP_FAILED
+from indexer_search import _build_queries, alias_variants, MaleName, parent_studio_names, search_and_grab, studio_site_names, RESULT_PROVIDER_LOOKUP_FAILED
 from routers.settings import resolve_whisparr_scope_preset
 from whisparr_client import MovieAlreadyExistsError, WhisparrLookupEmpty
 
@@ -162,9 +162,23 @@ def feed_has_lead(db, provider, scene_stashdb_id, release, search_source):
     if getattr(search_source, "name", "") != "feed":
         return True
     parents = parent_studio_names(db, provider, scene_stashdb_id, release["studio_name"])
+    # v0.265.1: the names the studio was really posted under and the stored cast (local feed queries cost no indexer request)
+    try:
+        learned = release_repo.learned_posting_names(db, release["studio_name"])
+        regulars = release_repo.studio_regular_performers(db, release["studio_name"])
+    except Exception:
+        learned, regulars = [], []
+    cast = [n for n in (_row_get(release, "cast_names") or "").split("|") if n]
     return any(search_source.search(q) for q in
-               _build_queries(release["title"], [], release["studio_name"], release["scene_date"], parents,
-                              studio_site_names(db, provider, scene_stashdb_id, release["studio_name"], parents)))
+               _build_queries(release["title"], cast, release["studio_name"], release["scene_date"], parents,
+                              studio_site_names(db, provider, scene_stashdb_id, release["studio_name"], parents), learned, regulars))
+
+
+def _row_get(row, key):
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return None
 
 
 def refresh_scene_from_provider(db, provider, scene_stashdb_id, title, scene_date, get_provider_client, write=True):
@@ -181,11 +195,17 @@ def refresh_scene_from_provider(db, provider, scene_stashdb_id, title, scene_dat
         if client is None:
             return title, scene_date, performer_names, True
         detail = client.get_scene_detail(scene_stashdb_id)
-        performer_names = []
+        performer_names, men = [], []
         for p in (detail or {}).get("performers") or []:
             if (p.get("performer") or {}).get("name"):
-                performer_names.append(p["performer"]["name"])
-                performer_names += alias_variants(p)  # the "as" credit / full-name aliases (v0.218.2)
+                # women first, men marked (v0.265.1): the queries name the women -- release names do
+                if (p["performer"].get("gender") or "").upper() == "MALE":
+                    men.append(MaleName(p["performer"]["name"]))
+                    men += alias_variants(p)
+                else:
+                    performer_names.append(p["performer"]["name"])
+                    performer_names += alias_variants(p)  # the "as" credit / full-name aliases (v0.218.2)
+        performer_names += men
         # The provider's CURRENT title/date (found live: the provider renamed a placeholder title to its real
         # one; searching the stale title grabbed a wrong release twice). Stored too, so lists show it.
         fresh_title, fresh_date = (detail or {}).get("title"), (detail or {}).get("date")

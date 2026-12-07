@@ -112,16 +112,34 @@
       },
       redraw: () => view.redraw(),
     });
+    // Releases stored without a cast get it read once per opened page (StashDB batches, <= 200 per call), behind the list.
+    let castAsked = false;
+    async function readMissingCast() {
+      const stashdb = ids.find((x) => x.provider === 'stashdb');
+      if (castAsked || !stashdb) return;
+      castAsked = true;
+      let filled = 0;
+      for (let n = 0; n < 20; n += 1) {
+        const res = await window.SRW.runOp('backlog_pairings', { provider: 'stashdb', entity_type: entityType, entity_stashdb_id: stashdb.stashId });
+        if (!res || res.error) break;
+        filled += res.filled || 0;
+        if (!res.remaining) break;
+      }
+      if (filled && view.node.isConnected && !view.node.querySelector('.srw-inline-confirm')) await view.reload();
+    }
     view = window.SRW.buildFilteredPagedList({
-      filters: ['search', 'description', 'vr', 'dates', 'providers', 'dismissed'],
+      filters: ['search', 'description', 'vr', 'pairing', 'dates', 'providers', 'dismissed'],
       perPage: 25,
       showFilterBarFrom: 0, // the short first row is always there: "Show dismissed" is wanted exactly when the list is empty
       emptyText: 'No new releases found.',
       fetchPage: async (f, page, perPage) => {
         const response = await window.SRW.runOp('releases_query', {
-          ...window.SRW.releaseQueryArgs(f), statuses: window.SRW.statusesFor(f, ['new']), entities, page, per_page: perPage,
+          ...window.SRW.releaseQueryArgs(f), statuses: window.SRW.statusesFor(f, ['new']), entities, page, per_page: perPage, with_pairings: true,
         });
         if (response.error) return response;
+        // No `pairings` = a sidecar from before the filter: no drop-down, so "Dismiss all matching" can never be wider than what is shown.
+        if (response.pairings) view.setPairingOptions(window.SRW.pairingOptionsFromCounts(response.pairings));
+        if (response.pairings && response.pairings['(unread)']) readMissingCast();
         return { total: response.total, items: response.rows };
       },
       keep: true, // pages already read are shown at once and checked quietly behind it; a Dismiss / Add takes the row out without a request

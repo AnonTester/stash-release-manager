@@ -74,6 +74,8 @@ def tags_text(tags):
 _GENDER_LETTER = {"MALE": "B", "FEMALE": "G", "TRANSGENDER_MALE": "T", "TRANSGENDER_FEMALE": "T", "INTERSEX": "T", "NON_BINARY": "T"}
 _LETTER_ORDER = "BGT?"
 PAIRING_GROUP_FROM = 5
+PAIRING_NONE = "(none)"  # filter value: the provider lists no cast ('' in the table)
+PAIRING_UNREAD = "(unread)"  # filter value: the cast was never read (NULL)
 
 
 def pairing_code(performers):
@@ -281,7 +283,7 @@ _DAY_EXPR = "COALESCE(release.scene_date, substr(release.scene_created, 1, 10))"
 
 def query_releases(db, statuses=("new",), q="", search_description=False, entity_type=None, vr=None,
                    providers=None, date_from=None, date_until=None, page=1, per_page=100, ids_only=False, light=False,
-                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None):
+                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None, pairing=None):
     """Server-side filtered + paged release listing (2026-09-26, List view
     paging -- replaces loading up to list_view_limit rows and filtering
     in the browser). Filters apply per release ROW, exactly like the old
@@ -301,7 +303,8 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     provider id). `late_addition`: True/False to show only / hide
     back-catalogue additions (see watcher._is_late_addition()). `order`:
     'day' (scene day, newest first -- default), 'handoff' (newest
-    hand-off first, for the wishlist section) or 'imported'. `upgrades`: 'only' / 'hide' rows that replace a library file (release.upgrade_of)."""
+    hand-off first, for the wishlist section) or 'imported'. `upgrades`: 'only' / 'hide' rows that replace a library file (release.upgrade_of).
+    `pairing`: one scene pairing ('B/G' ...), PAIRING_NONE (the provider lists no cast) or PAIRING_UNREAD (cast never read)."""
     where = [f"release.status IN ({','.join('?' * len(statuses))})"]
     params = list(statuses)
     if "dismissed" in statuses and len(statuses) > 1:  # "Show dismissed" next to other statuses (v0.253.8): releases of a hidden studio stay hidden
@@ -340,6 +343,11 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     if late_addition is not None:
         where.append("release.late_addition = ?")
         params.append(1 if late_addition else 0)
+    if pairing == PAIRING_UNREAD:
+        where.append("release.cast_pairing IS NULL")
+    elif pairing:
+        where.append("release.cast_pairing = ?")
+        params.append("" if pairing == PAIRING_NONE else pairing)
     if date_from:
         where.append(f"{_DAY_EXPR} >= ?")
         params.append(date_from)
@@ -388,6 +396,21 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
     if light:  # v0.249.8: only what decides how a Calendar card looks -- the page compares this with what it shows before it asks for the full rows
         return {"total": total, "rows": [{k: r[k] for k in LIGHT_KEYS if k in r.keys()} for r in rows]}
     return {"total": total, "rows": [_listed(r) for r in rows]}
+
+
+def pairing_counts(db, statuses, entities):
+    """{pairing: number of scenes} of these watched entities' releases in these statuses, for the pairing filter's drop-down. The other
+    filters do not count: the drop-down shows what the list holds. PAIRING_NONE / PAIRING_UNREAD stand for '' and NULL."""
+    pairs = [(t, i) for t, i in entities or [] if t in ("studio", "performer") and i]
+    if not pairs or not statuses:
+        return {}
+    sql = f"""SELECT cast_pairing AS code, COUNT(DISTINCT provider || '|' || scene_stashdb_id) AS n FROM release
+              WHERE status IN ({','.join('?' * len(statuses))})
+                AND ({' OR '.join('(entity_type = ? AND entity_stashdb_id = ?)' for _ in pairs)})
+              GROUP BY cast_pairing"""
+    with db.connect() as conn:
+        rows = conn.execute(sql, list(statuses) + [v for pair in pairs for v in pair]).fetchall()
+    return {PAIRING_UNREAD if r["code"] is None else r["code"] or PAIRING_NONE: r["n"] for r in rows}
 
 
 LIGHT_KEYS = ("provider", "scene_stashdb_id", "entity_type", "entity_stashdb_id", "status", "last_search_result", "download_job_id", "is_vr",
@@ -1146,6 +1169,60 @@ def studio_of_scene(db, provider, scene_stashdb_id):
         r = conn.execute("SELECT studio_id, studio_name FROM release WHERE provider = ? AND scene_stashdb_id = ? "
                          "ORDER BY studio_id IS NULL LIMIT 1", (provider, scene_stashdb_id)).fetchone()
     return (r["studio_id"], r["studio_name"]) if r else (None, None)
+
+
+_POSTED_DATE_RE = re.compile(r"(?:^|[^0-9])((?:19|20)?\d{2})[ ._-](\d{2})[ ._-](\d{2})(?=[^0-9]|$)")
+
+
+def _compact(text):
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def learned_posting_names(db, studio_name, limit=4):
+    """Names this studio's scenes were really POSTED under, learned from our own imports (v0.265.1): "EvilAngel.26.12.05..." imported for a
+    "Secret Crush" scene says Secret Crush is posted as EvilAngel. Only a single leading name in front of the release date ("EvilAngel",
+    "LittleCaprice-Dreams"), not the studio itself, most frequent first. Nothing stored: read from the release rows each time."""
+    own = _compact(studio_name)
+    if not own:
+        return []
+    with db.connect() as conn:
+        rows = conn.execute("SELECT grabbed_title FROM release WHERE studio_name = ? AND status = 'imported' AND grabbed_title IS NOT NULL",
+                            (studio_name,)).fetchall()
+    counts = {}
+    for r in rows:
+        title = r["grabbed_title"] or ""
+        m = _POSTED_DATE_RE.search(title)
+        if not m:
+            continue
+        raw = title[:m.start() + 1].strip(" ._-")
+        if not raw or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*", raw):
+            continue  # "Some.Site", "SomeSite.Some.Title" -- not one name
+        key = _compact(raw)
+        if len(key) < 4 or key == own or key in own or own in key:
+            continue
+        name, n = counts.get(key, (raw, 0))
+        counts[key] = (name, n + 1)
+    return [name for name, _ in sorted(counts.values(), key=lambda x: -x[1])][:limit]
+
+
+def studio_regular_performers(db, studio_name, min_scenes=5, share=0.6):
+    """Performers who are in (nearly) every scene of this studio (v0.265.1: "Tyler Nixon" at Hot Milfs Fuck, "Host Name" at his own studio):
+    a query naming them says nothing about WHICH scene, and paired with the other performer it finds nothing (release names name the other
+    one). A performer whose name is the studio's own name counts too. Read from the stored casts of this studio's scenes."""
+    own = _compact(studio_name)
+    with db.connect() as conn:
+        rows = conn.execute("SELECT scene_stashdb_id, MAX(cast_names) AS cast_names FROM release WHERE studio_name = ? AND cast_names IS NOT NULL "
+                            "AND cast_names != '' GROUP BY provider, scene_stashdb_id", (studio_name,)).fetchall()
+        # A WATCHED performer is never a regular: this studio's stored scenes are mostly hers BECAUSE she is watched
+        watched = {_compact(r["name"]) for r in conn.execute("SELECT name FROM watchlist WHERE entity_type = 'performer'")}
+    counts, names = {}, {}
+    for r in rows:
+        for n in {x for x in (r["cast_names"] or "").split("|") if x}:
+            counts[_compact(n)] = counts.get(_compact(n), 0) + 1
+            names[_compact(n)] = n
+    out = {names[k] for k, c in counts.items() if len(rows) >= min_scenes and c >= share * len(rows) and k not in watched}
+    out |= {n for k, n in names.items() if own and len(k) >= 4 and (k == own or k in own or own in k) and k not in watched}
+    return sorted(out)
 
 
 def get_scene_urls(db, provider, scene_stashdb_id):

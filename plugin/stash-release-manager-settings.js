@@ -1816,9 +1816,10 @@
       assignWrap.appendChild(el('p', {
         className: 'srw-hint',
         textContent: 'Larger releases are never grabbed or offered for review (e.g. whole site packs). '
-          + 'Your library: 1080p is 99 % under 5.4 GB, 2160p 99 % under 11.4 GB. 0 = no limit.',
+          + 'Your library: 1080p is 99 % under 5.4 GB, 2160p 99 % under 11.4 GB. 0 = no limit. '
+          + 'A 2160p release above its limit is still taken as a last resort, only to be re-encoded to 1080p: for a scene old enough for the last-resort qualities (Settings > Quality), when nothing else fits, up to the third number (0 = never).',
       }));
-      [['max_file_gb', 'Up to 1440p (GB)', '8'], ['max_file_gb_2160', '2160p (GB)', '12']].forEach(([key, label, def]) => {
+      [['max_file_gb', 'Up to 1440p (GB)', '8'], ['max_file_gb_2160', '2160p (GB)', '12'], ['max_file_gb_2160_source', '2160p as the source of a re-encode (GB)', '25']].forEach(([key, label, def]) => {
         const input = el('input', { type: 'number', min: '0', step: '0.5', value: settings[key] || def });
         const status = el('span', { className: 'srw-key-status' });
         assignWrap.appendChild(el('label', {}, [`${label}: `, input]));

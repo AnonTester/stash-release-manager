@@ -112,7 +112,7 @@ from routers.scan import router as scan_router, init_scan_router, set_progress a
 from routers.settings import (
     router as settings_router, init_settings_router, DEFAULTS, get_setting_value,
     resolve_whisparr_quality_profiles, resolve_quality_profiles, resolve_whisparr_scope_preset, resolve_file_import_source,
-    resolve_search_backend, whisparr_configured,
+    resolve_search_backend,
 )
 from routers.stashdb_favorites import (
     router as stashdb_favorites_router, init_stashdb_favorites_router,
@@ -636,6 +636,8 @@ def run_whisparr_blocklist_sync():
         logger.info("run_whisparr_blocklist_sync: already in progress, skipping this trigger")
         return {"skipped": True, "reason": "a Whisparr blocklist sync is already in progress"}
     try:
+        if not _whisparr_usable():  # also covers the manual "Sync now" button: no Whisparr request under 'no_whisparr'
+            return {"skipped": True, "reason": "Whisparr is not configured or the preset is no_whisparr -- Whisparr is ignored"}
         result = _logged("whisparr_blocklist_sync", lambda: sync_whisparr_blocklist(db, get_whisparr_client()))
         _mark_ran("whisparr_blocklist_sync")
         return result
@@ -1039,8 +1041,8 @@ def run_import_check():
         logger.info("run_import_check: already in progress, skipping this trigger")
         return {"skipped": True, "reason": "an import check is already in progress"}
     try:
-        if not whisparr_configured(db):
-            return {"skipped": True, "reason": "Whisparr is not configured"}
+        if not _whisparr_usable():
+            return {"skipped": True, "reason": "Whisparr is not configured or the preset is no_whisparr -- Whisparr is ignored"}
         return check_import_status(db, get_whisparr_client(), get_stash_client(), get_stashdb_client())
     finally:
         _import_check_lock.release()
@@ -1939,7 +1941,7 @@ async def _scan_loop():
 async def _safety_sweep_loop():
     while True:
         interval_hours = _get_setting("safety_sweep_interval_hours")
-        if interval_hours < PAUSED_INTERVAL_THRESHOLD_HOURS and _scope_allows("scenes") and whisparr_configured(db):
+        if interval_hours < PAUSED_INTERVAL_THRESHOLD_HOURS and _scope_allows("scenes") and _whisparr_usable():
             try:
                 reset = await asyncio.to_thread(get_whisparr_client().safety_sweep)
                 for resource in ("studio", "performer"):
@@ -2015,7 +2017,7 @@ async def _box_favorites_loop():
 async def _whisparr_blocklist_sync_loop():
     while True:
         interval_hours = _get_setting("whisparr_blocklist_sync_interval_hours")
-        if interval_hours < PAUSED_INTERVAL_THRESHOLD_HOURS and _scope_allows("scenes") and whisparr_configured(db):
+        if interval_hours < PAUSED_INTERVAL_THRESHOLD_HOURS and _scope_allows("scenes") and _whisparr_usable():
             wait = _hours_until_due("whisparr_blocklist_sync", interval_hours)
             if wait > 0:
                 await asyncio.sleep(max(wait, 0.01) * 3600)

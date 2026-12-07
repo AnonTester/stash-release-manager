@@ -192,10 +192,19 @@
     // Built side by side (each one asks the sidecar for its own bits), the downloads first in the list.
     const stuckSection = (async () => {
       const [scenesPreview, moviesPreview, torrents] = await stuckExtras;
+      // Why each stuck scene is stuck (v0.264.0); without the answer (an older sidecar) the list is as before, without the Reason / Age filters.
+      let stuckReasons = null;
+      if (stuck.length) {
+        const answer = await window.SRW.runOp('releases_stuck_reasons', { scenes: stuck.map((r) => ({ provider: r.provider, scene_stashdb_id: r.scene_stashdb_id })) }).catch(() => null);
+        if (answer && !answer.error && answer.reasons) {
+          stuck.forEach((r) => { r._why = answer.reasons[`${r.provider}:${r.scene_stashdb_id}`] || null; });
+          stuckReasons = answer;
+        }
+      }
       const stuckGroup = await withTorrentProblems(withStuckToolbar(await buildSection('Stuck (searched, nothing usable found)', stuck, {
         emptyText: 'Nothing stuck right now.',
         showSearchStatus: true, showSearchActions: true, showImportError: true, sortBy: 'last_search_at', onChanged: () => render(container),
-        movieRows: movieRows(filmsStuck, progressElements, container),
+        movieRows: movieRows(filmsStuck, progressElements, container), stuckReasons: stuckReasons || (filmsStuck.length ? { groups: STUCK_MOVIE_GROUPS } : null),
       }), scenesPreview, moviesPreview), container, torrents, sentGrouped);
       if (stuckTooNew) {
         const note = window.SRW.el('p', { className: 'srw-hint', textContent: `${stuckTooNew} scene${stuckTooNew === 1 ? '' : 's'} dated today or yesterday ${stuckTooNew === 1 ? 'is' : 'are'} not listed here yet: indexers often post a release hours after its date. ${stuckTooNew === 1 ? 'It is' : 'They are'} searched as usual and stay on the Releases page's wishlist.` });
@@ -402,9 +411,23 @@
     return group;
   }
 
+  const AGE_BUCKETS = [['week', 'Released in the last 7 days'], ['month', 'Released 8-30 days ago'], ['older', 'Released more than 30 days ago']];
+  function ageBucket(date) {
+    const t = Date.parse(String(date || '').slice(0, 10));
+    if (Number.isNaN(t)) return '';
+    const days = (Date.now() - t) / 86400000;
+    return days <= 7 ? 'week' : days <= 30 ? 'month' : 'older';
+  }
+  // A stuck movie: the movie search's own result, in the scene groups' words.
+  const STUCK_MOVIE_GROUPS = [{ key: 'problem', label: 'Search or setup problem' }, { key: 'blocklisted', label: 'Everything found is blocklisted' },
+    { key: 'nothing', label: 'Nothing found' }, { key: 'other', label: 'Other' }];
+  function movieReason(f) {
+    return { no_match: 'nothing', rejected: 'blocklisted', error: 'problem' }[(f || {}).last_search_result] || 'other';
+  }
+
   async function buildSection(label, releases, {
     emptyText, showProgress, progressElements, showSearchStatus, sortBy, collapsed,
-    showImportError, showFixWrongDownload, onChanged, showThumb = true, rememberKey, showSearchActions, movieRows = [], openScene = false,
+    showImportError, showFixWrongDownload, onChanged, showThumb = true, rememberKey, showSearchActions, movieRows = [], openScene = false, stuckReasons = null,
   } = {}) {
     const {
       el, sceneUrl, buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, confirmInline,
@@ -459,8 +482,33 @@
         li.push(el('span', {
           className: 'srw-search-status',
           title: r.last_search_at ? `Last checked: ${r.last_search_at.slice(0, 16).replace('T', ' ')}` : '',
-          textContent: window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result),
+          textContent: r._why ? r._why.detail : window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result),
         }));
+      }
+      // A result the size limit refused (v0.264.2): "Accept anyway" downloads the smallest of them (the sizes and the limit are in the reason text; the
+      // others can be picked in Last search). The grab does not look at the limit again; it is the same call as Grab in Last search.
+      const refused = showSearchStatus && r._why && r._why.too_large && r._why.too_large[0];
+      if (refused) {
+        const sizeLabel = (b) => (b >= 999.5e6 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`);
+        const askStatus = el('span', { className: 'srw-key-status' });
+        li.push(el('button', {
+          type: 'button', className: 'srw-btn', textContent: `Accept anyway (${sizeLabel(refused.size)})`,
+          title: `Download the smallest result the size limit refused: ${refused.title}`,
+          onClick: (e) => confirmInline(e.currentTarget,
+            `Download "${window.SRW.cleanReleaseTitle ? window.SRW.cleanReleaseTitle(refused.title) : refused.title}" (${sizeLabel(refused.size)}${refused.limit ? `, the limit is ${sizeLabel(refused.limit)}` : ''}) although it is larger than the limit?`
+              + (refused.resolution === 2160 ? ' A 2160p file is scaled down to 1080p when it is imported.' : ''),
+            async () => {
+              window.SRW.setBusy(askStatus, 'searching the indexers again and grabbing...');
+              try {
+                const result = await window.SRW.runOp('releases_last_search_grab', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, candidate: refused });
+                if (result.error) { askStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Accept anyway', result.error, 'error'); return; }
+                if (!result.grab) { askStatus.textContent = ` not grabbed: ${String(result.result || 'refused').replace(/_/g, ' ')}`; return; }
+                window.SRW.notify('Accept anyway', `"${r.title}" is downloading: ${refused.title}`, 'success');
+                if (onChanged) onChanged();
+              } catch (err) { askStatus.textContent = ` error: ${err.message}`; }
+            }),
+        }));
+        li.push(askStatus);
       }
       // The same search actions as on the Releases page's On Wishlist rows (v0.106.9): Last search (what was searched and why
       // nothing was taken), Search via Whisparr, and Search… (own query + Grab).
@@ -794,7 +842,17 @@
       provider: (r) => r.provider,
       date: (r) => r.scene_date || r.scene_created,
       kind: (r) => (r._filmLi ? 'movies' : 'scenes'),
+      reason: (r) => (r._filmLi ? movieReason(r._filmLi._film) : (r._why || {}).group),
+      age: (r) => ageBucket(r.scene_date || r.scene_created),
     };
+    // Activity > Stuck (v0.264.0): the drop-downs "Reason" (from the sidecar's reading of each last search) and "Age" (how long ago the scene was released).
+    const choice = (accessor, labels) => {
+      const counts = new Map();
+      sorted.forEach((r) => { const k = accessor(r); if (k) counts.set(k, (counts.get(k) || 0) + 1); });
+      return labels.filter(([k]) => counts.has(k)).map(([k, label]) => ({ key: k, label, count: counts.get(k) }));
+    };
+    const reasonOptions = stuckReasons ? choice(fields.reason, stuckReasons.groups.map((g) => [g.key, g.label])) : [];
+    const ageOptions = stuckReasons ? choice(fields.age, AGE_BUCKETS) : [];
     // "Dismiss N on this page" / "Dismiss all N matching" where the rows have a Dismiss (Stuck, Source file missing): the same pair as the Releases page.
     const bar = window.SRW.buildBulkDismissBar({
       getPage: () => shownItems.filter(dismissible), getTotal: () => (view ? window.SRW.filterLocally(sorted, view.state, fields).filter(dismissible).length : 0),
@@ -811,11 +869,12 @@
     // Filter bar + paging (2026-09-26, user principle), same component as
     // everywhere else; the bar shows once a section has >10 entries.
     view = window.SRW.buildFilteredPagedList({
-      filters: ['search', 'kind', 'description', 'type', 'vr', 'dates', 'providers', 'upgrades'],
+      filters: ['search', 'kind', ...(stuckReasons ? ['reason', 'age'] : []), 'description', 'type', 'vr', 'dates', 'providers', 'upgrades'],
+      reasonOptions, ageOptions,
       perPage: 40,
       showFilterBarFrom: 10,
       fetchPage: window.SRW.localPageFetcher(() => sorted, fields),
-      onTotal: (total, active) => { shownFiltered = active; },
+      onTotal: (total, active) => { shownFiltered = active; if (drawReasonButtons) drawReasonButtons(); },
       renderItems: (items) => {
         shownItems = items;
         const ul = el('ul', { className: 'srw-release-list' }, items.map(renderRow));
@@ -824,6 +883,21 @@
         return ul;
       },
     });
+    // The reasons as buttons right above the list (v0.264.0): the filter bar's own drop-down hides behind the funnel button. The counts follow the rows.
+    let drawReasonButtons = null;
+    if (reasonOptions.length) {
+      const buttons = el('div', { className: 'srw-toolbar srw-reason-buttons' });
+      drawReasonButtons = () => {
+        const options = choice(fields.reason, stuckReasons.groups.map((g) => [g.key, g.label]));
+        const all = [{ key: '', label: 'All', count: sorted.length }, ...options];
+        buttons.replaceChildren(...all.map((o) => el('button', {
+          type: 'button', className: `srw-btn${view.state.reason === o.key ? ' srw-btn-primary' : ''}`, textContent: `${o.label} (${o.count})`,
+          title: o.key ? 'Show only the scenes stuck for this reason' : 'Show every stuck scene',
+          onClick: () => view.setFilter({ reason: o.key }),
+        })));
+      };
+      group.appendChild(buttons);
+    }
     if (hasDismiss && sorted.some(dismissible)) group.appendChild(bar.node);
     group.appendChild(view.node);
     await view.reset(); // rows (and their progress bars) exist before the poll below starts
