@@ -276,6 +276,7 @@
     const nMovies = movies && !movies.error ? movies.count || 0 : 0;
     if (!nScenes && !nMovies) return group;
     const status = el('span', { className: 'srw-key-status' });
+    const progress = el('div', { className: 'srw-stuck-progress' });
     const buttons = [];
     if (nScenes) {
       const btn = el('button', {
@@ -287,7 +288,8 @@
         try {
           const r = await window.SRW.runOp('indexer_search_run_stuck');
           status.textContent = r.error ? ` error: ${r.error}`
-            : (r.started ? ` running in the background (${r.count} scene release(s)) -- the result appears in History; reload this page afterwards` : ' nothing to search');
+            : (r.started ? '' : ' nothing to search');
+          if (r.started) pollStuckProgress(progress, true);
         } catch (err) { status.textContent = ` error: ${err.message}`; }
       }));
       buttons.push(btn);
@@ -302,7 +304,8 @@
         try {
           const r = await window.SRW.runOp('films_search_stuck');
           status.textContent = r.error ? ` error: ${r.error}`
-            : (r.started ? ` running in the background (${r.count} movie(s)) -- the result appears in History; reload this page afterwards` : (r.reason || ' nothing to search'));
+            : (r.started ? '' : (r.reason || ' nothing to search'));
+          if (r.started) pollStuckProgress(progress, true);
         } catch (err) { status.textContent = ` error: ${err.message}`; }
       }));
       buttons.push(btn);
@@ -310,7 +313,51 @@
     const bar = el('div', { className: 'srw-toolbar' }, [...buttons, status]);
     const summary = group.querySelector(':scope > summary');
     if (summary) summary.after(bar); else group.prepend(bar);
+    bar.after(progress);
+    pollStuckProgress(progress); // a run started before this render (or before a reload) shows its bar again
     return group;
+  }
+
+  // Progress of "Search all stuck scenes / movies" (v0.265.4). The sidecar keeps the numbers, so the bar is back after a reload; it asks again
+  // every 3 s while something runs and stops when the bar leaves the page.
+  const STUCK_RUN_LABELS = { stuck_scenes: 'Searching the stuck scenes', stuck_movies: 'Searching the stuck movies' };
+  const stuckPollTimers = new WeakMap();
+  async function pollStuckProgress(wrap, justStarted) {
+    const { el } = window.SRW;
+    if (stuckPollTimers.has(wrap)) return; // already polling this bar
+    let waitForStart = justStarted ? 8 : 0; // right after the click the run needs a moment before it reports; ask a few more times
+    let seen = false;      // the bar is built BEFORE the page puts it into the document: not connected yet is no reason to stop (v0.265.10)
+    let notYet = 40;       // ... for up to ~20 s
+    const tick = async () => {
+      if (wrap.isConnected) seen = true;
+      else if (!seen && notYet-- > 0) { stuckPollTimers.set(wrap, setTimeout(tick, 500)); return; }
+      else { stuckPollTimers.delete(wrap); return; } // the page was left or re-rendered
+      let data = null;
+      try { data = await window.SRW.runOp('indexer_search_progress'); } catch (e) { data = null; }
+      wrap.innerHTML = '';
+      let running = false;
+      for (const [key, job] of Object.entries(data && !data.error ? data : {})) {
+        const label = STUCK_RUN_LABELS[key] || key;
+        if (job.running) {
+          running = true;
+          const pct = job.total ? Math.round((job.current / job.total) * 100) : 0;
+          wrap.appendChild(el('div', { className: 'srw-progress-track' }, [el('div', { className: 'srw-progress-fill', style: `width: ${pct}%` })]));
+          wrap.appendChild(el('div', { className: 'srw-hint', textContent: `${label}... ${job.current}/${job.total}${job.label ? ` (${job.label})` : ''}` }));
+        } else {
+          wrap.appendChild(el('div', { className: 'srw-hint', textContent: `${label}: finished (${job.total}) -- the result is in History; reload this page to see the new list` }));
+        }
+      }
+      if (!running && waitForStart > 0) { // a finished run of earlier today may still be listed: keep asking until the new one reports
+        waitForStart -= 1;
+        if (!wrap.childElementCount) wrap.appendChild(el('div', { className: 'srw-hint', textContent: 'Starting the search...' }));
+        stuckPollTimers.set(wrap, setTimeout(tick, 1500));
+        return;
+      }
+      stuckPollTimers.set(wrap, running ? setTimeout(tick, 3000) : 0);
+      if (!running) stuckPollTimers.delete(wrap);
+    };
+    stuckPollTimers.set(wrap, 0);
+    await tick();
   }
 
   // Torrents that need a look (v0.231.0, torrent_health.py): stalled, stuck, in error or gone from the download client. They sit at the top of
@@ -771,7 +818,7 @@
           const where = found.list ? ` — which is on ${listName(found.list)}${found.list === 'upgrade' ? ' (not placed automatically)' : ''}.` : ' — not one you are looking for.';
           // The scene's name opens it at the provider (stash-box), its studio is named next to it -- the same title can belong to another studio.
           const sceneLink = () => el('a', { href: sceneUrl(r.provider, found.id), target: '_blank', rel: 'noopener noreferrer', textContent: `"${found.title || found.id}"` });
-          const studioPart = found.studio ? ` (${found.studio})` : '';
+          const studioPart = (found.studio || found.date) ? ` (${[found.studio, found.date].filter(Boolean).join(', ')})` : '';
           foundNote.replaceChildren(...(found.source === 'name'
             ? ['The release name looks like the scene ', sceneLink(), studioPart + (found.list ? `, which is on ${listName(found.list)}` : '') + ' — the hashes of the file do not confirm it.']
             : ['The file is the scene ', sceneLink(), studioPart + where + (found.source === 'known' ? ' (same hashes as a release we already know)' : '')]));
@@ -780,7 +827,10 @@
             + (check.name_fits === true ? 'The release name fits this scene, so this is probably an encode nobody has registered — "File is correct" keeps it.'
               : check.name_fits === false ? 'The release name does not fit this scene either.' : '');
         }
-        if (found && (found.list === 'wishlist' || !found.list) && found.source !== 'name') {
+        if (found && found.duplicate_of) {
+          foundNote.append(document.createElement('br'), `The library has this exact file already: "${found.duplicate_of.title}" (${found.duplicate_of.path}). The download is a duplicate, so it is not offered for that scene.`);
+        }
+        if (found && (found.list === 'wishlist' || !found.list) && found.source !== 'name' && !found.duplicate_of) {
           extra.push(window.SRW.iconButton('button', 'faArrowRight', 'Use for that scene', {
             title: 'Tag the file as that scene, rename and move it to the naming scheme, count that wishlist scene as imported; this scene goes back on the wishlist and the wrong download is blocklisted',
             onClick: (e) => confirmInline(e.currentTarget,
@@ -792,8 +842,9 @@
                   if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Use for that scene', result.error, 'error'); return; }
                   const org = result.organized || {};
                   const bad = (org.failed || []).length;
-                  window.SRW.notify('Use for that scene', `"${result.title}" is imported from this file` +
-                    ((org.done || []).length ? ' (renamed / moved).' : bad ? ` (renaming failed: ${org.failed[0].reason}).` : (org.not_organized || []).length ? ' (not renamed: it needs a check in Maintenance > Organize library).' : '.'), bad ? 'error' : 'success');
+                  const notOrg = (org.not_organized || [])[0];
+                  window.SRW.notify('Use for that scene', `The file now belongs to "${result.title}" (marked as imported, tagged, "${r.title}" is back on the wishlist). ` +
+                    ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : notOrg ? `It was NOT renamed: ${notOrg.reason || 'see Maintenance > Organize library'}.` : 'It already had the right name.'), bad ? 'error' : 'success');
                   if (onChanged) onChanged();
                 } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
               }),
@@ -836,6 +887,7 @@
     const fields = {
       text: (r) => `${r.title || ''} ${r.studio_name || ''}`,
       description: (r) => r.details,
+      tags: (r) => (r.tags || '').split('|').join(' '),
       type: (r) => (r.entity_types && r.entity_types.length === 1 ? r.entity_types[0] : r.entity_type),
       vr: (r) => r.is_vr,
       upgrade: (r) => Boolean(r.upgrade_of),

@@ -146,6 +146,12 @@ def predates_scene(scene_date, release, today=None):
         return False
 
 
+class ParentName(str):
+    """A PARENT studio's name among the scene's studio names (v0.265.5). It explains words in a release name only where something else
+    (the exact date, a credited performer) also points at the scene -- never for a title-only match: a parent studio has scenes of its
+    own, often with the same title ("Family_Therapy..Girlfriend.Practice" is the parent's 2020 scene, not the child studio's 2023 one)."""
+
+
 class AliasName(str):
     """A name a credited performer is also known under (the scene's own "as" credit and full-name aliases from StashDB, v0.218.2): any of them in a
     release name counts like the performer's own name (case: credited "as Kitty Wild", the performer is "Xenia Blondi"). `.of` = the performer's own
@@ -160,6 +166,26 @@ class AliasName(str):
 class MaleName(str):
     """A credited performer the provider lists as MALE (v0.265.1). Still a performer for every check; only the single-performer QUERIES skip
     him -- release names are named after the women ("HotMilfsFuck.26.10.25.Sofia.Fine...", never "...Tyler.Nixon")."""
+
+
+def strip_studio_initials(performer_names, studio_names):
+    """StashDB lists some studios' performers with the studio's initials as a tag ("Aika Monroe Ls" at Lancelot Styles); no release or search
+    index carries it ("AnalVids.26.11.11.Aika.Monroe"). The performer's name without that last word replaces it (v0.265.11). Only a last word that
+    IS the initials of one of the studio's names, on a name of two or more other letters' words, is dropped."""
+    initials = set()
+    for name in studio_names or ():
+        words = re.findall(r"[A-Za-z0-9]+", str(name))
+        if len(words) >= 2:
+            initials.add("".join(w[0] for w in words).lower())
+    if not initials:
+        return performer_names
+    out = []
+    for name in performer_names or []:
+        words = str(name).split()
+        if not isinstance(name, AliasName) and len(words) >= 3 and words[-1].lower() in initials:
+            name = " ".join(words[:-1])
+        out.append(name)
+    return out
 
 
 def primary_names(performer_names):
@@ -435,6 +461,24 @@ def _near_date_studio_match(scene_title, scene_date, performer_names, studio_nam
     return not _foreign_words(scene_title, performer_names, candidate_title, studio_names)
 
 
+def _performer_titled_studio_match(scene_title, scene_date, performer_names, candidate_title, studio_names=()):
+    """A release of the scene's own studio that names one of its performers and is dated within 45 days of the scene -- for studios whose scenes
+    are known by the performer (v0.265.6: "Micky Muffin" at Woodman Casting X, whose title is only her name) or whose release date / title the
+    provider has otherwise different (v0.265.7: "Girlfriend Practice" 27.06. vs the release "AnalTherapyXXX.23.06.15.Stella.Barey.Ready"). The
+    same woman can have another scene there, so this is never an automatic grab, only offered under "Needs review". The release's date
+    is required (an undated one proves nothing about the scene)."""
+    if not studio_names or not performer_names:
+        return None
+    own = tuple(n for n in studio_names if not isinstance(n, ParentName))
+    if not _release_prefix_is_studio(candidate_title, own) or not _performer_plausible(performer_names, candidate_title):
+        return None
+    far = _release_date_far_off(scene_date, candidate_title, _REVIEW_MAX_DAYS_SINGLE_PERFORMER)
+    if far is None or far:
+        return None  # undated or too far off
+    delta = _release_date_delta(scene_date, candidate_title)
+    return delta if delta is not None else None
+
+
 _YEAR_RE = re.compile(r"(?<![0-9])(19[89][0-9]|20[0-3][0-9])(?![0-9])")
 
 
@@ -554,13 +598,31 @@ def _candidate_plausible(scene_title, scene_date, performer_names, candidate_tit
     # With the scene's studio names known (v0.265.1) the studio / platform / episode code words are explained -- then NOTHING else may be left;
     # the one word the old rule tolerates is exactly the studio word it could not explain, and must not let ANOTHER name through
     # ("NetGirl.Melody.Omg.The.Latest.NG" for another girl's "omg the latest ng" episode).
-    if (studio_names and not _foreign_words(scene_title, performer_names, candidate_title, studio_names)
+    # v0.265.5: only the studio's OWN names (the studio, its site, the names it is posted under) explain words here; a parent studio's name
+    # does not -- a title-only match must not be carried by a sibling or parent studio's scene of the same title.
+    own_names = tuple(n for n in studio_names or () if not isinstance(n, ParentName))
+    if _carries_parent_brand(candidate_title, studio_names, own_names):
+        return False  # "ParentBrand.Girlfriend.Practice": the parent's own scene of that title (the one-word tolerance below must not let it in)
+    if (own_names and not _foreign_words(scene_title, performer_names, candidate_title, own_names)
             and not _date_contradicts(scene_date, candidate_title)):
         return True
     foreign = len(_foreign_words(scene_title, performer_names, candidate_title))
     if foreign > _MAX_FOREIGN_WORDS:
         return False
     return not (foreign == 1 and _date_contradicts(scene_date, candidate_title))
+
+
+def _carries_parent_brand(candidate_title, studio_names, own_names):
+    """True when the release name carries a PARENT studio's whole name (compact, 8+ letters: "FamilyTherapyXXX", "Family_Therapy") and not one of the
+    scene's own studio names: that is a scene of the parent (or of a sibling), not of this studio (v0.265.5)."""
+    parents = [str(n) for n in studio_names or () if isinstance(n, ParentName)]
+    if not parents:
+        return False
+    compact = re.sub(r"[^a-z0-9]", "", (candidate_title or "").lower())
+    if not any(len(v) >= 8 and v in compact for name in parents for v in _studio_variants(name)):
+        return False
+    # whole names only: the child and the parent often share a word ("Anal Therapy" / "Family Therapy"), which says nothing
+    return not any(len(v) >= 5 and v in compact for name in own_names or () for v in _studio_variants(str(name)))
 
 
 def _release_prefix_is_studio(candidate_title, studio_names):
@@ -1327,6 +1389,9 @@ def _select_review_candidate(releases, scene_title, scene_date, performer_names,
         if _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             continue  # already auto-acceptable, not a "review" case
         near_date = _near_date_studio_match(scene_title, scene_date, performer_names, studio_name, title, studio_names)
+        studio_performer_delta = _performer_titled_studio_match(scene_title, scene_date, performer_names, title, studio_names)
+        titled_by_performer = studio_performer_delta is not None and not near_date
+        near_date = near_date or studio_performer_delta is not None  # (the co-star of a casting scene is rarely in the release name)
         if not near_date and not _all_performers_plausible(performer_names, title):
             continue
         if _year_contradicts(scene_title, scene_date, title):
@@ -1358,7 +1423,8 @@ def _select_review_candidate(releases, scene_title, scene_date, performer_names,
         age = r.get("age")
         age = age if age is not None else float("inf")
         size = r.get("size") or 0
-        key = (age, -size)
+        # the weaker "studio + performer + near date" candidates come after the others, the nearest date first
+        key = (1 + studio_performer_delta, age, -size) if titled_by_performer else (0, age, -size)
         if best_key is None or key < best_key:
             best_key, best = key, r
     if best is None:
@@ -1507,11 +1573,14 @@ def _safe(fn, default):
 
 
 def _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles, studio_names=()):
-    """True when a result looks like this scene AND is not blocklisted / not already taken for another scene -- the only kind of lead that makes
-    the next, wider query unnecessary. (A plausible but blocklisted name used to end the search at the first query: 0.217.1.)"""
+    """True when a result looks like this scene AND is not blocklisted / not already taken for another scene / not posted before the scene -- the only kind of lead
+    that makes the next, wider query unnecessary. (A plausible but blocklisted name used to end the search at the first query: 0.217.1. A title
+    match from an older scene of the same name ("Money Talks 6" for a new "Money talks") did the same until 0.265.3: the studio + date query was
+    never asked.)"""
     rejected = _split_rejected(rejected_titles)
     taken_identities = {_review_identity(t) for t in taken_titles}
     return any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names)
+               and not predates_scene(scene_date, r)  # v0.265.3: a release posted before the scene is no lead (the pick refuses it as "too old")
                and not _is_rejected(r.get("title"), rejected, r) and _review_identity(r.get("title")) not in taken_identities
                for r in releases)
 
@@ -1706,7 +1775,8 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
     parents = parent_studio_names(db, provider, scene_stashdb_id, studio_name)
     site_names = studio_site_names(db, provider, scene_stashdb_id, studio_name, parents)
     learned_names = _safe(lambda: release_repo.learned_posting_names(db, studio_name), [])
-    studio_names = tuple(n for n in [studio_name, *parents, *site_names, *learned_names] if n)
+    studio_names = tuple(n for n in [studio_name, *[ParentName(x) for x in parents if x], *site_names, *learned_names] if n)
+    performer_names = strip_studio_initials(performer_names, studio_names)
 
     try:
         if search_source is not None:

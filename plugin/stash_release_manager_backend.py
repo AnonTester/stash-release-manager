@@ -299,7 +299,7 @@ def main():
         # routers/releases.py's query().
         keys = ("statuses", "q", "search_description", "search_tags", "entity_type", "vr", "providers",
                 "date_from", "date_until", "page", "per_page", "ids_only", "light", "entities", "late_addition", "order", "upgrades",
-                "pairing", "with_pairings")
+                "pairing", "with_pairings", "undecided")
         result = _post(sidecar_url, "/releases/query", {k: args[k] for k in keys if k in args}, timeout=60)
     elif mode == "releases_bulk_status":
         # Calendar/List "Dismiss N shown" + its Undo, see
@@ -520,6 +520,12 @@ def main():
     elif mode == "compare_review_status":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/status",
                        {"status": args.get("status"), "note": args.get("note")}, timeout=30)
+    elif mode == "compare_review_bulk_status":
+        result = _post(sidecar_url, "/maintenance/compare/review-bulk-status", {"rows": args.get("rows") or []}, timeout=300)
+    elif mode == "compare_review_recheck":
+        result = _post(sidecar_url, "/maintenance/compare/review-recheck", {"dry_run": bool(args.get("dry_run"))}, timeout=30)
+    elif mode == "compare_review_recheck_state":
+        result = _get(sidecar_url, "/maintenance/compare/review-recheck", timeout=30)
     elif mode == "compare_review_unmatched":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/move-unmatched", {}, timeout=900)
     elif mode == "compare_movie_info":
@@ -889,6 +895,8 @@ def main():
         result = _get(sidecar_url, "/download-clients", timeout=15)
     elif mode == "indexer_search_stuck_preview":
         result = _get(sidecar_url, "/indexer-search/stuck", timeout=30)
+    elif mode == "indexer_search_progress":
+        result = _get(sidecar_url, "/indexer-search/progress", timeout=15)
     elif mode == "indexer_search_run_stuck":
         result = _post(sidecar_url, "/indexer-search/run-stuck", {}, timeout=30)
     elif mode == "download_clients_from_prowlarr":

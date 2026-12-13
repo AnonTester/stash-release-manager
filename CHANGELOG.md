@@ -6,6 +6,62 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.266.4
+- **Scenes you have no longer stay under "Missing from Catalog" when Whisparr is off or not answering.** The quality limit came from Whisparr. Without Whisparr (or when it does not answer) the limit of your own quality profile counts; with no limit set, having the scene is enough.
+
+## 0.266.3
+- **The Fingerprint check against ThePornDB repeats a throttled request** instead of failing.
+
+## 0.266.2
+- **The re-check of Review scenes works at ThePornDB.** Throttled requests are repeated, and one failed lookup no longer loses the scene's other hits.
+
+## 0.266.1
+- **The tag switch of the search works in "Missing from Catalog" and in the Activity lists.** It was shown but did nothing there.
+
+## 0.266.0
+- **"Dismiss" in Maintenance > Review: Identify Scene** for what no provider will ever know, for one scene or a selection, with a "Dismissed" filter and "Restore". The scene keeps its tag and its file.
+- **Unresolved cases are asked at the providers again** (every 30 days, Settings > Jobs, or with a button): a "Later" or "Dismissed" scene comes back to "Open" with a new match (same fingerprint) or a possible one (similar picture: maybe a re-encode, needs review). Nothing is assigned on its own.
+
+## 0.265.15
+- **The "Recently found" button shows a number.** "Recently found (32)": how many undecided scenes of earlier months are waiting for a decision.
+
+## 0.265.14
+- **"Recently found" no longer lists scenes that are green in the Calendar.** A scene that is new under one watched entity but on the wishlist or imported under another is left out, and so is what the library or Whisparr already has.
+
+## 0.265.13
+- **New view "Recently found" on the Releases page.** Next to List and Calendar: the undecided releases (not on the wishlist yet) of the months before the current one, newest finds first, with Add / Add + search / Dismiss and the usual filters. The current month stays in the Calendar.
+- **Releases of a studio named VR are VR.** "Tiffany Tatum VR", "CuRatedVR" and the like were stored as flat when the provider had not tagged the scene yet and showed up under Non-VR.
+
+## 0.265.12
+- **ThePornDB feeds work again.** ThePornDB now allows at most 25 entries per page; the movie and scene feeds asked for 100 and got "422 Unprocessable Entity". They ask for 25 now.
+
+## 0.265.11
+- **A performer listed with the studio's initials ("Aika Monroe Ls") is found under her plain name.** The search and the match drop a last word that is the initials of the studio's name.
+
+## 0.265.10
+- **The progress bar of "Search all stuck scenes / movies" is back after a page load while a run is working.** Polling stopped before the bar was on the page.
+
+## 0.265.9
+- **"Use for that scene" no longer turns a copy into a second file.** A downloaded file that is identical to a file the library already has is reported as a duplicate on the Import-failed row, and the action refuses it.
+
+## 0.265.8
+- **"Use for that scene" no longer ends in "renaming failed: KeyError: 'path'".** When the scene the file is given to already has a file, the result now says it was not renamed because the scene has several files; the button's message is clearer.
+
+## 0.265.7
+- **Needs review also offers a studio's release of the same performer when the title differs.** A release of the scene's own studio that names one of its performers and is dated within 45 days is offered under Needs review (never grabbed automatically), nearest date first.
+
+## 0.265.6
+- **Scenes titled only by their performer go to Needs review.** At casting-style studios the scene title is just the performer's name, so the search found the right releases but rated them "title does not match". Now a release that starts with the studio, names the performer and is dated within 45 days is offered under Needs review (never grabbed automatically).
+
+## 0.265.5
+- **A parent studio's scene of the same title is no longer taken for the scene.** A release that carries the parent studio's name and not the scene's own studio is no longer accepted on its title alone (the parent's name only explains words when the exact date or a credited performer also points at the scene), and such a result no longer ends the search. The wrong-file message now names the other scene's studio and date, e.g. "'Girlfriend Practice' (Family Therapy XXX, 2020-11-14)". Sidecar + plugin (rebuild, Reload plugins).
+
+## 0.265.4
+- **"Search all stuck scenes / movies" shows a progress bar that survives a reload.** Activity > Stuck shows "Searching the stuck scenes... 12/87 (title)" with a bar under the buttons, also after a reload; the position is kept by the sidecar and asked again every 3 seconds. Sidecar + plugin (rebuild, Reload plugins).
+
+## 0.265.3
+- **The search no longer stops at an old scene with the same title.** When the title query returned only older scenes of the same name (posted long before this scene), the search took them for a lead and never asked the studio + date or performer queries -- although the studio's own release existed. The decision whether to widen the search now applies the same "released before the scene" rule as the final pick. Sidecar + plugin version (rebuild, Reload plugins).
+
 ## 0.265.2
 - **"No Whisparr" really leaves Whisparr alone.** With the Whisparr scope "no_whisparr" but URL and API key still filled in, the blocklist sync, the safety sweep and the import check kept calling Whisparr (an unreachable Whisparr logged a ConnectionError in the History every day). They now skip like the movie jobs do. Sidecar only (rebuild).
 
