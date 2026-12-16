@@ -6,6 +6,19 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.267.0
+- **"Wrong match" on Maintenance > Import folder.** A lookup that hit the wrong scene can be rejected: the file moves to Unknown, the scene is never offered for it again, and Undo takes it back. Rebuild the sidecar container for this.
+- **A ThePornDB match by picture hash only is shown as "similar picture"**, and "Import all" leaves it out.
+
+## 0.266.8
+- **Import folder no longer analyses again on its own.** Imported rows leave the list; if the folder changed otherwise, the list stays with a note and "Analyse" makes a new one.
+
+## 0.266.7
+- **The provider's name in an Import folder match is the link** to the scene's page there.
+
+## 0.266.5
+- **Import folder shows a spinner and the running time** while it analyses.
+
 ## 0.266.4
 - **Scenes you have no longer stay under "Missing from Catalog" when Whisparr is off or not answering.** The quality limit came from Whisparr. Without Whisparr (or when it does not answer) the limit of your own quality profile counts; with no limit set, having the scene is enough.
 

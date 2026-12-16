@@ -1833,7 +1833,7 @@
       // "Refresh" also checks the analysis on screen: a changed folder (Organized, a move, a new Group) means it is made again (v0.228.4)
       const src = shown && (r.sources || []).find((x) => x.root === shown.root);
       if (shown && !src) { resultSlot.replaceChildren(); shown = null; }
-      else if (src && src.signature && src.signature !== shown.signature && !analysing) analyse(shown.root, true);
+      else if (src && src.signature && src.signature !== shown.signature && !analysing) markStale();
       restoreAnalysis(r.sources || []);
       sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => el('li', { className: 'srw-release-item' }, [
         el('strong', { textContent: s.root }),
@@ -1950,10 +1950,22 @@
     }
 
     async function analyse(root, keepStatus) {
-      if (!keepStatus) resultSlot.replaceChildren(el('p', { className: 'srw-hint', textContent: `Analysing ${root} (fingerprint lookups at StashDB and ThePornDB, this takes a minute or two)…` }));
+      // It takes minutes (measured: 4:44 for about 100 files): a spinner and the running time show that it is working (v0.266.5).
+      const text = el('span');
+      const clock = el('strong');
+      window.SRW.setBusy(text, `Analysing ${root} (fingerprint lookups at StashDB and ThePornDB, about 5 minutes for 100 files)`);
+      const busy = el('p', { className: 'srw-hint' }, [text, ' ', clock]);
+      const started = Date.now();
+      const tick = () => {
+        const sec = Math.floor((Date.now() - started) / 1000);
+        clock.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+      };
+      tick();
+      if (keepStatus) resultSlot.prepend(busy); else resultSlot.replaceChildren(busy); // an update keeps the old result visible below
+      const timer = window.setInterval(tick, 1000);
       analysing = true;
       let r;
-      try { r = await window.SRW.runOp('import_analyse', { root }); } finally { analysing = false; }
+      try { await window.SRW.loadMetadataProviderUrls(); r = await window.SRW.runOp('import_analyse', { root }); } finally { analysing = false; window.clearInterval(timer); busy.remove(); }
       if (r.error) { resultSlot.replaceChildren(el('p', { textContent: `Error: ${r.error}` })); return; }
       const at = Date.now();
       rememberAnalysis(root, r, at);
@@ -1984,16 +1996,95 @@
         const last = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
         const src = last && last.r && sources.find((x) => x.root === last.root && x.exists);
         if (!src || resultSlot.childNodes.length) return;
-        if (src.signature && last.r.signature === src.signature) { renderAnalysis(last.root, last.r, last.at); return; }
-        // Something changed since (a Group, a link, Organized, files): the saved analysis is out of date, so it is made again.
-        analyse(last.root);
+        if (src.signature && last.r.signature === src.signature) {
+          window.SRW.loadMetadataProviderUrls().then(() => renderAnalysis(last.root, last.r, last.at));
+          return;
+        }
+        // Something changed since (a Group, a link, Organized, files): the saved list is shown and marked as out of date; a new analysis takes
+        // minutes, so it is made only on "Analyse" (v0.266.8).
+        window.SRW.loadMetadataProviderUrls().then(() => { renderAnalysis(last.root, last.r, last.at); markStale(); });
       } catch (e) { /* ignore */ }
     }
 
-    let shown = null; // {root, signature} of the analysis on screen
+    let shown = null; // {root, signature, r, at, stale, hint} of the analysis on screen
     let analysing = false;
-    function renderAnalysis(root, r, at) {
-      shown = { root, signature: r.signature };
+    const analysedAt = (at) => `Analysed ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
+    function markStale() {
+      if (!shown) return;
+      shown.stale = true;
+      shown.hint.textContent = `${analysedAt(shown.at)}. The folder has changed since then, so this list can be out of date: "Analyse" on the folder makes a new one (an import checks each file again in any case).`;
+    }
+
+    // After an import only the imported rows leave the list; nothing is analysed again (v0.266.8).
+    async function afterImport(root, res) {
+      const ids = new Set((res.done || []).map((i) => String(i.scene_id)));
+      if (!ids.size || !shown || shown.root !== root) return;
+      const { r, at, stale } = shown;
+      r.items = r.items.filter((i) => !ids.has(String(i.scene_id)));
+      r.counts = r.items.reduce((c, i) => ({ ...c, [i.kind]: (c[i.kind] || 0) + 1 }), {});
+      if (!stale) { // the folder as it is now is what this shorter list describes
+        const src = ((await window.SRW.runOp('import_sources')).sources || []).find((x) => x.root === root);
+        if (src) r.signature = src.signature;
+      }
+      rememberAnalysis(root, r, at);
+      const failed = res.failed || [];
+      renderAnalysis(root, r, at, `Imported ${ids.size} file(s)${failed.length ? `, ${failed.length} failed: ${failed[0].reason}` : ''} (details in History).`);
+      if (stale) markStale();
+      loadSources(); // the counts of the folder
+    }
+
+    // "Wrong match" (v0.267.0): the row moves to Unknown (name suggestions, hand tools) without a new analysis; Undo puts it back.
+    function redraw() {
+      const { root, r, at, stale } = shown;
+      r.counts = r.items.reduce((c, i) => ({ ...c, [i.kind]: (c[i.kind] || 0) + 1 }), {});
+      rememberAnalysis(root, r, at);
+      renderAnalysis(root, r, at);
+      if (stale) markStale();
+    }
+
+    async function wrongMatch(x, rowStatus) {
+      const { provider, provider_id: providerId } = x;
+      rowStatus.textContent = ' saving…';
+      const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider, provider_id: providerId });
+      if (res.error) { rowStatus.textContent = ` error: ${res.error}`; return; }
+      const before = { ...x };
+      Object.assign(x, {
+        kind: 'unknown', how: `you said this is not that ${window.SRW.providerLabel(provider)} scene`, provider: null, provider_id: null,
+        stashdb_id: null, new_path: null, similar: false, matched: false, can_trust: false,
+        rejected: [...(x.rejected || []), { provider, provider_id: providerId }], before,
+      });
+      redraw();
+      window.SRW.dismissedNotice('Wrong match', `"${before.title}" is now under Unknown.`, async () => {
+        const back = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider, provider_id: providerId, undo: true });
+        if (back.error) return back;
+        restoreRow(x);
+        return back;
+      }, () => {});
+    }
+
+    function restoreRow(x) {
+      const before = x.before;
+      delete x.before;
+      delete x.rejected;
+      Object.assign(x, before);
+      redraw();
+    }
+
+    function undoRejectButton(x, rowStatus) {
+      return el('button', {
+        className: 'srw-btn srw-btn-sm', textContent: 'Undo "Wrong match"',
+        onClick: async () => {
+          const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, undo: true });
+          if (res.error) rowStatus.textContent = ` error: ${res.error}`;
+          else if (x.before) restoreRow(x);
+          else rowStatus.textContent = ' undone -- "Analyse" on the folder shows the match again';
+        },
+      });
+    }
+
+    function renderAnalysis(root, r, at, note) {
+      const hint = el('p', { className: 'srw-hint', textContent: `${analysedAt(at)} (kept; "Analyse" on the folder makes a new one).` });
+      shown = { root, signature: r.signature, r, at, stale: false, hint };
       const c = r.counts || {};
       const tab = (kind, short, pane) => ({ key: kind, label: `${short} (${c[kind] || 0})`, pane });
       const panes = [
@@ -2010,10 +2101,26 @@
       ];
       resultSlot.replaceChildren(
         el('h4', { textContent: `${root} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
-        el('p', { className: 'srw-hint', textContent: `Analysed ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} (kept from the last visit, nothing has changed since; "Analyse" on the folder makes a new one).` }),
+        hint,
+        note ? el('p', { className: 'srw-hint', textContent: note }) : null,
         window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown'].find((k) => c[k])),
         ...panes.map((x) => x.pane),
       );
+    }
+
+    // The provider's name is the link to the scene's page there, to look at the match before importing it (v0.266.7)
+    function providerPageLink(provider, id, text) {
+      return el('a', { href: window.SRW.sceneUrl(provider, id), target: '_blank', rel: 'noopener noreferrer', textContent: text || window.SRW.providerLabel(provider) });
+    }
+
+    // "fingerprint (ThePornDB)": the name in brackets is the link; a reason that names no provider gets it added
+    function howText(x) {
+      const how = x.how || '';
+      if (!x.provider || !x.provider_id) return el('span', { className: 'srw-release-date', textContent: how });
+      const m = how.match(/\((StashDB|ThePornDB)\)/);
+      const before = m ? how.slice(0, m.index) : (how ? `${how} ` : '');
+      const after = m ? how.slice(m.index + m[0].length) : '';
+      return el('span', { className: 'srw-release-date' }, [`${before}(`, providerPageLink(x.provider, x.provider_id), `)${after}`]);
     }
 
     function candidateRow(x, c, rowStatus) {
@@ -2028,7 +2135,7 @@
       });
       return el('li', { className: 'srw-release-item' }, [
         el('span', { className: 'srw-release-date', textContent: `${Math.round(c.score * 100)}%` }),
-        el('span', { className: 'srw-history-category', textContent: window.SRW.providerLabel(c.provider) }),
+        el('span', { className: 'srw-history-category' }, [providerPageLink(c.provider, c.provider_id)]),
         el('span', { textContent: ` ${c.studio || ''} — ${c.title || ''} (${c.date || '?'}${c.minutes ? `, ${c.minutes} min` : ''}) ${c.performers.join(', ')}` }),
         btn,
       ]);
@@ -2155,7 +2262,7 @@
             const failed = (r.failed || [])[0];
             const moved = (r.done || []).length;
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : moved ? ' done' : ' not moved (the plan changed: analyse again)';
-            if (!r.error && !failed && moved) analyse(root, true);
+            if (!r.error && !failed && moved) afterImport(root, r);
           }),
       });
     }
@@ -2169,7 +2276,7 @@
         el('div', { className: 'srw-review-box' }, [
           el('span', { className: 'srw-history-message', textContent: x.new_path ? `${short(x.path)}\n→ ${short(x.new_path)}` : short(x.path) }),
         ]),
-        el('span', { className: 'srw-release-date', textContent: x.how || '' }),
+        howText(x),
       ];
       if (x.kind === 'ready' || x.kind === 'identify' || x.kind === 'movie') {
         parts.push(el('button', {
@@ -2179,10 +2286,18 @@
             const r = await window.SRW.runOp('import_apply', { root, scene_ids: [x.scene_id] });
             const failed = (r.failed || [])[0];
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : ' done';
-            if (!r.error && !failed) analyse(root, true); else e.target.disabled = false;
+            if (!r.error && !failed) afterImport(root, r); else e.target.disabled = false;
           },
         }), rowStatus);
-      } else if (x.kind === 'unknown' || x.kind === 'review') {
+      }
+      if (x.provider_id && (x.kind === 'identify' || (x.kind === 'review' && x.matched))) {
+        parts.push(el('button', {
+          className: 'srw-btn srw-btn-sm', textContent: 'Wrong match', title: 'This is not the file\'s scene: never offer it for this file again (nothing in Stash changes)',
+          onClick: () => wrongMatch(x, rowStatus),
+        }), x.kind === 'identify' ? null : rowStatus);
+      }
+      if (x.rejected && x.kind === 'unknown') parts.push(undoRejectButton(x, rowStatus));
+      if (x.kind === 'unknown' || x.kind === 'review') {
         if (x.file_id) {
           parts.push(el('button', {
             className: 'srw-btn srw-btn-sm', textContent: 'Suggest',
@@ -2208,16 +2323,17 @@
       const g = el('div', { className: 'srw-import-pane' });
       if (hint) g.appendChild(el('p', { className: 'srw-hint', textContent: hint }));
       const bulkStatus = el('span', { className: 'srw-key-status' });
-      if ((kind === 'ready' || kind === 'identify' || kind === 'movie') && items.length) {
+      if ((kind === 'ready' || kind === 'identify' || kind === 'movie') && items.some((x) => !x.similar)) {
+        const bulk = items.filter((x) => !x.similar); // similar-picture matches are imported one by one, after a look
         g.appendChild(el('div', { className: 'srw-toolbar' }, [
           el('button', {
-            className: 'srw-btn srw-btn-primary', textContent: `Import all ${items.length}`,
-            onClick: (e) => confirmInline(e.currentTarget, `Import ${items.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
+            className: 'srw-btn srw-btn-primary', textContent: `Import all ${bulk.length}`,
+            onClick: (e) => confirmInline(e.currentTarget, `Import ${bulk.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
               bulkStatus.textContent = ' working -- this can take a while (Stash rescans the folders)…';
-              const r = await window.SRW.runOp('import_apply', { root, scene_ids: items.map((x) => x.scene_id) });
+              const r = await window.SRW.runOp('import_apply', { root, scene_ids: bulk.map((x) => x.scene_id) });
               bulkStatus.textContent = r.error ? ` error: ${r.error}`
                 : ` done ${(r.done || []).length}, failed ${(r.failed || []).length}${(r.leftovers || []).length ? `, ${r.leftovers.length} folder(s) with leftovers` : ''} (details in History)`;
-              analyse(root, true);
+              afterImport(root, r);
             }),
           }),
           bulkStatus,
@@ -2236,7 +2352,7 @@
               bulkStatus.textContent = r.error ? ` error: ${r.error}`
                 : ` done ${(r.done || []).length}, failed ${(r.failed || []).length} (details in History)`;
               ids.forEach((i) => delete picks[i]);
-              analyse(root, true);
+              afterImport(root, r);
             },
           }),
           bulkStatus,

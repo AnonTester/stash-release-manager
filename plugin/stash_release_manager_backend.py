@@ -685,6 +685,9 @@ def main():
         result = _post(sidecar_url, f"/maintenance/movies/groups/{quote(str(args.get('group_id')), safe='')}/delete", {}, timeout=60)
     elif mode == "movies_groups_empty":
         result = _get(sidecar_url, "/maintenance/movies/groups-empty" + ("?refresh=true" if args.get("refresh") else ""), timeout=300)
+    elif mode == "import_reject":
+        result = _post(sidecar_url, "/maintenance/import/reject",
+                       {k: args.get(k) for k in ("scene_id", "provider", "provider_id", "undo")}, timeout=60)
     elif mode == "import_suggest":
         result = _post(sidecar_url, "/maintenance/import/suggest",
                        {k: args.get(k) for k in ("root", "scene_ids")}, timeout=900)

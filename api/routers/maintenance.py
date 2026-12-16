@@ -493,6 +493,14 @@ def _keep_unorganized_list_current(importer, scene_id):
         logger.info("organized hook: could not update the kept list", exc_info=True)
 
 
+@router.post("/import/reject")
+def import_reject(body: dict):
+    """"Wrong match" on Import folder (v0.267.0): {scene_id, provider, provider_id, undo}. Changes nothing in Stash."""
+    if body.get("scene_id") is None or (not body.get("undo") and not (body.get("provider") and body.get("provider_id"))):
+        raise HTTPException(status_code=400, detail="scene_id, provider and provider_id are required")
+    return _importer().reject(body["scene_id"], body.get("provider"), body.get("provider_id"), undo=bool(body.get("undo")))
+
+
 @router.post("/import/organized-hook")
 def import_organized_hook(body: dict):
     """The plugin's Scene.Update.Post hook calls this when a scene was marked Organized in Stash (v0.191.0): what happens is decided by the

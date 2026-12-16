@@ -263,6 +263,29 @@ class Importer(Organizer):
                         "exists": os.path.isdir(self.to_local(root)), "signature": self.signature(mine)})
         return out
 
+    # ---------- "Wrong match" (v0.267.0) ----------
+
+    def rejected(self):
+        """{(scene_id, provider, provider_id)} the user said are not the file."""
+        if self.db is None:
+            return set()
+        with self.db.connect() as conn:
+            return {(r["scene_id"], r["provider"], r["provider_id"])
+                    for r in conn.execute("SELECT scene_id, provider, provider_id FROM import_rejected")}
+
+    def reject(self, scene_id, provider=None, provider_id=None, undo=False):
+        """Remembers (or with `undo` forgets; without a provider scene: all of the file) that this provider scene is not the file."""
+        with self.db.connect() as conn:
+            if not undo:
+                conn.execute("INSERT OR IGNORE INTO import_rejected (scene_id, provider, provider_id) VALUES (?, ?, ?)",
+                             (str(scene_id), provider, str(provider_id)))
+            elif provider and provider_id:
+                conn.execute("DELETE FROM import_rejected WHERE scene_id = ? AND provider = ? AND provider_id = ?",
+                             (str(scene_id), provider, str(provider_id)))
+            else:
+                conn.execute("DELETE FROM import_rejected WHERE scene_id = ?", (str(scene_id),))
+        return {"ok": True}
+
     def _identify(self, scenes, exact_only=False):
         """{file_id: {"provider", "matches"}} -- StashDB's reverse lookup, then the user-added stash-boxes', then ThePornDB's for what none of them knows. `exact_only` leaves out
         ThePornDB's PHASH lookup (similarity-based): a bulk assignment must rest on exact hashes (v0.243.2)."""
@@ -274,6 +297,12 @@ class Importer(Organizer):
             if fps:
                 pairs.append((f["id"], fps))
         found = {}
+        rejected = self.rejected()
+        scene_of = {s["files"][0]["id"]: str(s["id"]) for s in scenes}
+
+        def allowed(fid, provider, matches):  # a rejected scene does not count: the next lookup is asked instead
+            return [x for x in matches or [] if (scene_of[fid], provider, str(x["id"])) not in rejected]
+
         for box, client in self.boxes():  # StashDB first (when set up), then the user-added stash-boxes, each only for what is still unknown
             todo = [p for p in pairs if not found.get(p[0], {}).get("matches")]
             for i in range(0, len(todo), _FP_BATCH):
@@ -284,6 +313,7 @@ class Importer(Organizer):
                     logger.exception("import: %s fingerprint lookup failed", self.name_of(box))
                     matches = [None] * len(chunk)
                 for (fid, _), m in zip(chunk, matches):
+                    m = allowed(fid, box, m)
                     if m or fid not in found:
                         found[fid] = {"provider": box, "matches": m or []}
                 time.sleep(0.5)
@@ -300,8 +330,9 @@ class Importer(Organizer):
                     except Exception:
                         logger.exception("import: ThePornDB hash lookup failed for %s", f["path"])
                         m = []
+                    m = allowed(f["id"], "theporndb", m)
                     if m:
-                        found[f["id"]] = {"provider": "theporndb", "matches": m}
+                        found[f["id"]] = {"provider": "theporndb", "matches": m, "similar": hash_type == "PHASH"}
                         break
         return found
 
@@ -384,6 +415,9 @@ class Importer(Organizer):
         without_id = [s for s in scenes if s not in with_id and s not in movie_scenes]
         verified = self._verify([(s, s["files"][0]) for s in with_id])
         found = self._identify(without_id) if identify else {}
+        said_no = defaultdict(list)
+        for sid, provider, pid in (self.rejected() if identify else ()):
+            said_no[sid].append({"provider": provider, "provider_id": pid})
         items = []
         for s in scenes:
             f = s["files"][0]
@@ -414,13 +448,17 @@ class Importer(Organizer):
                 m, prov = hit["matches"], hit["provider"]
                 label = "StashDB" if prov == "stashdb" else "ThePornDB"
                 if len(m) == 1:
-                    item.update(kind="identify", how=f"fingerprint ({label})", provider=prov, provider_id=m[0]["id"],
+                    similar = bool(hit.get("similar"))  # only the picture hash hit: likely, not certain
+                    item.update(kind="identify", how=f"{'similar picture' if similar else 'fingerprint'} ({label})", similar=similar, matched=True,
+                                provider=prov, provider_id=m[0]["id"],
                                 stashdb_id=m[0]["id"] if prov == "stashdb" else None,
                                 title=m[0].get("title") or item["title"])
                 elif len(m) > 1:
                     item.update(kind="review", how=f"{len(m)} {label} scenes share this fingerprint")
                 else:
                     item["how"] = "no exact fingerprint match"
+                if str(s["id"]) in said_no:
+                    item["rejected"] = said_no[str(s["id"])]
             if item["kind"] in ("ready", "identify"):
                 self._plan_target(item, s, f)
             items.append(item)
@@ -694,6 +732,7 @@ class Importer(Organizer):
         root = root.rstrip("/")
         by_id = {str(s["id"]): s for s in self._scenes_in(root)}
         out = {}
+        rejected = self.rejected()
         for sid in scene_ids or []:
             s = by_id.get(str(sid))
             if not s:
@@ -719,7 +758,7 @@ class Importer(Organizer):
                                       "performers": [p.get("name") for p in (c.get("performers") or [])][:4],
                                       "minutes": round(c["duration"] / 60, 1) if c.get("duration") else None,
                                       "score": self._score(tokens, c, minutes)})
-            cands = [c for c in cands if c["score"] > 0]
+            cands = [c for c in cands if c["score"] > 0 and (str(sid), c["provider"], str(c["provider_id"])) not in rejected]
             cands.sort(key=lambda x: -x["score"])
             out[str(sid)] = {"query": " ".join(tokens), "minutes": minutes, "candidates": cands[:4]}
             time.sleep(0.3)
