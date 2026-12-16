@@ -489,6 +489,8 @@ def main():
                        {"a": args.get("a"), "b": args.get("b"), "label": args.get("label")}, timeout=30)
     elif mode == "compare_pair":
         result = _get(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}", timeout=120)
+    elif mode == "compare_scenes":
+        result = _get(sidecar_url, f"/maintenance/compare/scenes?a={quote(str(args.get('a')))}&b={quote(str(args.get('b')))}", timeout=120)
     elif mode == "compare_status":
         result = _post(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}/status",
                        {"status": args.get("status"), "note": args.get("note")}, timeout=30)
@@ -638,10 +640,15 @@ def main():
         # Maintenance > Import folder (2026-09-29), see api/library_import.py.
         result = _get(sidecar_url, "/maintenance/import/sources", timeout=120)
     elif mode == "import_analyse":
-        result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}", timeout=1800)
+        only = args.get("folders")
+        result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}"
+                      + ("" if only is None else f"&folders={quote(json.dumps(only))}"), timeout=1800)
     elif mode == "import_apply":
         result = _post(sidecar_url, "/maintenance/import/apply",
                        {k: args.get(k) for k in ("root", "scene_ids", "picks", "ignore_renamers", "trust")}, timeout=3600)
+    elif mode == "import_resolve":
+        result = _post(sidecar_url, "/maintenance/import/resolve",
+                       {k: args.get(k) for k in ("root", "scene_id", "action")}, timeout=3600)
     elif mode == "import_add_check":
         result = _get(sidecar_url, f"/maintenance/import/add-check?path={quote(str(args.get('path')))}", timeout=300)
     elif mode == "import_add":

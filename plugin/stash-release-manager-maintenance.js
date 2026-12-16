@@ -1824,6 +1824,7 @@
     const resultSlot = el('div');
     const short = (p) => p.replace(/^\/data\//, '');
     const picks = {}; // scene_id -> {provider, provider_id} confirmed from the name suggestions
+    let sideBySide = null; // the compare dialog, made on first use
 
     async function loadSources() {
       status.textContent = ' loading…';
@@ -1851,8 +1852,52 @@
             loadSources();
           },
         }),
+        folderPicker(s),
       ]))));
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
+    }
+
+    // Which subfolders "Analyse" takes (v0.269.0). The UNticked names are kept in this browser, so a new folder starts ticked.
+    const SKIP_KEY = 'srw:import-skip-folders';
+    const chosenFolders = {}; // root -> () => names to analyse, null = everything
+    function skipped(root) {
+      try { return new Set((JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}'))[root] || []); } catch (e) { return new Set(); }
+    }
+    function keepSkipped(root, names) {
+      try {
+        const all = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}');
+        all[root] = names;
+        window.localStorage.setItem(SKIP_KEY, JSON.stringify(all));
+      } catch (e) { /* blocked: the choice is just not remembered */ }
+    }
+    function folderPicker(s) {
+      const folders = s.folders || [];
+      delete chosenFolders[s.root];
+      if (folders.length < 2) return null;
+      const skip = skipped(s.root);
+      const count = el('span', { className: 'srw-release-date' });
+      const boxes = folders.map((f) => {
+        const box = el('input', { type: 'checkbox' });
+        box.checked = !skip.has(f.name);
+        box.addEventListener('change', () => save());
+        return { f, box, node: el('label', {}, [box, ` ${f.name || '(files directly in the folder)'} (${f.scenes})`]) };
+      });
+      const show = () => {
+        const on = boxes.filter((b) => b.box.checked);
+        count.textContent = `${on.length} of ${boxes.length} folders, ${on.reduce((n, b) => n + b.f.scenes, 0)} file(s)`;
+      };
+      function save() { keepSkipped(s.root, boxes.filter((b) => !b.box.checked).map((b) => b.f.name)); show(); }
+      const setAll = (value) => { boxes.forEach((b) => { b.box.checked = value; }); save(); };
+      chosenFolders[s.root] = () => (boxes.every((b) => b.box.checked) ? null : boxes.filter((b) => b.box.checked).map((b) => b.f.name));
+      show();
+      return el('div', { className: 'srw-import-folders' }, [
+        el('div', { className: 'srw-toolbar' }, [
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'All', onClick: () => setAll(true) }),
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'None', onClick: () => setAll(false) }),
+          count,
+        ]),
+        el('div', { className: 'srw-import-folder-list' }, boxes.map((b) => b.node)),
+      ]);
     }
 
     // Add folder (v0.226.0): browse Stash's own folder tree (the picker of Maintenance's library scope), dry run, then add.
@@ -1953,7 +1998,10 @@
       // It takes minutes (measured: 4:44 for about 100 files): a spinner and the running time show that it is working (v0.266.5).
       const text = el('span');
       const clock = el('strong');
-      window.SRW.setBusy(text, `Analysing ${root} (fingerprint lookups at StashDB and ThePornDB, about 5 minutes for 100 files)`);
+      const folders = chosenFolders[root] ? chosenFolders[root]() : null;
+      if (folders && !folders.length) { status.textContent = ' tick at least one folder'; return; }
+      status.textContent = '';
+      window.SRW.setBusy(text, `Analysing ${folders ? `${folders.length} folder(s) of ` : ''}${root} (fingerprint lookups at StashDB and ThePornDB, about 5 minutes for 100 files)`);
       const busy = el('p', { className: 'srw-hint' }, [text, ' ', clock]);
       const started = Date.now();
       const tick = () => {
@@ -1965,7 +2013,7 @@
       const timer = window.setInterval(tick, 1000);
       analysing = true;
       let r;
-      try { await window.SRW.loadMetadataProviderUrls(); r = await window.SRW.runOp('import_analyse', { root }); } finally { analysing = false; window.clearInterval(timer); busy.remove(); }
+      try { await window.SRW.loadMetadataProviderUrls(); r = await window.SRW.runOp('import_analyse', { root, folders }); } finally { analysing = false; window.clearInterval(timer); busy.remove(); }
       if (r.error) { resultSlot.replaceChildren(el('p', { textContent: `Error: ${r.error}` })); return; }
       const at = Date.now();
       rememberAnalysis(root, r, at);
@@ -2017,7 +2065,9 @@
 
     // After an import only the imported rows leave the list; nothing is analysed again (v0.266.8).
     async function afterImport(root, res) {
-      const ids = new Set((res.done || []).map((i) => String(i.scene_id)));
+      // a file that left the folder otherwise (an old list) goes too (v0.268.0)
+      const gone = (res.failed || []).filter((i) => i.reason === 'not in this folder any more');
+      const ids = new Set([...(res.done || []), ...gone].map((i) => String(i.scene_id)));
       if (!ids.size || !shown || shown.root !== root) return;
       const { r, at, stale } = shown;
       r.items = r.items.filter((i) => !ids.has(String(i.scene_id)));
@@ -2028,7 +2078,7 @@
       }
       rememberAnalysis(root, r, at);
       const failed = res.failed || [];
-      renderAnalysis(root, r, at, `Imported ${ids.size} file(s)${failed.length ? `, ${failed.length} failed: ${failed[0].reason}` : ''} (details in History).`);
+      renderAnalysis(root, r, at, `${(res.done || []).length} file(s) done, ${ids.size} row(s) removed${failed.length ? `, ${failed.length} not done: ${failed[0].reason}` : ''} (details in History).`);
       if (stale) markStale();
       loadSources(); // the counts of the folder
     }
@@ -2099,13 +2149,14 @@
         tab('unknown', 'Unknown', group('Unknown — name suggestions', r.items.filter((x) => x.kind === 'unknown'), 'unknown', root,
           'No fingerprint match. "Suggest" searches StashDB and ThePornDB with words from the file name; nothing is imported unless you pick a match. Old films with CD parts belong to the movie handling, not here.')),
       ];
-      resultSlot.replaceChildren(
-        el('h4', { textContent: `${root} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
+      // (replaceChildren / append turn a null into the text "null": the lists are filtered)
+      resultSlot.replaceChildren(...[
+        el('h4', { textContent: `${root}${r.folders ? ` (${r.folders.length} folder(s): ${r.folders.map((f) => f || 'direct files').join(', ')})` : ''} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
         hint,
         note ? el('p', { className: 'srw-hint', textContent: note }) : null,
         window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown'].find((k) => c[k])),
         ...panes.map((x) => x.pane),
-      );
+      ].filter(Boolean));
     }
 
     // The provider's name is the link to the scene's page there, to look at the match before importing it (v0.266.7)
@@ -2267,6 +2318,46 @@
       });
     }
 
+    // A file of a scene the library has already (v0.268.0): look at both, then keep the library's file or put this one in its place.
+    function heldTools(x, rowStatus, root) {
+      const questions = {
+        keep: `Keep the library's file? ${short(x.path)} goes to the recycle bin.`,
+        replace: `Replace the library's file with ${short(x.path)}? The old file goes to the recycle bin.`,
+      };
+      const resolve = async (action) => {
+        window.SRW.setBusy(rowStatus, 'working…');
+        const r = await window.SRW.runOp('import_resolve', { root, scene_id: x.scene_id, action });
+        rowStatus.textContent = r.error ? ` error: ${r.error}` : ' done';
+        if (!r.error) afterImport(root, r);
+      };
+      const run = (icon, label, action, extra) => window.SRW.iconButton('button', icon, label, {
+        className: 'srw-btn srw-btn-sm', title: `${label}: ${extra}`,
+        onClick: (e) => window.SRW.confirmInline(e.currentTarget, questions[action], () => resolve(action)),
+      });
+      // both files side by side, with the same two choices under them (v0.270.0)
+      const compare = () => {
+        if (!sideBySide) sideBySide = buildCompareSection('viewer');
+        sideBySide.showTwo(x.scene_id, x.held_id, {
+          names: { a: 'This file', b: 'Library' },
+          actions: (close) => {
+            const choice = (label, action, title) => el('button', {
+              className: 'srw-btn srw-btn-primary', textContent: label, title,
+              onClick: (e) => window.SRW.confirmInline(e.currentTarget, questions[action], async () => { close(); await resolve(action); }),
+            });
+            return {
+              a: choice('Keep this file', 'replace', 'It takes the library file\'s place in the library scene; the old file goes to the recycle bin'),
+              b: choice('Keep the library file', 'keep', 'The library scene stays as it is; this file goes to the recycle bin'),
+            };
+          },
+        });
+      };
+      return [
+        window.SRW.iconButton('button', 'faCodeCompare', 'Compare both files', { className: 'srw-btn srw-btn-sm', title: 'Compare: this file and the library scene side by side', onClick: compare }),
+        run('faTrash', 'Keep the library file', 'keep', 'this file goes to the recycle bin, the library scene stays as it is'),
+        run('faRightLeft', 'Replace the library file', 'replace', 'the library scene keeps its id, data and history and gets this file; the old one goes to the recycle bin'),
+      ];
+    }
+
     function itemRow(x, kind, root) {
       const rowStatus = el('span', { className: 'srw-key-status' });
       const sugSlot = el('ul', { className: 'srw-release-list' });
@@ -2286,10 +2377,11 @@
             const r = await window.SRW.runOp('import_apply', { root, scene_ids: [x.scene_id] });
             const failed = (r.failed || [])[0];
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : ' done';
-            if (!r.error && !failed) afterImport(root, r); else e.target.disabled = false;
+            if (!r.error && (!failed || failed.reason === 'not in this folder any more')) afterImport(root, r); else e.target.disabled = false;
           },
         }), rowStatus);
       }
+      if (x.held_id && x.kind === 'review') parts.push(...heldTools(x, rowStatus, root));
       if (x.provider_id && (x.kind === 'identify' || (x.kind === 'review' && x.matched))) {
         parts.push(el('button', {
           className: 'srw-btn srw-btn-sm', textContent: 'Wrong match', title: 'This is not the file\'s scene: never offer it for this file again (nothing in Stash changes)',
@@ -4277,7 +4369,6 @@
       el('div', { className: 'srw-toolbar' }, [statusBar, refreshBtn, closeBtn, status]),
       el('div', { className: 'srw-toolbar' }, [aIn, bIn, labelIn, addBtn]),
       list,
-      viewer,
       aliasPanel,
     ]);
 
@@ -4340,10 +4431,35 @@
     const fmtDur = (s) => { if (!s) return '?'; const m = Math.floor(s / 60); return `${m}:${String(Math.round(s % 60)).padStart(2, '0')} min`; };
     const fmtMb = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
 
+    // Side by side opens in a dialog over the list (v0.270.0), like the review; closing it stops the players.
+    let pairModal = null;
+    const resetPair = () => {
+      viewer.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone already */ } });
+      viewer.replaceChildren(); openId = null;
+    };
+    function closePair() {
+      const m = pairModal; pairModal = null;
+      resetPair();
+      if (m) m.close();
+    }
+    function showPairModal(title) {
+      if (!pairModal) pairModal = window.SRW.openModal(title, viewer, { size: 'modal-xl srw-modal-wide', onClose: () => { pairModal = null; resetPair(); } });
+    }
+    // Two scenes that are no stored pair (Import folder): the same view, nothing to write in it; `actions(close)` = {a, b}, one button per column.
+    async function showTwo(a, b, { names, actions }) {
+      openId = `${a}:${b}`;
+      viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Loading both scenes and the provider entries…' }));
+      showPairModal('Compare scenes');
+      const p = await window.SRW.runOp('compare_scenes', { a, b });
+      if (openId !== `${a}:${b}`) return;
+      if (p.error) { viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${p.error}` })); return; }
+      renderPair({ ...p, readonly: true, names, actions: actions(closePair) });
+    }
+
     async function openPair(id) {
       openId = id;
       viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Loading both scenes and the provider entries…' }));
-      viewer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showPairModal('Compare scenes');
       const p = await window.SRW.runOp('compare_pair', { id });
       if (openId !== id) return;
       if (p.error) { viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${p.error}` })); return; }
@@ -4359,8 +4475,9 @@
         : ` The files are DIFFERENT videos (phash distance ${dist}).`;
       const sharedText = p.shared_ids && p.shared_ids.length
         ? `Both scenes carry the same provider id (${p.shared_ids.map((x) => x.slice(0, 8)).join(', ')}).` : 'The scenes carry different provider ids.';
+      const names = p.names || { a: 'A', b: 'B' };
       const audio = el('select', { title: 'Which scene plays sound' }, [
-        el('option', { value: 'a', textContent: 'Sound: A' }), el('option', { value: 'b', textContent: 'Sound: B' }),
+        el('option', { value: 'a', textContent: `Sound: ${names.a}` }), el('option', { value: 'b', textContent: `Sound: ${names.b}` }),
         el('option', { value: '', textContent: 'Sound: off' }),
       ]);
       const applyAudio = () => videos.forEach((pl, i) => { pl.video.muted = audio.value !== ['a', 'b'][i]; });
@@ -4374,8 +4491,8 @@
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '−10 s', onClick: () => each((pl) => pl.seek(pl.time() - 10)) }),
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '+10 s', onClick: () => each((pl) => pl.seek(pl.time() + 10)) }),
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '+60 s', onClick: () => each((pl) => pl.seek(pl.time() + 60)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', title: 'Jump both to the same position (the time of A)',
-          textContent: 'B to A’s time', onClick: () => { if (videos[1] && videos[0]) videos[1].seek(videos[0].time()); } }),
+        el('button', { className: 'srw-btn srw-btn-sm', title: `Jump both to the same position (the time of ${names.a})`,
+          textContent: `${names.b} to ${names.a}’s time`, onClick: () => { if (videos[1] && videos[0]) videos[1].seek(videos[0].time()); } }),
         el('button', { className: 'srw-btn srw-btn-sm', title: 'Both to the middle of their own length -- the quick way to compare different cuts',
           textContent: 'Jump to 50 %', onClick: () => each((pl) => pl.seek(pl.total * 0.5)) }),
         audio,
@@ -4384,25 +4501,27 @@
         const r = await window.SRW.runOp('compare_status', { id: p.id, status: s });
         if (r.error) { window.SRW.notify('Compare scenes', r.error, 'error'); return; }
         window.SRW.notify('Compare scenes', s === 'done' ? 'Marked done.' : s === 'skipped' ? 'Put on "later".' : 'Reopened.', 'success');
-        viewer.replaceChildren(); openId = null; load();
+        closePair(); load();
       };
-      const footer = el('div', { className: 'srw-toolbar' }, [
+      // each choice sits in the column of the file that STAYS, above its player, so both are level (v0.270.2)
+      if (p.readonly) ['a', 'b'].forEach((side, i) => cols[i].firstChild.after(el('div', { className: 'srw-toolbar' }, [p.actions[side]])));
+      const footer = el('div', { className: 'srw-toolbar' }, p.readonly ? [el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair })] : [
         el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Done', onClick: () => setStatus('done') }),
         el('button', { className: 'srw-btn', textContent: 'Later', onClick: () => setStatus('skipped') }),
         el('button', { className: 'srw-btn', textContent: 'Reopen', onClick: () => setStatus('pending') }),
-        el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => { viewer.replaceChildren(); openId = null; } }),
+        el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair }),
       ]);
-      viewer.replaceChildren(
-        el('h4', { textContent: p.label || `Pair ${p.id}` }),
+      viewer.replaceChildren(...[
+        p.readonly ? null : el('h4', { textContent: p.label || `Pair ${p.id}` }),
         el('p', { className: 'srw-hint', textContent: `${sharedText}${distText}` }),
         bar,
         el('div', { className: 'srw-cmp-grid' }, cols),
         footer,
-      );
+      ].filter(Boolean));
     }
 
     function buildColumn(p, side, s, videos) {
-      const tag = side === 'review' ? 'Scene' : side.toUpperCase();
+      const tag = side === 'review' ? 'Scene' : ((p.names && p.names[side]) || side.toUpperCase());
       if (!s || s.missing) return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: `${tag}: scene not found` })]);
       const f = (s.files && s.files[0]) || {};
       // Containers a browser can not play natively go through Stash's transcode from the start; seeking in a
@@ -4476,8 +4595,8 @@
             i.url ? el('a', { href: i.url, target: '_blank', rel: 'noopener noreferrer', textContent: `${i.stash_id.slice(0, 8)}…` }) : i.stash_id.slice(0, 8),
           ]),
           el('div', { className: 'srw-hint', textContent: info }),
-          rm,
-        ]);
+          p.readonly ? null : rm,
+        ].filter(Boolean));
       }) : [el('div', { className: 'srw-hint', textContent: 'No provider id on this scene.' })];
       const wrap = el('div', { className: 'srw-cmp-videowrap', style: 'position: relative' }, [video]);
       const heading = el('h5', {}, [`${tag}: `, el('a', { href: `/scenes/${s.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${s.id} open in Stash` })]);
@@ -4495,7 +4614,7 @@
         heading,
         wrap, note, buildFaceHint(s), buildFramesStrip(s), table,
         el('div', { className: 'srw-cmp-ids' }, ids),
-        (s.stash_ids || []).length ? null : buildIdentifyPanel(p, s, tag),
+        p.readonly || (s.stash_ids || []).length ? null : buildIdentifyPanel(p, s, tag),
       ]);
     }
 
@@ -5110,6 +5229,7 @@
       recheckStatus,
       reviewList,
     ]);
+    if (part === 'viewer') return { showTwo }; // the dialog alone (Import folder)
     // Only the part that is shown is loaded (each area is its own page now).
     if (part === 'review') {
       reviewSection.open = true;

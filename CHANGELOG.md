@@ -6,6 +6,30 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.270.2
+- **Import folder, "Compare": each keep button sits under the file that stays**, so it cannot be read as belonging to the other one.
+
+## 0.270.1
+- **The word "null" no longer appears** above dialogs and lists where an optional element is left out.
+
+## 0.270.0
+- **Import folder: "Compare" shows a file and the library scene that holds it side by side**, with the two choices. Rebuild the sidecar container.
+- **Compare scenes opens the two scenes in a dialog**, not below the list.
+
+## 0.269.1
+- **Torrents needing a look (Activity > Stuck) have a cover and the row layout of the other lists**, availability is shown as a percent, and the notes no longer end in a rounded percent. By AnonTester.
+
+## 0.269.0
+- **Import folder: tick the subfolders "Analyse" takes.**
+- **"Import" checks only the files it was asked for**, so it starts right away.
+
+## 0.268.0
+- **A file of a scene you already have gets "Keep the library file" and "Replace the library file".** The replaced file goes to the recycle bin; the scene keeps its id, data and history.
+
+## 0.267.1
+- **An import that cannot be done says why** instead of "done".
+- **An import cut off after the move** (container rebuilt before Stash's scan) is offered again and only scans.
+
 ## 0.267.0
 - **"Wrong match" on Maintenance > Import folder.** A lookup that hit the wrong scene can be rejected: the file moves to Unknown, the scene is never offered for it again, and Undo takes it back. Rebuild the sidecar container for this.
 - **A ThePornDB match by picture hash only is shown as "similar picture"**, and "Import all" leaves it out.

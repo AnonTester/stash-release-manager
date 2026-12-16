@@ -37,6 +37,8 @@ from library_organize import Organizer, VIDEO_EXT, _FP_BATCH, _older_than_releas
 logger = logging.getLogger(__name__)
 
 
+_MOVED_NOTE = " -- the file is already at the target, Stash has not scanned it yet: Import only scans"
+
 _IMPORT_SCENES_QUERY = """
 query($f: FindFilterType, $s: SceneFilterType) {
   findScenes(filter: $f, scene_filter: $s) {
@@ -46,7 +48,7 @@ query($f: FindFilterType, $s: SceneFilterType) {
       tags { name }
       stash_ids { endpoint stash_id }
       groups { scene_index group { id name date scene_count urls studio { name } } }
-      files { id path width height duration mod_time fingerprints { type value } }
+      files { id path size width height duration mod_time fingerprints { type value } }
     }
   }
 }
@@ -259,7 +261,10 @@ class Importer(Organizer):
         out = []
         for root in self.roots():
             mine = [s for s in scenes if any(f["path"].startswith(root + "/") for f in s["files"])]
-            out.append({"root": root, "scenes": len(mine), "with_id": sum(1 for s in mine if s["stash_ids"]),
+            folders = defaultdict(int)
+            for s in mine:
+                folders[self._folder_of(s["files"][0]["path"], root)] += 1
+            out.append({"root": root, "folders": [{"name": n, "scenes": folders[n]} for n in sorted(folders, key=str.lower)], "scenes": len(mine), "with_id": sum(1 for s in mine if s["stash_ids"]),
                         "exists": os.path.isdir(self.to_local(root)), "signature": self.signature(mine)})
         return out
 
@@ -392,12 +397,21 @@ class Importer(Organizer):
             for s in scenes)
         return hashlib.sha1(repr(parts).encode()).hexdigest()[:16]
 
-    def analyse(self, root):
-        """Per-file classification of one source folder (see the module docstring)."""
+    @staticmethod
+    def _folder_of(path, root):
+        """The first folder below the source, "" for a file directly in it."""
+        rel = path[len(root.rstrip("/")) + 1:]
+        return rel.split("/", 1)[0] if "/" in rel else ""
+
+    def analyse(self, root, folders=None):
+        """Per-file classification of one source folder (see the module docstring). `folders` = only these first-level subfolders ("" =
+        the files directly in the source); None = everything (v0.269.0). The signature is always the whole source's."""
         root = root.rstrip("/")
         scenes = self._scenes_in(root)
-        out = self._analyse_scenes(root, scenes)
+        chosen = scenes if folders is None else [s for s in scenes if self._folder_of(s["files"][0]["path"], root) in set(folders)]
+        out = self._analyse_scenes(root, chosen)
         out["signature"] = self.signature(scenes)
+        out["folders"] = folders
         return out
 
     def _analyse_scenes(self, root, candidates, identify=True):
@@ -495,7 +509,9 @@ class Importer(Organizer):
                 for i in group:
                     i.update(kind="review", how="another file of this import has the same target name")
         for i in items:
-            if i["kind"] != "identify" and not (i["kind"] == "ready" and i["provider_id"]):
+            # a taken target name is often the very same case: the library file of that scene has the same ending (v0.268.0)
+            taken = i["kind"] == "review" and i["how"] == "target name already exists" and i.get("provider_id")
+            if i["kind"] != "identify" and not (i["kind"] == "ready" and i["provider_id"]) and not taken:
                 continue
             endpoint = self.endpoint_of(i["provider"])
             try:
@@ -503,7 +519,7 @@ class Importer(Organizer):
             except Exception:
                 continue
             if other and str(other["id"]) != str(i["scene_id"]):
-                i.update(kind="review", how=f"the provider scene is already held by local scene {other['id']} "
+                i.update(kind="review", held_id=str(other["id"]), how=f"the provider scene is already held by local scene {other['id']} "
                                              f"\"{other.get('title')}\" -- a duplicate?"
                                              + self._held_note(i, other["id"]))
 
@@ -529,8 +545,11 @@ class Importer(Organizer):
 
         def fmt(f):
             return f"{f['width']}x{f['height']}" + (f" {f['bit_rate'] / 1e6:.1f} Mbit/s" if f.get("bit_rate") else "")
-        verdict = ("this one looks better" if self._quality_key(a) > self._quality_key(b)
-                   else "this one is not better" if self._quality_key(a) < self._quality_key(b) else "equal quality")
+        # the same pixels and a bit rate within 5% is the same quality, not "better" (v0.268.0)
+        pixels_a, rate_a = self._quality_key(a)
+        pixels_b, rate_b = self._quality_key(b)
+        verdict = ("about equal quality" if pixels_a == pixels_b and abs(rate_a - rate_b) <= 0.05 * max(rate_a, rate_b)
+                   else "this one looks better" if (pixels_a, rate_a) > (pixels_b, rate_b) else "this one is not better")
         return f" ({fmt(a)} here, {fmt(b)} held: {verdict})"
 
     def _plan_movie(self, item, scene, file):
@@ -563,8 +582,17 @@ class Importer(Organizer):
         item["how"] += " (ThePornDB movie link)" if tpdb_link else " (marked Organized)"
         if item["new_path"] == file["path"]:
             item["how"] += " -- already in place"
+        elif self._moved_unscanned(file, item["new_path"]):
+            item.update(moved=True, how=item["how"] + _MOVED_NOTE)
         elif os.path.exists(self.to_local(item["new_path"])):
             item.update(kind="review", how=item["how"] + " -- the target name already exists")
+
+    def _moved_unscanned(self, file, new_path):
+        """An import that was cut off after the move (the sidecar stopped before Stash's scan): the source is gone, the target holds a file of
+        exactly the size Stash knows. Such a file only needs the scan (v0.267.1)."""
+        target = self.to_local(new_path)
+        return (bool(file.get("size")) and not os.path.exists(self.to_local(file["path"])) and os.path.isfile(target)
+                and os.path.getsize(target) == int(file["size"]))
 
     def _plan_target(self, item, scene, file):
         """Fills new_path (provider title/date/studio); demotes to review when it can't be built or is taken."""
@@ -596,6 +624,8 @@ class Importer(Organizer):
                                               file, studio)
         if item["new_path"] == file["path"]:
             item.update(kind="ready", how=item["how"] + " (already in place)")
+        elif self._moved_unscanned(file, item["new_path"]):
+            item.update(kind="ready" if item["kind"] == "ready" else "identify", moved=True, how=item["how"] + _MOVED_NOTE)
         elif os.path.exists(self.to_local(item["new_path"])):
             item.update(kind="review", how="target name already exists")
 
@@ -825,7 +855,7 @@ class Importer(Organizer):
                                     {"i": {"id": str(scene_id), "tag_ids": ids + [str(tag_id)]}})
 
     def apply(self, root, scene_ids, picks=None, force=False, ignore_renamers=False, trust=None):
-        """Re-analyses (never trusts the browser), then adopts + moves the requested
+        """Analyses the requested files again (never trusts the browser; only these, v0.269.0), then adopts + moves the requested
         ready/identify scenes. `picks` = {scene_id: {"provider", "provider_id"}}: matches YOU
         confirmed from the name suggestions for files no fingerprint identified. Returns
         {done, failed, leftovers}. `trust` = scene ids YOU checked by hand although the provider cannot confirm the file by
@@ -838,7 +868,9 @@ class Importer(Organizer):
         if conflict:
             return conflict
         wanted = {str(i) for i in scene_ids or []}
-        plan = self.analyse(root)
+        root = root.rstrip("/")
+        asked = wanted | {str(i) for i in picks or {}} | {str(i) for i in trust or []}
+        plan = self._analyse_scenes(root, [s for s in self._scenes_in(root) if str(s["id"]) in asked])
         if picks:
             scenes = {str(s["id"]): s for s in self._scenes_in(plan["root"])}
             for item in plan["items"]:
@@ -868,7 +900,13 @@ class Importer(Organizer):
                     trusted.append(item)
         items = [i for i in plan["items"] if i["kind"] in ("ready", "identify", "movie")
                  and str(i["scene_id"]) in wanted and i["new_path"]]
-        result = self._apply_items(plan["root"], items)
+        # a requested file that is not imported is reported with its reason, never dropped silently (v0.267.1)
+        planned = {str(i["scene_id"]) for i in items}
+        by_id = {str(i["scene_id"]): i for i in plan["items"]}
+        skipped = [{**by_id.get(sid, {"scene_id": sid, "path": ""}),
+                    "reason": (by_id[sid].get("how") or "not ready to import") if sid in by_id else "not in this folder any more"}
+                   for sid in sorted(wanted - planned)]
+        result = self._apply_items(plan["root"], items, skipped)
         done_ids = {str(i["scene_id"]) for i in result.get("done", [])}
         for item in trusted:
             if str(item["scene_id"]) in done_ids:
@@ -878,15 +916,84 @@ class Importer(Organizer):
                                                                 "provider_id": item.get("provider_id"), "backup": item.get("backup")})
         return result
 
-    def _apply_items(self, root_label, items):
+    # ---------- the file of a scene you already have (v0.268.0) ----------
+
+    def resolve_held(self, root, scene_id, action, force=False, ignore_renamers=False):
+        """A file of the folder whose provider scene a library scene holds already. `keep`: the new file goes to the recycle bin and its
+        scene entry is removed. `replace`: merged into the library scene (Stash sceneMerge keeps its id, metadata and history, like an
+        upgrade), the old file goes to the recycle bin, the new one is moved to the naming scheme. Only this file is analysed again."""
+        busy = self.queue_guard(force)
+        if busy:
+            return busy
+        if action == "replace":
+            conflict = self.renamer_guard(ignore_renamers)
+            if conflict:
+                return conflict
+        if action not in ("keep", "replace"):
+            return {"error": "unknown action"}
+        mine = [s for s in self._scenes_in(root) if str(s["id"]) == str(scene_id)]
+        if not mine:
+            return {"error": "the file is not in this folder any more"}
+        item = self._analyse_scenes(root.rstrip("/"), mine)["items"][0]
+        held_id = item.get("held_id")
+        if not held_id:
+            return {"error": f"this file is not (or no longer) held by another scene: {item['how']}"}
+        held_files = self.stash.scene_files(held_id) or []
+        if len(held_files) != 1:
+            return {"error": f"the library scene {held_id} has {len(held_files)} files -- sort that out in Stash first"}
+        old, new = held_files[0]["path"], item["path"]
+        if old == new or not os.path.isfile(self.to_local(old)):
+            return {"error": f"the library file is not on disk: {old} -- nothing changed"}
+        if not os.path.isfile(self.to_local(new)):
+            return {"error": f"file not found on disk: {new}"}
+        if action == "keep":
+            self.recycle(self.to_local(new))
+            self.stash.destroy_scene(str(scene_id), delete_file=False)
+            self._cleanup_dirs([os.path.dirname(self.to_local(new))])
+            history.add("info", "history", "import", f"Library file kept, the other one is in the recycle bin: {new.rsplit('/', 1)[1]}",
+                        scene_id=str(held_id), scene_title=item["title"], details={"recycled": new, "kept": old})
+            return {"done": [item], "failed": []}
+        target = item.get("new_path")
+        if self._in_movie_roots(old):
+            return {"error": "the library scene's file lies in a film folder -- replace it by hand"}
+        if not target or (target != old and os.path.exists(self.to_local(target))):
+            return {"error": f"the target name is taken: {target}"}
+        self._backup_scene(held_id, "import-replace")
+        self.stash.merge_scene_into(str(scene_id), str(held_id))
+        new_file = next((f for f in self.stash.scene_files(held_id) or [] if f["path"] == new), None)
+        if not new_file:
+            return {"error": f"merged into scene {held_id}, but Stash does not show the new file there -- look at it in Stash"}
+        self.stash.set_primary_file(str(held_id), new_file["id"])
+        # the old entry has to be gone before the new file may take its name, or the scan would mix the two
+        self.recycle(self.to_local(old))
+        try:
+            self.stash.wait_for_job(self.stash.clean_paths([old.rsplit("/", 1)[0]]), poll_interval=2, timeout=3600)
+        except Exception:  # noqa: BLE001
+            logger.exception("import: Stash clean for %s failed", old)
+        item = {**item, "scene_id": str(held_id)}
+        old_dir = self._move_one(item)
+        self._scan_and_wait([target.rsplit("/", 1)[0]])
+        scene = self.stash.find_scene_by_path(target)
+        if scene is None or str(scene["id"]) != str(held_id):
+            return {"error": f"the file is at {target}, but Stash does not show it in scene {held_id} yet -- scan that folder in Stash"}
+        if item.get("stashdb_id"):
+            self.sync_whisparr(item)
+        self._record_move(new, target)
+        self._cleanup_dirs([old_dir])
+        self._watch_drift([item])
+        history.add("info", "history", "import", f"Library file replaced by {new.rsplit('/', 1)[1]} (old file in the recycle bin)",
+                    scene_id=str(held_id), scene_title=item["title"], details={"old": old, "new": target})
+        return {"done": [{**item, "scene_id": str(scene_id)}], "failed": []}
+
+    def _apply_items(self, root_label, items, skipped=()):
         """Adopts (not for movie scenes) and moves the planned items, scans, records. Returns {done, failed, leftovers}."""
-        done, failed, old_dirs, batch_folders = [], [], [], []
+        done, failed, old_dirs, batch_folders = [], list(skipped), [], []
         for item in items:
             try:
                 if item["kind"] != "movie":  # a movie scene keeps the metadata you gave it (scraper / group)
                     self._adopt(item)
                 if item["new_path"] != item["path"]:
-                    old_dirs.append(self._move_one(item))
+                    old_dirs.append(os.path.dirname(self.to_local(item["path"])) if item.get("moved") else self._move_one(item))
                     batch_folders.append(item["new_path"].rsplit("/", 1)[0])
             except Exception as e:
                 logger.exception("import: %s failed", item["path"])

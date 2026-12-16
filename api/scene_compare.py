@@ -275,9 +275,14 @@ class SceneCompare:
 
     def pair(self, pair_id):
         p = get_pair(self.db, pair_id)
-        if not p:
-            return None
-        a, b = self.scene(p["scene_a"]), self.scene(p["scene_b"])
+        return self._side_by_side(p, p["scene_a"], p["scene_b"]) if p else None
+
+    def two(self, scene_a, scene_b):
+        """The same view for two scenes that are no stored pair (Import folder, v0.270.0): nothing is written."""
+        return self._side_by_side({"id": None}, scene_a, scene_b)
+
+    def _side_by_side(self, p, scene_a, scene_b):
+        a, b = self.scene(scene_a), self.scene(scene_b)
         shared = sorted({i["stash_id"] for i in a.get("stash_ids", [])} & {i["stash_id"] for i in b.get("stash_ids", [])})
         p.update(a=a, b=b, shared_ids=shared)
         if a.get("files") and b.get("files") and a["files"][0].get("phash") and b["files"][0].get("phash"):

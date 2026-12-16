@@ -96,6 +96,12 @@ def add_pairs(body: dict):
     return {"added": scene_compare.add_pairs(_db, items)}
 
 
+@router.get("/scenes")
+def two_scenes(a: int, b: int):
+    """Two scenes side by side without a stored pair (Import folder, v0.270.0). Read only."""
+    return _compare().two(str(a), str(b))
+
+
 @router.get("/pair/{pair_id}")
 def pair(pair_id: int):
     try:

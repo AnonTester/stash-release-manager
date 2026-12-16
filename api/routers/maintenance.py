@@ -14,6 +14,7 @@ Stash-Tagger-style progress bar while it runs. `run_now()` below
 explicitly spawns its own `threading.Thread` and returns immediately;
 `/library-check/status` reads the run row's live progress from the DB,
 pollable independently the whole time."""
+import json
 import renamer_check
 import logging
 import threading
@@ -460,11 +461,16 @@ def import_sources():
 
 
 @router.get("/import/analyse")
-def import_analyse(root: str):
+def import_analyse(root: str, folders: str | None = None):
+    """`folders` = JSON list of first-level subfolder names ("" = files directly in the source); left out = everything."""
     importer = _importer()
     if root.rstrip("/") not in importer.roots():
         raise HTTPException(status_code=400, detail="not an import source")
-    return importer.analyse(root)
+    try:
+        chosen = None if folders is None else [str(f) for f in json.loads(folders)]
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="folders must be a JSON list")
+    return importer.analyse(root, chosen)
 
 
 @router.post("/import/apply")
@@ -491,6 +497,19 @@ def _keep_unorganized_list_current(importer, scene_id):
         _slow_counts["at"] = 0.0
     except Exception:
         logger.info("organized hook: could not update the kept list", exc_info=True)
+
+
+@router.post("/import/resolve")
+def import_resolve(body: dict):
+    """A file of a scene you already have (v0.268.0): {root, scene_id, action: keep | replace}."""
+    importer = _importer()
+    root = (body.get("root") or "").rstrip("/")
+    if root not in importer.roots():
+        raise HTTPException(status_code=400, detail="not an import source")
+    if body.get("scene_id") is None or body.get("action") not in ("keep", "replace"):
+        raise HTTPException(status_code=400, detail="scene_id and action (keep | replace) are required")
+    return importer.resolve_held(root, body["scene_id"], body["action"], force=bool(body.get("force")),
+                                 ignore_renamers=bool(body.get("ignore_renamers")))
 
 
 @router.post("/import/reject")
