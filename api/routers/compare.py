@@ -315,6 +315,14 @@ def review_movie_create_manual(scene_id: str, body: dict):
     return result
 
 
+@router.post("/scene/{scene_id}/whole-film")
+def scene_whole_film(scene_id: str, body: dict):
+    """A film file with the provider id of one of its scenes: reset the scene, make the Group (ThePornDB movie or a name)."""
+    result = _compare().whole_film(scene_id, body.get("tpdb_id"), body.get("name"))
+    kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+    return result
+
+
 @router.post("/review/{scene_id}/group-studio")
 def review_group_studio(scene_id: str, body: dict):
     return _compare().group_studio(scene_id, body.get("name"), bool(body.get("clear")))

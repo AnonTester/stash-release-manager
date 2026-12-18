@@ -534,6 +534,9 @@ def main():
         result = _get(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie", timeout=60)
     elif mode == "compare_movie_search":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie-search", {"q": args.get("q")}, timeout=90)
+    elif mode == "compare_whole_film":
+        result = _post(sidecar_url, f"/maintenance/compare/scene/{quote(str(args.get('scene_id')))}/whole-film",
+                       {"tpdb_id": args.get("tpdb_id"), "name": args.get("name")}, timeout=300)
     elif mode == "compare_movie_create":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie-create", {"tpdb_id": args.get("tpdb_id")}, timeout=300)
     elif mode == "compare_movie_create_manual":
@@ -643,6 +646,18 @@ def main():
         only = args.get("folders")
         result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}"
                       + ("" if only is None else f"&folders={quote(json.dumps(only))}"), timeout=1800)
+    elif mode == "import_saved":
+        result = _get(sidecar_url, f"/maintenance/import/saved?root={quote(str(args.get('root')))}", timeout=60)
+    elif mode == "import_saved_put":
+        result = _post(sidecar_url, "/maintenance/import/saved", {k: args.get(k) for k in ("root", "r", "at")}, timeout=120)
+    elif mode == "import_group_files":
+        result = _get(sidecar_url, f"/maintenance/import/group-files?group_id={quote(str(args.get('group_id')))}&scene_id={quote(str(args.get('scene_id')))}", timeout=60)
+    elif mode == "import_reanalyse":
+        result = _post(sidecar_url, "/maintenance/import/reanalyse", {"root": args.get("root"), "scene_ids": args.get("scene_ids")}, timeout=900)
+    elif mode == "import_discard":
+        result = _post(sidecar_url, "/maintenance/import/discard", {"root": args.get("root"), "scene_id": args.get("scene_id")}, timeout=900)
+    elif mode == "import_saved_forget":
+        result = _post(sidecar_url, "/maintenance/import/saved/forget", {"root": args.get("root")}, timeout=30)
     elif mode == "import_apply":
         result = _post(sidecar_url, "/maintenance/import/apply",
                        {k: args.get(k) for k in ("root", "scene_ids", "picks", "ignore_renamers", "trust")}, timeout=3600)
@@ -664,10 +679,10 @@ def main():
     elif mode == "movies_tpdb_search":
         result = _post(sidecar_url, "/maintenance/movies/tpdb-search", {"q": args.get("q"), "minutes": args.get("minutes")}, timeout=60)
     elif mode == "movies_link_tpdb":
-        result = _post(sidecar_url, "/maintenance/movies/link-tpdb", {"group_id": args.get("group_id"), "tpdb_id": args.get("tpdb_id")}, timeout=120)
+        result = _post(sidecar_url, "/maintenance/movies/link-tpdb", {"group_id": args.get("group_id"), "tpdb_id": args.get("tpdb_id"), "tpdb_scene_id": args.get("tpdb_scene_id")}, timeout=120)
     elif mode == "movies_create_group":
         result = _post(sidecar_url, "/maintenance/movies/create-group",
-                       {k: args.get(k) for k in ("title", "scene_ids", "group_id", "scrape_url")}, timeout=300)
+                       {k: args.get(k) for k in ("title", "scene_ids", "group_id", "scrape_url", "tpdb_id", "tpdb_scene_id")}, timeout=300)
     elif mode == "movies_compare_groups":
         result = _get(sidecar_url, "/maintenance/movies/compare-groups" + ("?refresh=true" if args.get("refresh") else ""), timeout=300)
     elif mode == "movies_compare_groups_ignore":

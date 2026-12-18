@@ -6,6 +6,51 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.271.3
+- **"This is the whole film": a scene that is in the film's Group already is only reset** -- no second Group is made. The chosen ThePornDB movie adds its link to the Group only when the Group has none yet. A scene in several Groups is refused with their names. Rebuild the sidecar container.
+
+## 0.271.2
+- **Fix: a cover download that is a web page is no cover.** A shop that answered the download with HTML made Stash refuse the new Group ("unsupported image content type"). A cover counts only when the server says it is an image; otherwise the Group is made without it. Rebuild the sidecar container.
+
+## 0.271.1
+- **"This is the whole film" names the step that failed** instead of a bare HTTP 500.
+
+## 0.271.0
+- **Maintenance > Duration: movie scenes: "This is the whole film".** For a film file that carries the provider id of ONE of its scenes: the scene is reset (provider id, title, date, studio, performers, all tags incl. the review tag; markers, rating and play history stay; a backup is kept) and the film's Group is made from a ThePornDB movie (searched by the folder title, lengths marked) or from a name. Rebuild the sidecar container.
+
+## 0.270.13
+- **Import folder: "Compare with the other files of this film"** for a scene that is in a Group: resolution, codec, bit rate, size, length and frame rate of this file next to the group's other files, a plain verdict, the side-by-side dialog and "Delete this file". Rebuild the sidecar container.
+
+## 0.270.12
+- **Import folder: "Check this file again" on every row** analyses only that file anew and replaces its row (list and kept analysis); nothing is imported.
+
+## 0.270.11
+- **A short file whose scene is in a Group (a part of a film) is no longer called a preview.**
+
+## 0.270.10
+- **Fix: "Make a movie from this entry" no longer makes a second Group for a scene that is in one already.** Rows know the groups of their scene: with one Group the button is "Use the group ... as the film" (the entry is added to it as its link), with several the row names them. Rebuild the sidecar container.
+
+## 0.270.9
+- **Import folder: a row that is done leaves the kept analysis in the database too**, whichever way it was done (also in Stash or on the Review page); the page says how many rows left. "Make a movie" analyses only that scene again. Rebuild the sidecar container.
+
+## 0.270.8
+- **Import folder: handled rows leave the list at once** ("Send to Identify Scene", the new "Park in _UNMATCHED", "Delete this file"). Scenes tagged "Review: Identify Scene" are not analysed here. A file far shorter than its provider entry, or named sample/preview/trailer, gets a hint and a delete button (recycle bin; the scene's data is saved first). Rebuild the sidecar container.
+
+## 0.270.7
+- **The film buttons appear only on rows flagged "much shorter than the provider entry".**
+
+## 0.270.6
+- **Fix: "Make a movie from the ThePornDB entry" used the movie list**, but the entry of a file can be a ThePornDB scene that stands for the whole film. New button "Make a movie from this entry" makes the Group from that entry; a Group that links a ThePornDB scene page counts as a film link for the import. Rebuild the sidecar container.
+
+## 0.270.5
+- **Import folder: the analysis of each source folder is kept in the database** (a reload or another folder no longer loses it). The page opens the folder shown last; other folders have "Show last analysis". Analysing only some subfolders replaces just their rows. Rebuild the sidecar container.
+
+## 0.270.4
+- **Import folder: "Make a movie from the ThePornDB entry"** searches the movie at ThePornDB and makes the Group from it; the file becomes a scene of the film. Rebuild the sidecar container.
+
+## 0.270.3
+- **Import folder: a file far shorter than its provider scene** (below 60 %; typically one scene of a film whose entry is the whole film) goes to "Needs a look" with both lengths instead of "Ready". "Import anyway" stays. Rebuild the sidecar container.
+
 ## 0.270.2
 - **Import folder, "Compare": each keep button sits under the file that stays**, so it cannot be read as belonging to the other one.
 

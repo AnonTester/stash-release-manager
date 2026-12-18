@@ -98,6 +98,12 @@ def get_row(db, scene_id):
     return dict(row) if row else None
 
 
+def forget(db, scene_id):
+    """The scene leaves the check (it is no longer a scene with a provider length: a whole film)."""
+    with db.connect() as conn:
+        conn.execute("DELETE FROM duration_check WHERE scene_id = ?", (str(scene_id),))
+
+
 def set_status(db, scene_id, status):
     with db.connect() as conn:
         conn.execute("UPDATE duration_check SET status = ? WHERE scene_id = ?", (status, str(scene_id)))
