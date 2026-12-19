@@ -124,6 +124,10 @@ def _older_than_release(file, scene_date, slack_days=60):
     return modified < released - timedelta(days=slack_days)
 
 
+_OWN_DATA_QUERY = """query ($id: ID!) { findScene(id: $id) { id title date studio { name } performers { name gender } tags { name }
+  files { path width height } } }"""
+
+
 class Organizer:
     extra_providers = ()  # user-added stash-boxes, see __init__
     def __init__(self, db, stash_client, stashdb_client, theporndb_client, to_local, settings_getter,
@@ -239,6 +243,38 @@ class Organizer:
         rel = file_naming.render_path(self.setting("scene_folder_format"), self.setting("scene_naming_format"),
                                       tokens, ext)
         return f"{self._root()}/{rel.lstrip('/')}"
+
+    def move_by_own_data(self, scene_id, path, studio_fallback):
+        """Renames / moves one scene WITHOUT a provider check, from what Stash holds for it (title, date, studio, performers, tags) -- for a video no
+        provider knows ("Other video, keep file", v0.272.0). Without a studio in Stash, `studio_fallback` names the folder. Returns {"new_path"} or
+        {"error"}; on an error nothing was moved."""
+        scene = self.stash._graphql(_OWN_DATA_QUERY, {"id": str(scene_id)})["findScene"]
+        if not scene or [f["path"] for f in scene["files"]] != [path]:
+            return {"error": "the Stash scene of this file has changed or has several files"}
+        if not scene.get("title") or not scene.get("date"):
+            return {"error": "enter a title and a date for the scene in Stash first (the file is named after them)"}
+        file = scene["files"][0]
+        name = path.rsplit("/", 1)[1]
+        studio = (scene.get("studio") or {}).get("name") or studio_fallback
+        if not studio:
+            return {"error": "set a studio for the scene in Stash first"}
+        detail = {"title": scene["title"], "date": scene["date"], "studio": {"name": studio},
+                  "performers": [{"performer": p} for p in scene.get("performers") or []]}
+        tokens = file_naming.build_tokens(detail, self._quality(scene, file, name), tags=[t.get("name") for t in scene.get("tags") or []],
+                                          options=file_naming.naming_options(lambda key: self.setting(key) or "[]"))
+        rel = file_naming.render_path(self.setting("scene_folder_format"), self.setting("scene_naming_format"), tokens, os.path.splitext(name)[1])
+        new_path = f"{self._root()}/{rel.lstrip('/')}"
+        if new_path == path:
+            return {"new_path": path}
+        blocked = self.renamer_guard(False) or self.queue_guard(False)
+        if blocked:
+            return {"error": blocked["error"]}
+        item = {"scene_id": str(scene["id"]), "title": scene["title"], "path": path, "new_path": new_path, "duplicate": False,
+                "stashdb_id": None, "studio_id": None}
+        result = self._organize_items([item], f"{studio} (other video, kept)")
+        if result["failed"]:
+            return {"error": result["failed"][0]["reason"]}
+        return {"new_path": new_path}
 
     # ---------- overview (no fingerprints) ----------
 
