@@ -28,8 +28,8 @@ def rel(title, age):
     return {"title": title, "age": age, "indexer": "X", "size": 3_000_000_000, "downloadUrl": "u" + title,
             "quality": {"quality": {"resolution": 1080, "source": "web"}}}
 releases = [rel("Beth...Placeholder.Title.Here.1080p", 1024), rel("Alexa..Placeholder.Title.Here.1080p", 842)]
-args = ([1080], {}, "placeholder title", D, ["Luna Yuki", "Performer Two"])
-check("without the age rule the old fakes were grabbed", ix._candidate_plausible("placeholder title", D, ["Luna Yuki"], releases[0]["title"]))
+args = ([1080], {}, "placeholder title", D, ["Luna Yuki", "Performer Two", "Beth Bell", "Alexa Ray"])
+check("without the age rule the old fakes were grabbed", ix._candidate_plausible("placeholder title", D, ["Luna Yuki", "Beth Bell"], releases[0]["title"]))
 check("_select_best takes none of them", ix._select_best(releases, *args, require_vr=False, rejected_titles=[]) is None)
 verdicts = [e["verdict"] for e in ix._explain_candidates(releases, [1080], "placeholder title", D, ["Luna Yuki"], False, [], None, None)]
 check("log says too_old", verdicts == ["too_old", "too_old"])

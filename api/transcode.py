@@ -177,7 +177,7 @@ def decode_problem(path, timeout_hours=2, progress=None, duration=None):
     `progress(pct, speed_x, seconds_left)` (v0.246.15, with the file's `duration`): the check of a long file takes minutes on a NAS, the Activity row shows how far it is."""
     if progress and duration:
         cmd = ["ffmpeg", "-v", "error", "-xerror", "-nostdin", "-progress", "pipe:1", "-nostats", "-i", path, "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"]
-        res = _run(cmd, {"duration": duration}, progress, timeout_hours)
+        res = _run(cmd, {"duration": duration}, progress, timeout_hours, strict=True)
         return None if res is None else (f"decoding the encoded file did not finish in time" if str(res).startswith("stopped after") else res)
     try:
         res = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", path, "-map", "0:v:0", "-map", "0:a:0?", "-f", "null", "-"],
@@ -243,8 +243,9 @@ class StopEncode(Exception):
     """Raised by a progress callback to stop the running encode (an encode worker that lost its job)."""
 
 
-def _run(cmd, info, progress, timeout_hours):
-    """Runs ffmpeg; None on success, else an error text."""
+def _run(cmd, info, progress, timeout_hours, strict=False):
+    """Runs ffmpeg; None on success, else an error text. `strict`: any error line counts, also with exit code 0 (a decode check: ffmpeg 6.1 exits 0
+    after "Invalid NAL unit size" although -xerror is set)."""
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1,
                                 preexec_fn=lambda: os.nice(10))  # the rest of the machine comes first
@@ -278,6 +279,8 @@ def _run(cmd, info, progress, timeout_hours):
     t.join(timeout=5)
     if proc.returncode != 0:
         return (err_lines[-1].strip() if err_lines else f"ffmpeg exited with {proc.returncode}")[:300]
+    if strict and any(l.strip() for l in err_lines):
+        return _error_tail("".join(err_lines))
     return None
 
 

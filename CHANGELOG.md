@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.272.1
+- **Fix: the check of a finished encode now also finds a damaged video when ffmpeg ends with exit code 0** (ffmpeg 6.1 does so after "Invalid NAL unit size"); the progress variant of the check only looked at the exit code. Test scripts brought back in step with their placeholder names (`test_near_date`, `test_query_widening`, `test_search_source_urls`, `test_predates_scene`, `test_unidentified`). Rebuild the sidecar container.
+
 ## 0.272.0
 - **Activity > Import failed: new button "Other video, keep file"** for a download the provider does not know. The file and its Stash scene stay, renamed and moved after the title, date and studio you entered in Stash; the download is blocklisted, the same release waiting for review at another scene is removed there, and the wanted scene goes back on the wishlist (or the upgrade list). Nothing is deleted. Rebuild the sidecar container and reload the plugin.
 

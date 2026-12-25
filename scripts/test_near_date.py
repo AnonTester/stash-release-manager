@@ -20,7 +20,7 @@ check("another studio's release one day off is no match", not ix._near_date_stud
 check("two days off is no match", not ix._near_date_studio_match("Layla", "2026-09-24", NAMES, "Some Studio", UHD))
 check("a name the scene does not explain is no match", not ix._near_date_studio_match("Layla", "2026-09-25", NAMES, "Some Studio", "SomeStudio.26.09.26.Candy.Layla.XXX.2160p.MP4-P2P"))
 check("no date in the release name is no match", not ix._near_date_studio_match("Layla", "2026-09-25", NAMES, "Some Studio", "SomeStudio.Layla.XXX.2160p.MP4-P2P"))
-check("the studio's subtitle spelling works", ix._near_date_studio_match("Golf", "2026-10-15", ["Gal Ritchie"], "Some Studio: The Series", "FamilyStrokes.26.10.16.Golf.XXX.1080p.MP4-GRP"))
+check("the studio's subtitle spelling works", ix._near_date_studio_match("Golf", "2026-10-15", ["Gal Ritchie"], "Some Studio: The Series", "SomeStudio.26.10.16.Golf.XXX.1080p.MP4-GRP"))
 q = ix._build_queries("Layla", NAMES, "Some Studio", "2026-09-25")
 check("queries: exact day first, then the day before and after", q.index("SomeStudio 26.09.25") < q.index("SomeStudio 26.09.24") and "SomeStudio 26.09.26" in q)
 
