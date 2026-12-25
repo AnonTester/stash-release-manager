@@ -300,6 +300,12 @@ class QbittorrentClient:
             "seedingTimeLimit": -2 if seed_minutes is None else int(seed_minutes), "inactiveSeedingTimeLimit": -2,
             "shareLimitAction": "Default"})  # 5.x requires the last two (confirmed live, 5.2.4); 4.x ignores them
 
+    def global_share_limits(self):
+        """qBittorrent's own seed goals: {"ratio": float or None, "minutes": int or None} (None = not set)."""
+        prefs = self._call("GET", "app/preferences").json()
+        return {"ratio": prefs.get("max_ratio") if prefs.get("max_ratio_enabled") and (prefs.get("max_ratio") or -1) >= 0 else None,
+                "minutes": prefs.get("max_seeding_time") if prefs.get("max_seeding_time_enabled") and (prefs.get("max_seeding_time") or -1) >= 0 else None}
+
     def set_category(self, info_hash, category):
         self.ensure_category(category)
         self._call("POST", "torrents/setCategory", data={"hashes": info_hash, "category": category})
@@ -319,6 +325,18 @@ def parse_file_error(message, short_hash):
     if not m or m.group("hash").lower() != short_hash:
         return None
     return {"reason": m.group("reason").strip(), "path": m.group("path")}
+
+
+def seed_goal_met(torrent, limits):
+    """True when the torrent reached its seeding goal: the ratio or the seeding time, the torrent's own limit or (-2) the global one in `limits`
+    (global_share_limits()). A limit of -1 is "no limit". qBittorrent pauses such a torrent itself -- except one that is force-started."""
+    def limit(own, global_value):
+        return global_value if own is None or own == -2 else (None if own < 0 else own)
+    ratio = limit(torrent.get("ratio_limit"), (limits or {}).get("ratio"))
+    minutes = limit(torrent.get("seeding_time_limit"), (limits or {}).get("minutes"))
+    if ratio is not None and (torrent.get("ratio") or 0) >= ratio:
+        return True
+    return minutes is not None and (torrent.get("seeding_time") or 0) >= minutes * 60
 
 
 def status_of(torrent):

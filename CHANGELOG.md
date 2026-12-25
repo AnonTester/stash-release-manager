@@ -6,6 +6,9 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.273.1
+- **Fix: a finished download from a force-started torrent is removed from qBittorrent after its import.** qBittorrent never pauses a force-started torrent when its seed goal is reached, so "Remove completed downloads" (which waits for the pause) left such torrents and their files in the download folder for ever. They are now removed, with their data, once the ratio or seeding time limit (the torrent's own, else qBittorrent's global one) is reached. Rebuild the sidecar container.
+
 ## 0.273.0
 - **Activity > Import failed: "Other video, keep file" keeps the file as the scene it really is.** The scene is looked up when the row has no answer yet (the file's hashes at the provider, our own known releases, then the release name) and the Stash scene gets that scene's details and performers (new performers are created like after any import); the file is renamed and moved to the naming scheme. A Stash scene that does not exist yet for the file is scanned in first. The download is taken out of the download client (with "Remove completed downloads" on: at once, or by the normal cleanup when the file went to a scene on your wishlist) and blocklisted for the wanted scene, which is searched again. A video no provider knows is still named after the title, date and studio entered in Stash. Rebuild the sidecar container and reload the plugin.
 

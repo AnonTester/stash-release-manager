@@ -3,7 +3,8 @@
 Off by default (like the *arr applications): the setting `remove_completed_downloads`. When on, a torrent this sidecar grabbed and imported is removed
 from the client, WITH its files (the library has its own hardlink/copy), as soon as qBittorrent itself reports the seeding goal as met: the torrent
 is paused/stopped after having finished (qBittorrent's seed ratio / seed time limit with the action "Pause", also the per-torrent limits this sidecar
-sets from an indexer's seed goals). A torrent that is still seeding, was not grabbed by this sidecar, or whose import is not finished is never touched.
+sets from an indexer's seed goals). A force-started torrent (the download client option "initial state: force start") is never paused by qBittorrent,
+so it is removed once its seed goal (own or global limit, ratio or time) is met by the numbers (v0.273.1). A torrent that is still seeding, was not grabbed by this sidecar, or whose import is not finished is never touched.
 (With the limit action "Remove" qBittorrent deletes the torrent by itself, nothing to do here.)"""
 import logging
 
@@ -37,11 +38,17 @@ def run(db):
             continue
         try:
             client = download_jobs.torrent_client(client_row)
+            limits = None
             for t in client.get_torrents():
                 checked += 1
                 if (t.get("hash") or "").lower() not in imported or (t.get("progress") or 0) < 1:
                     continue
-                if t.get("state") not in qbittorrent_client.PAUSED:
+                if t.get("state") == "forcedUP":  # qBittorrent leaves a force-started torrent seeding for ever
+                    if limits is None:
+                        limits = client.global_share_limits()
+                    if not qbittorrent_client.seed_goal_met(t, limits):
+                        continue
+                elif t.get("state") not in qbittorrent_client.PAUSED:
                     continue  # still seeding (or checking): the goal is not met
                 client.delete(t["hash"], delete_files=True)
                 removed.append(t.get("name"))
