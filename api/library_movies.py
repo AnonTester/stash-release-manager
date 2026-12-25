@@ -292,7 +292,10 @@ class Movies:
             r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0"})
             if r.status_code != 200 or not r.content:
                 return None
-            kind = r.headers.get("content-type", "image/jpeg").split(";")[0]
+            kind = r.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
+            if not kind.startswith("image/"):  # a shop that blocks the download answers 200 with a web page (v0.271.2): Stash would refuse the Group
+                logger.warning("movies: %s is not an image (%s)", url, kind)
+                return None
             return f"data:{kind};base64,{base64.b64encode(r.content).decode()}"
         except Exception:
             logger.exception("movies: image download failed: %s", url)
@@ -340,6 +343,8 @@ class Movies:
             back = self._data_url(back_url)
             if back:
                 inp["back_image"] = back
+            else:
+                notes.append("no back cover")
         return inp, notes
 
     def create_from_tpdb(self, movie, scene_ids, studio_index):
@@ -349,6 +354,24 @@ class Movies:
         group_id = self.stash._graphql("mutation($i: GroupCreateInput!) { groupCreate(input: $i) { id } }", {"i": inp})["groupCreate"]["id"]
         self.create_group(inp["name"], scene_ids, group_id=group_id)
         return {"group_id": group_id, "name": inp["name"], "notes": notes, "studio": bool(inp.get("studio_id"))}
+
+    def create_from_tpdb_scene(self, detail, provider_id, seconds, scene_ids, studio_index):
+        """The Group from a ThePornDB SCENE entry that stands for a whole film (v0.270.6: the entry "Sex Gladiators", 139 min, is a scene at
+        ThePornDB; the movie list has no such film). Same fields as a movie (name, date, length, synopsis, studio when a local one exists,
+        cover); the link is the scene's page. Returns {"group_id", "name", "notes", "studio"}."""
+        movie = {"title": detail["title"], "date": detail.get("date"), "duration": seconds, "description": detail.get("details"),
+                 "url": f"https://theporndb.net/scenes/{provider_id}", "site": detail.get("studio"), "poster": detail.get("image_url")}
+        inp, notes = self.tpdb_group_input(movie, studio_index)
+        group_id = self.stash._graphql("mutation($i: GroupCreateInput!) { groupCreate(input: $i) { id } }", {"i": inp})["groupCreate"]["id"]
+        self.create_group(inp["name"], scene_ids, group_id=group_id)
+        return {"group_id": group_id, "name": inp["name"], "notes": notes, "studio": bool(inp.get("studio_id"))}
+
+    def link_group_to_tpdb_scene(self, group_id, detail, provider_id, seconds):
+        """The Group that already is this film gets the file's ThePornDB SCENE entry as its link and fills what it lacks (date, length, synopsis,
+        studio) -- the alternative to creating a second Group (v0.270.10). Nothing that is set changes."""
+        movie = {"title": detail["title"], "date": detail.get("date"), "duration": seconds, "description": detail.get("details"),
+                 "url": f"https://theporndb.net/scenes/{provider_id}", "site": detail.get("studio")}
+        return self.link_group_to_tpdb(movie, group_id, link_needle="theporndb.net/scenes/")
 
     # ---------- complete an existing Group with its ThePornDB movie (v0.227.0) ----------
 
@@ -367,7 +390,7 @@ class Movies:
                         "url": f"https://theporndb.net/movies/{d['slug']}" if d.get("slug") else d.get("url"), "source_url": d.get("url")})
         return out
 
-    def link_group_to_tpdb(self, movie, group_id):
+    def link_group_to_tpdb(self, movie, group_id, link_needle="theporndb.net/movies/"):
         """Adds the ThePornDB movie page to the Group's links (the import takes a Group with that link for a confirmed film) and
         fills what the Group lacks: date, length, director, synopsis, studio (only a local one). Nothing that is set is changed, the name
         stays, no cover is touched. Returns {"group_id", "name", "link", "filled", "notes"}."""
@@ -376,7 +399,7 @@ class Movies:
         if not g:
             raise ValueError("group not found")
         inp, notes = self.tpdb_group_input(movie, self.local_studio_index(), images=False)
-        link = next((u for u in inp["urls"] if "theporndb.net/movies/" in u), None)
+        link = next((u for u in inp["urls"] if link_needle in u), None)
         if not link:
             raise ValueError("ThePornDB gave no page for this movie")
         upd = {"id": str(group_id)}

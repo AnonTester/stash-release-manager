@@ -14,6 +14,7 @@ Stash-Tagger-style progress bar while it runs. `run_now()` below
 explicitly spawns its own `threading.Thread` and returns immediately;
 `/library-check/status` reads the run row's live progress from the DB,
 pollable independently the whole time."""
+import json
 import renamer_check
 import logging
 import threading
@@ -454,17 +455,143 @@ def organize_movies_apply(body: dict):
 
 # --- Folder import: the source folders of the setting import_sources (2026-09-29, library_import.py) ---
 
+def _saved_key(root):
+    return f"import_analysis:{root.rstrip('/')}"
+
+
+def _save_analysis(root, r, at):
+    """The analysis of one source folder is kept in the database until a new one replaces it (v0.270.5; before: one slot in the browser)."""
+    with _db.connect() as conn:
+        conn.execute("INSERT INTO maintenance_state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                     (_saved_key(root), json.dumps({"at": at, "r": r})))
+
+
 @router.get("/import/sources")
 def import_sources():
-    return {"sources": _importer().sources()}
+    sources = _importer().sources()
+    with _db.connect() as conn:
+        for src in sources:
+            row = conn.execute("SELECT json_extract(value, '$.at') AS at FROM maintenance_state WHERE key = ?", (_saved_key(src["root"]),)).fetchone()
+            src["saved_at"] = row["at"] if row else None
+    return {"sources": sources}
+
+
+def _prune_saved(root, saved):
+    """Rows of a kept analysis that are done are taken out (v0.270.9): the scene is gone from Stash, its file lies elsewhere now (imported,
+    parked, moved) or it was sent to Review. What is left is unchanged; nothing is analysed. Returns the number removed."""
+    importer = _importer()
+    current = {str(s["id"]): s for s in importer._scenes_in(root.rstrip("/"))}
+    items = saved["r"].get("items") or []
+    keep = []
+    for i in items:
+        s = current.get(str(i["scene_id"]))
+        if s is None or s["files"][0]["path"] != i.get("path") or importer._waits_in_review(s):
+            continue
+        keep.append(i)
+    gone = len(items) - len(keep)
+    if gone:
+        counts = {}
+        for i in keep:
+            counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+        saved["r"]["items"], saved["r"]["counts"] = keep, counts
+        _save_analysis(root, saved["r"], saved.get("at"))
+    return gone
+
+
+@router.get("/import/saved")
+def import_saved(root: str):
+    if root.rstrip("/") not in _importer().roots():
+        raise HTTPException(status_code=400, detail="not an import source")
+    with _db.connect() as conn:
+        row = conn.execute("SELECT value FROM maintenance_state WHERE key = ?", (_saved_key(root),)).fetchone()
+    saved = json.loads(row["value"]) if row else None
+    removed = _prune_saved(root, saved) if saved else 0
+    return {"saved": saved, "removed": removed}
+
+
+@router.get("/import/group-files")
+def import_group_files(group_id: str, scene_id: str):
+    return _importer().group_files(group_id, scene_id)
+
+
+@router.post("/import/reanalyse")
+def import_reanalyse(body: dict):
+    """Only these scenes are analysed again (a Group was made for one of them); their rows replace the old ones in the kept analysis."""
+    importer = _importer()
+    root = (body.get("root") or "").rstrip("/")
+    if root not in importer.roots():
+        raise HTTPException(status_code=400, detail="not an import source")
+    res = importer.reanalyse(root, body.get("scene_ids") or [])
+    with _db.connect() as conn:
+        row = conn.execute("SELECT value FROM maintenance_state WHERE key = ?", (_saved_key(root),)).fetchone()
+    if row:
+        saved = json.loads(row["value"])
+        ids = set(res["scene_ids"])
+        saved["r"]["items"] = [i for i in saved["r"].get("items", []) if str(i["scene_id"]) not in ids] + res["items"]
+        counts = {}
+        for i in saved["r"]["items"]:
+            counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+        saved["r"]["counts"] = counts
+        _save_analysis(root, saved["r"], saved.get("at"))
+    return res
+
+
+@router.post("/import/saved")
+def import_saved_put(body: dict):
+    """The page changed the analysis it shows (rows left after an import, "Wrong match"): the kept copy follows."""
+    root = (body.get("root") or "").rstrip("/")
+    if root not in _importer().roots() or not isinstance(body.get("r"), dict):
+        raise HTTPException(status_code=400, detail="not an import source / no analysis")
+    _save_analysis(root, body["r"], body.get("at"))
+    return {"ok": True}
+
+
+@router.post("/import/discard")
+def import_discard(body: dict):
+    importer = _importer()
+    root = (body.get("root") or "").rstrip("/")
+    if root not in importer.roots():
+        raise HTTPException(status_code=400, detail="not an import source")
+    return importer.discard_file(root, body.get("scene_id"), force=bool(body.get("force")))
+
+
+@router.post("/import/saved/forget")
+def import_saved_forget(body: dict):
+    with _db.connect() as conn:
+        conn.execute("DELETE FROM maintenance_state WHERE key = ?", (_saved_key(body.get("root") or ""),))
+    return {"ok": True}
 
 
 @router.get("/import/analyse")
-def import_analyse(root: str):
+def import_analyse(root: str, folders: str | None = None):
+    """`folders` = JSON list of first-level subfolder names ("" = files directly in the source); left out = everything."""
     importer = _importer()
     if root.rstrip("/") not in importer.roots():
         raise HTTPException(status_code=400, detail="not an import source")
-    return importer.analyse(root)
+    try:
+        chosen = None if folders is None else [str(f) for f in json.loads(folders)]
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="folders must be a JSON list")
+    result = importer.analyse(root, chosen)
+    if chosen is not None:  # a part of the source: the rows of the other folders stay from the kept analysis, these are replaced
+        with _db.connect() as conn:
+            row = conn.execute("SELECT value FROM maintenance_state WHERE key = ?", (_saved_key(root),)).fetchone()
+        old = json.loads(row["value"])["r"] if row else None
+        if old:
+            mine = set(chosen)
+            def folder(item):
+                rel = item["path"][len(root.rstrip("/")) + 1:]
+                return rel.split("/", 1)[0] if "/" in rel else ""
+            result["items"] = sorted([i for i in old.get("items", []) if folder(i) not in mine] + result["items"],
+                                     key=lambda x: ({"ready": 0, "movie": 1, "identify": 2, "review": 3, "unknown": 4}.get(x["kind"], 5), x["path"].lower()))
+            counts = {}
+            for i in result["items"]:
+                counts[i["kind"]] = counts.get(i["kind"], 0) + 1
+            result["counts"] = counts
+            result["folders"] = sorted(set(old.get("folders") or []) | mine) if old.get("folders") is not None else None
+    result["saved_at"] = int(time.time() * 1000)
+    _save_analysis(root, result, result["saved_at"])
+    return result
 
 
 @router.post("/import/apply")
@@ -491,6 +618,27 @@ def _keep_unorganized_list_current(importer, scene_id):
         _slow_counts["at"] = 0.0
     except Exception:
         logger.info("organized hook: could not update the kept list", exc_info=True)
+
+
+@router.post("/import/resolve")
+def import_resolve(body: dict):
+    """A file of a scene you already have (v0.268.0): {root, scene_id, action: keep | replace}."""
+    importer = _importer()
+    root = (body.get("root") or "").rstrip("/")
+    if root not in importer.roots():
+        raise HTTPException(status_code=400, detail="not an import source")
+    if body.get("scene_id") is None or body.get("action") not in ("keep", "replace"):
+        raise HTTPException(status_code=400, detail="scene_id and action (keep | replace) are required")
+    return importer.resolve_held(root, body["scene_id"], body["action"], force=bool(body.get("force")),
+                                 ignore_renamers=bool(body.get("ignore_renamers")))
+
+
+@router.post("/import/reject")
+def import_reject(body: dict):
+    """"Wrong match" on Import folder (v0.267.0): {scene_id, provider, provider_id, undo}. Changes nothing in Stash."""
+    if body.get("scene_id") is None or (not body.get("undo") and not (body.get("provider") and body.get("provider_id"))):
+        raise HTTPException(status_code=400, detail="scene_id, provider and provider_id are required")
+    return _importer().reject(body["scene_id"], body.get("provider"), body.get("provider_id"), undo=bool(body.get("undo")))
 
 
 @router.post("/import/organized-hook")
@@ -551,6 +699,40 @@ def movies_no_group(refresh: bool = False):
 @router.post("/movies/create-group")
 def movies_create_group(body: dict):
     try:
+        if body.get("tpdb_scene_id"):  # the Group is made from the file's own ThePornDB scene entry (it stands for the whole film)
+            client = _get_provider_client("theporndb") if _get_provider_client else None
+            if client is None:
+                raise HTTPException(status_code=400, detail="ThePornDB is not configured")
+            sid = str(body["tpdb_scene_id"])
+            detail = client.get_scene_detail(sid)
+            if not detail or not detail.get("title"):
+                raise HTTPException(status_code=404, detail="ThePornDB does not know this scene")
+            ids = [str(i) for i in body.get("scene_ids") or []]
+            if not ids:
+                raise ValueError("at least one scene is required")
+            movies = _movies()
+            seconds = (client.scene_durations([sid]) or {}).get(sid)
+            res = movies.create_from_tpdb_scene(detail, sid, seconds, ids, movies.local_studio_index())
+            history.add("info", "history", "movies", f"Group {res['name']!r} created from the ThePornDB entry {sid} ({len(ids)} scene(s))",
+                        details={"group": res["group_id"], "tpdb_scene": sid, "scenes": ids})
+            kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+            return {"group_id": res["group_id"], "title": res["name"], "scenes": len(ids), "notes": res["notes"]}
+        if body.get("tpdb_id"):  # the Group is made from the chosen ThePornDB movie (Import folder, "Make a movie from the ThePornDB entry")
+            client = _get_provider_client("theporndb") if _get_provider_client else None
+            if client is None:
+                raise HTTPException(status_code=400, detail="ThePornDB is not configured")
+            movie = client._get(f"/movies/{body['tpdb_id']}").json().get("data")
+            if not movie:
+                raise HTTPException(status_code=404, detail="ThePornDB does not know this movie")
+            ids = [str(i) for i in body.get("scene_ids") or []]
+            if not ids:
+                raise ValueError("at least one scene is required")
+            movies = _movies()
+            res = movies.create_from_tpdb(movie, ids, movies.local_studio_index())
+            history.add("info", "history", "movies", f"Group {res['name']!r} created from ThePornDB movie {movie.get('title')!r} ({len(ids)} scene(s))",
+                        details={"group": res["group_id"], "tpdb": body["tpdb_id"], "scenes": ids})
+            kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+            return {"group_id": res["group_id"], "title": res["name"], "scenes": len(ids), "notes": res["notes"]}
         result = _movies().create_group(body.get("title"), body.get("scene_ids") or [], group_id=body.get("group_id"),
                                         scrape_url=body.get("scrape_url"))
         kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)  # the video has a group now, a group has a scene
@@ -580,6 +762,19 @@ def movies_link_tpdb(body: dict):
     client = _get_provider_client("theporndb") if _get_provider_client else None
     if client is None:
         raise HTTPException(status_code=400, detail="ThePornDB is not configured")
+    if body.get("tpdb_scene_id") and body.get("group_id"):  # the file's own ThePornDB scene entry is the film (v0.270.10)
+        sid = str(body["tpdb_scene_id"])
+        detail = client.get_scene_detail(sid)
+        if not detail or not detail.get("title"):
+            raise HTTPException(status_code=404, detail="ThePornDB does not know this scene")
+        try:
+            res = _movies().link_group_to_tpdb_scene(body["group_id"], detail, sid, (client.scene_durations([sid]) or {}).get(sid))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        history.add("info", "history", "movies", f"Group {res['name']!r} linked to the ThePornDB entry {detail.get('title')!r}"
+                    + (f" (filled: {', '.join(res['filled'])})" if res["filled"] else ""), details={"group": res["group_id"], "tpdb_scene": sid})
+        kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+        return res
     if not body.get("group_id") or not body.get("tpdb_id"):
         raise HTTPException(status_code=400, detail="group_id and tpdb_id are required")
     movie = client._get(f"/movies/{body['tpdb_id']}").json().get("data")

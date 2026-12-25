@@ -11,6 +11,7 @@ import film_names
 import kept_lists
 import base64
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -33,6 +34,8 @@ SCENE_QUERY = """query($id: ID!) { findScene(id: $id) {
   stash_ids { endpoint stash_id }
   files { id path size width height duration bit_rate video_codec frame_rate fingerprints { type value } }
 } }"""
+
+logger = logging.getLogger(__name__)
 
 UPDATE = "mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }"
 
@@ -275,9 +278,14 @@ class SceneCompare:
 
     def pair(self, pair_id):
         p = get_pair(self.db, pair_id)
-        if not p:
-            return None
-        a, b = self.scene(p["scene_a"]), self.scene(p["scene_b"])
+        return self._side_by_side(p, p["scene_a"], p["scene_b"]) if p else None
+
+    def two(self, scene_a, scene_b):
+        """The same view for two scenes that are no stored pair (Import folder, v0.270.0): nothing is written."""
+        return self._side_by_side({"id": None}, scene_a, scene_b)
+
+    def _side_by_side(self, p, scene_a, scene_b):
+        a, b = self.scene(scene_a), self.scene(scene_b)
         shared = sorted({i["stash_id"] for i in a.get("stash_ids", [])} & {i["stash_id"] for i in b.get("stash_ids", [])})
         p.update(a=a, b=b, shared_ids=shared)
         if a.get("files") and b.get("files") and a["files"][0].get("phash") and b["files"][0].get("phash"):
@@ -947,6 +955,79 @@ class SceneCompare:
         history.add("info", "history", "compare", f"Group {name!r} created from the folder name ({len(ids)} scene(s))",
                     scene_id=str(scene_id), details={"group": res["group_id"], "scenes": ids})
         return {"ok": True, "group_id": res["group_id"], "name": res["title"], "scenes": len(ids)}
+
+    def whole_film(self, scene_id, tpdb_id=None, name=None):
+        """The file is a WHOLE FILM that carries the provider id of ONE of its scenes (Maintenance > Duration: movie scenes: 166 min against a
+        25 min scene; v0.271.0). The scene is reset (provider id, title, date, studio, performers, tags and the review tag go; markers, rating and
+        play history stay), and the film's Group is made from the ThePornDB movie `tpdb_id` (all data of the movie) or, without one, from `name`
+        (StashDB has no movie type). The ungrouped parts of the film folder go into the Group, only this scene is reset. Backed up first."""
+        import duration_check
+        stash = self.get_stash()
+        full = self.scene(scene_id, with_provider=False)
+        if full.get("missing"):
+            return {"error": "scene not found in Stash"}
+        if len(full.get("files") or []) != 1:
+            return {"error": "the scene does not have exactly one file"}
+        # The scene may sit in the film's Group already (only the id of a part of it is wrong): then nothing is made, the scene is just reset
+        groups = stash._graphql("query($id: ID!) { findScene(id: $id) { groups { group { id name urls scene_count } } } }",
+                                {"id": str(scene_id)})["findScene"]["groups"]
+        if len(groups) > 1:
+            return {"error": f"the scene is in {len(groups)} groups ({', '.join(repr(g['group']['name']) for g in groups)}) -- take it out of the wrong "
+                             "one in Stash first; nothing was changed"}
+        existing = groups[0]["group"] if groups else None
+        if existing:
+            folder, scenes = None, [{"id": str(scene_id)}]
+        else:
+            folder, scenes = self._folder_scenes(scene_id)
+            if not scenes:
+                return {"error": "the scene's file is not in a film folder -- nothing was changed"}
+        ids = [x["id"] for x in scenes]
+        movies = self._movies()
+        movie = None
+        if tpdb_id:
+            client = self.get_provider("theporndb")
+            if client is None:
+                return {"error": "ThePornDB is not configured"}
+            movie = client._get(f"/movies/{tpdb_id}").json().get("data")
+            if not movie:
+                return {"error": "ThePornDB does not know this movie"}
+        else:
+            name = (name or "").strip()
+            if not name:
+                return {"error": "a ThePornDB movie or a name is required"}
+        step = "backup"
+        try:
+            for sid in ids:
+                self._backup(0, "before-whole-film", self.scene(sid, with_provider=False), {"tpdb": tpdb_id, "name": name})
+            if existing:
+                step = "completing the Group"
+                res, title = {"group_id": existing["id"]}, existing["name"]
+                if movie and not any("theporndb.net/movies/" in (u or "") for u in existing.get("urls") or []):
+                    movies.link_group_to_tpdb(movie, existing["id"])  # only what the Group lacks is filled
+            else:
+                step = "making the Group"
+                if movie:
+                    res = movies.create_from_tpdb(movie, ids, movies.local_studio_index())
+                    title = res["name"]
+                else:
+                    res = movies.create_group(name, ids)
+                    title = res["title"]
+            step = f"resetting the scene (the Group {title!r} exists: id {res['group_id']})"
+            stash._graphql(UPDATE, {"i": {"id": str(scene_id), "stash_ids": [], "title": "", "code": "", "date": None, "details": "", "director": "",
+                                          "urls": [], "studio_id": None, "performer_ids": [], "tag_ids": []}})
+            step = "clearing the review marks"
+            self._finish_movie_review(ids)
+        except Exception as e:  # noqa: BLE001 -- say which step failed instead of a bare HTTP 500 (v0.271.1)
+            logger.exception("whole film: %s failed for scene %s", step, scene_id)
+            return {"error": f"failed while {step}: {type(e).__name__}: {str(e)[:300]}"}
+        set_review_mark(self.db, scene_id, None)
+        duration_check.forget(self.db, scene_id)
+        unid_invalidate(self.db)
+        history.add("info", "history", "compare", f"Whole film: scene reset, Group {title!r} {'kept (the scene was in it)' if existing else 'made'} ({len(ids)} scene(s))",
+                    scene_id=str(scene_id), scene_title=full["title"], details={"group": res["group_id"], "tpdb": tpdb_id, "scenes": ids,
+                                                                                "removed_ids": [i["stash_id"] for i in full["stash_ids"]]})
+        return {"ok": True, "group_id": res["group_id"], "title": title, "scenes": existing["scene_count"] if existing else len(ids),
+                "reused": bool(existing)}
 
     UNMATCHED_DIR = "/scenes/_UNMATCHED"
 

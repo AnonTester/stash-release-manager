@@ -850,6 +850,22 @@
               }),
           }));
         }
+        // A video the provider does not know (v0.272.0): keep it under the data entered in Stash, want this scene again.
+        extra.push(window.SRW.iconButton('button', ['faFilm', 'faCheck'], 'Other video, keep file', {
+          title: 'Other video, keep file: it stays in the library, renamed and moved after the title, date and studio you entered in Stash; this download is blocklisted and this scene goes back on the wishlist',
+          onClick: (e) => confirmInline(e.currentTarget,
+            `Keep the file as a video of its own (named after the data entered in Stash), blocklist this download and put "${r.title}" back on the ${r.upgrade_of ? 'upgrade list' : 'wishlist'}? Nothing is deleted.`,
+            async () => {
+              window.SRW.setBusy(fixStatus, 'moving...');
+              try {
+                const result = await window.SRW.runOp('releases_keep_file', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
+                if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Other video, keep file', result.error, 'error'); return; }
+                window.SRW.notify('Other video, keep file', `Kept as ${result.new_path}. "${r.title}" is wanted again.`
+                  + (result.blocklisted_title ? '' : ' The download\'s name is unknown, so it could not be blocklisted.'), result.blocklisted_title ? 'success' : 'error');
+                if (onChanged) onChanged();
+              } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
+            }),
+        }));
         // The lookup, an icon button like its neighbours (v0.260.17): the provider's registered hashes, our own known releases, then the release name.
         extra.push(window.SRW.iconButton('button', 'faMagnifyingGlass', check ? 'Check again' : 'Check which scene it is', {
           title: (check ? 'Check again: ' : 'Check which scene it is: ') + 'ask the provider which scene the hashes of this file are registered at, look the hashes up in our own known releases and compare the release name with the scenes you are looking for',

@@ -96,6 +96,12 @@ def add_pairs(body: dict):
     return {"added": scene_compare.add_pairs(_db, items)}
 
 
+@router.get("/scenes")
+def two_scenes(a: int, b: int):
+    """Two scenes side by side without a stored pair (Import folder, v0.270.0). Read only."""
+    return _compare().two(str(a), str(b))
+
+
 @router.get("/pair/{pair_id}")
 def pair(pair_id: int):
     try:
@@ -305,6 +311,14 @@ def review_movie_create(scene_id: str, body: dict):
 @router.post("/review/{scene_id}/movie-create-manual")
 def review_movie_create_manual(scene_id: str, body: dict):
     result = _compare().movie_create_manual(scene_id, body.get("name"))
+    kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+    return result
+
+
+@router.post("/scene/{scene_id}/whole-film")
+def scene_whole_film(scene_id: str, body: dict):
+    """A film file with the provider id of one of its scenes: reset the scene, make the Group (ThePornDB movie or a name)."""
+    result = _compare().whole_film(scene_id, body.get("tpdb_id"), body.get("name"))
     kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
     return result
 

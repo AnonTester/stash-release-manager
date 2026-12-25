@@ -1192,7 +1192,59 @@
                 () => window.SRW.runOp('duration_check_ignore', { scene_id: x.scene_id, restore: true }), () => load());
             }
           } });
+        // A film file that carries the id of ONE of its scenes (v0.271.0): reset the scene and make the film's Group from a ThePornDB movie
+        // (or a name: StashDB has no movie type). Only on the movie scenes page.
+        const wholePanel = el('div', { className: 'srw-manual-search-panel' });
+        const wholeFilm = () => {
+          if (wholePanel.childNodes.length) { wholePanel.replaceChildren(); return; }
+          const parent = (x.file_path || '').split('/').slice(-2)[0] || '';
+          const stem = ((x.file_path || '').split('/').pop() || '').replace(/\.[a-z0-9]{2,4}$/i, '');
+          const guess = (/\(\d{4}\)\s*$/.test(parent) ? parent : stem).replace(/\s*\(\d{4}\)\s*$/, '').replace(/\s+(WEBDL|WEBRip|HDTV|DVD|Bluray)-\d+p.*$/i, '').trim();
+          const input = el('input', { type: 'search', className: 'srw-search-input', value: guess });
+          const results = el('div');
+          const searchStatus = el('span', { className: 'srw-key-status' });
+          const done = (r) => {
+            findings = findings.filter((f) => f.scene_id !== x.scene_id); view.reload(); updateSummary();
+            window.SRW.notify(`Whole film: group "${r.title}" made`, `${r.scenes} scene(s) are in it, the scene is reset (a backup is kept). Open it in Stash: /groups/${r.group_id}`, 'success');
+          };
+          const run = async (body) => {
+            rowStatus.textContent = ' working…';
+            const r = await window.SRW.runOp('compare_whole_film', { scene_id: x.scene_id, ...body });
+            if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
+            wholePanel.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }));
+            rowStatus.textContent = ` done: ${r.scenes} scene(s) in the group, the scene is reset`;
+            done(r);
+          };
+          const resetText = 'The scene is reset: provider id, title, date, studio, performers, tags and the review tag go (markers, rating and play history stay; a backup is kept).';
+          async function search() {
+            const q = input.value.trim();
+            if (!q) return;
+            window.SRW.setBusy(searchStatus, 'searching…');
+            results.replaceChildren();
+            const res = await window.SRW.runOp('movies_tpdb_search', { q, minutes: Math.round((x.file_sec || 0) / 6) / 10 });
+            searchStatus.textContent = res.error ? ` error: ${res.error}` : '';
+            if (res.error) return;
+            if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words, or use the name below.' })); return; }
+            res.results.forEach((c) => results.appendChild(el('div', { className: 'srw-manual-search-result' }, [
+              el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
+              el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${Math.round((x.file_sec || 0) / 60)} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
+              c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
+              el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Reset the scene + make the group from this movie',
+                onClick: (e) => confirmInline(e.currentTarget, `Make the group "${c.title}" (${c.year || '?'}) from ThePornDB and put this file in it? ${resetText}`, () => run({ tpdb_id: c.id })) }),
+            ])));
+          }
+          input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+          const nameInput = el('input', { type: 'text', className: 'srw-input', value: guess });
+          wholePanel.replaceChildren(
+            el('p', { className: 'srw-hint', textContent: 'The file is the whole film, not the scene whose id it carries. Pick the film at ThePornDB (StashDB has no movies), or use a name.' }),
+            el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: search }), searchStatus]), results,
+            el('div', { className: 'srw-toolbar' }, [nameInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Reset the scene + make the group from this name',
+              onClick: (e) => confirmInline(e.currentTarget, `Make the group "${nameInput.value}" (name only) and put this file in it? ${resetText}`, () => run({ name: nameInput.value })) })]));
+          search();
+        };
         const actions = [
+          inGroup && x.status !== 'ignored' ? window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', { className: 'srw-btn srw-btn-sm srw-btn-primary',
+            title: 'The file is a whole film that carries the id of one scene: reset the scene and make the film\'s Group', onClick: wholeFilm }) : null,
           window.SRW.iconButton('a', 'faArrowUpRightFromSquare', 'Provider page', { className: 'srw-btn srw-btn-sm', href: providerUrl, target: '_blank', rel: 'noopener noreferrer',
             title: 'Open the scene on the provider\'s website (new tab)' }),
           queued || inGroup ? null : window.SRW.iconButton('button', 'faRotateRight', 'Re-add', { className: 'srw-btn srw-btn-sm',
@@ -1215,7 +1267,7 @@
             el('div', { className: 'srw-hint', textContent: `file ${fmt(x.file_sec)} · ${window.SRW.providerLabel(x.provider)} ${fmt(x.provider_sec)} — `
               + `${shorter ? 'shorter' : 'longer'} by ${fmt(Math.abs(x.file_sec - x.provider_sec))} (${pct}%)${busy}` }),
             el('div', { className: 'srw-maintenance-file-path', textContent: x.file_path }),
-            rowStatus,
+            rowStatus, wholePanel,
           ]),
           el('div', { className: 'srw-upgrade-actions' }, actions),
         ]);
@@ -1824,6 +1876,7 @@
     const resultSlot = el('div');
     const short = (p) => p.replace(/^\/data\//, '');
     const picks = {}; // scene_id -> {provider, provider_id} confirmed from the name suggestions
+    let sideBySide = null; // the compare dialog, made on first use
 
     async function loadSources() {
       status.textContent = ' loading…';
@@ -1833,12 +1886,17 @@
       // "Refresh" also checks the analysis on screen: a changed folder (Organized, a move, a new Group) means it is made again (v0.228.4)
       const src = shown && (r.sources || []).find((x) => x.root === shown.root);
       if (shown && !src) { resultSlot.replaceChildren(); shown = null; }
-      else if (src && src.signature && src.signature !== shown.signature && !analysing) analyse(shown.root, true);
+      else if (src && src.signature && src.signature !== shown.signature && !analysing) markStale();
       restoreAnalysis(r.sources || []);
       sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => el('li', { className: 'srw-release-item' }, [
         el('strong', { textContent: s.root }),
         el('span', { className: 'srw-release-date', textContent: s.exists ? `${s.scenes} scene(s) in Stash · ${s.with_id} already identified` : 'folder not found' }),
         s.exists ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Analyse', onClick: () => analyse(s.root) }) : null,
+        s.exists && s.saved_at && !(shown && shown.root === s.root) ? el('button', {
+          className: 'srw-btn srw-btn-sm', textContent: `Show last analysis (${new Date(s.saved_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })})`,
+          title: 'The analysis of this folder is kept; nothing is analysed again',
+          onClick: async () => { resultSlot.replaceChildren(); shown = null; if (await showSaved(s.root, s.signature)) loadSources(); else status.textContent = ' nothing kept for this folder'; },
+        }) : null,
         s.exists ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Finish source', onClick: () => finishSource(s.root) }) : null,
         el('button', {
           className: 'srw-btn srw-btn-sm', textContent: 'Remove from list',
@@ -1851,8 +1909,52 @@
             loadSources();
           },
         }),
+        folderPicker(s),
       ]))));
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
+    }
+
+    // Which subfolders "Analyse" takes (v0.269.0). The UNticked names are kept in this browser, so a new folder starts ticked.
+    const SKIP_KEY = 'srw:import-skip-folders';
+    const chosenFolders = {}; // root -> () => names to analyse, null = everything
+    function skipped(root) {
+      try { return new Set((JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}'))[root] || []); } catch (e) { return new Set(); }
+    }
+    function keepSkipped(root, names) {
+      try {
+        const all = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}');
+        all[root] = names;
+        window.localStorage.setItem(SKIP_KEY, JSON.stringify(all));
+      } catch (e) { /* blocked: the choice is just not remembered */ }
+    }
+    function folderPicker(s) {
+      const folders = s.folders || [];
+      delete chosenFolders[s.root];
+      if (folders.length < 2) return null;
+      const skip = skipped(s.root);
+      const count = el('span', { className: 'srw-release-date' });
+      const boxes = folders.map((f) => {
+        const box = el('input', { type: 'checkbox' });
+        box.checked = !skip.has(f.name);
+        box.addEventListener('change', () => save());
+        return { f, box, node: el('label', {}, [box, ` ${f.name || '(files directly in the folder)'} (${f.scenes})`]) };
+      });
+      const show = () => {
+        const on = boxes.filter((b) => b.box.checked);
+        count.textContent = `${on.length} of ${boxes.length} folders, ${on.reduce((n, b) => n + b.f.scenes, 0)} file(s)`;
+      };
+      function save() { keepSkipped(s.root, boxes.filter((b) => !b.box.checked).map((b) => b.f.name)); show(); }
+      const setAll = (value) => { boxes.forEach((b) => { b.box.checked = value; }); save(); };
+      chosenFolders[s.root] = () => (boxes.every((b) => b.box.checked) ? null : boxes.filter((b) => b.box.checked).map((b) => b.f.name));
+      show();
+      return el('div', { className: 'srw-import-folders' }, [
+        el('div', { className: 'srw-toolbar' }, [
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'All', onClick: () => setAll(true) }),
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'None', onClick: () => setAll(false) }),
+          count,
+        ]),
+        el('div', { className: 'srw-import-folder-list' }, boxes.map((b) => b.node)),
+      ]);
     }
 
     // Add folder (v0.226.0): browse Stash's own folder tree (the picker of Maintenance's library scope), dry run, then add.
@@ -1950,50 +2052,155 @@
     }
 
     async function analyse(root, keepStatus) {
-      if (!keepStatus) resultSlot.replaceChildren(el('p', { className: 'srw-hint', textContent: `Analysing ${root} (fingerprint lookups at StashDB and ThePornDB, this takes a minute or two)…` }));
+      // It takes minutes (measured: 4:44 for about 100 files): a spinner and the running time show that it is working (v0.266.5).
+      const text = el('span');
+      const clock = el('strong');
+      const folders = chosenFolders[root] ? chosenFolders[root]() : null;
+      if (folders && !folders.length) { status.textContent = ' tick at least one folder'; return; }
+      status.textContent = '';
+      window.SRW.setBusy(text, `Analysing ${folders ? `${folders.length} folder(s) of ` : ''}${root} (fingerprint lookups at StashDB and ThePornDB, about 5 minutes for 100 files)`);
+      const busy = el('p', { className: 'srw-hint' }, [text, ' ', clock]);
+      const started = Date.now();
+      const tick = () => {
+        const sec = Math.floor((Date.now() - started) / 1000);
+        clock.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+      };
+      tick();
+      if (keepStatus) resultSlot.prepend(busy); else resultSlot.replaceChildren(busy); // an update keeps the old result visible below
+      const timer = window.setInterval(tick, 1000);
       analysing = true;
       let r;
-      try { r = await window.SRW.runOp('import_analyse', { root }); } finally { analysing = false; }
+      try { await window.SRW.loadMetadataProviderUrls(); r = await window.SRW.runOp('import_analyse', { root, folders }); } finally { analysing = false; window.clearInterval(timer); busy.remove(); }
       if (r.error) { resultSlot.replaceChildren(el('p', { textContent: `Error: ${r.error}` })); return; }
-      const at = Date.now();
-      rememberAnalysis(root, r, at);
+      const at = r.saved_at || Date.now(); // the sidecar has kept this result already
+      try { window.localStorage.setItem(SHOWN_KEY, root); } catch (e) { /* ignore */ }
       renderAnalysis(root, r, at);
+      loadSources(); // the buttons: "Show last analysis" for the folder that is not on screen now
     }
 
-    // The last analysis is kept in this browser (v0.226.2) and shown again when the page is opened; "Analyse" makes a new one.
-    const LAST_KEY = 'srw:import-last-analysis';
-    // keeps the saved analysis in step with a click that changed a scene (the next visit shows it as it is now)
-    function markReviewed(sceneId) {
-      try {
-        const last = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
-        const hit = last && (last.r.items || []).find((i) => String(i.scene_id) === String(sceneId));
-        if (hit) { hit.in_review = true; window.localStorage.setItem(LAST_KEY, JSON.stringify(last)); }
-      } catch (e) { /* ignore */ }
-    }
+    // The analysis of each source folder is kept in the sidecar's database (v0.270.5; before: one slot in this browser that every other folder
+    // overwrote) and shown again when the page is opened; "Analyse" makes a new one. Which folder was shown last is remembered in the browser.
+    const LAST_KEY = 'srw:import-last-analysis'; // the old browser slot, taken over once
+    const SHOWN_KEY = 'srw:import-shown-root';
+    let saveTimer = null;
     function rememberAnalysis(root, r, at) {
-      try { window.localStorage.setItem(LAST_KEY, JSON.stringify({ root, r, at })); } catch (e) { /* too big or blocked: just not remembered */ }
+      try { window.localStorage.setItem(SHOWN_KEY, root); window.localStorage.removeItem(LAST_KEY); } catch (e) { /* ignore */ }
+      window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(() => { window.SRW.runOp('import_saved_put', { root, r, at }); }, 600); // after a burst of clicks, once
     }
     function forgetAnalysis(root) {
-      try {
-        const last = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
-        if (last && last.root === root) window.localStorage.removeItem(LAST_KEY);
-      } catch (e) { /* ignore */ }
+      window.SRW.runOp('import_saved_forget', { root });
     }
-    function restoreAnalysis(sources) {
+    // shows the kept analysis of one source (a stale one is marked, nothing is analysed)
+    async function showSaved(root, signature) {
+      const res = await window.SRW.runOp('import_saved', { root });
+      const kept = res && res.saved;
+      if (!kept || !kept.r || resultSlot.childNodes.length) return false;
+      await window.SRW.loadMetadataProviderUrls();
+      renderAnalysis(root, kept.r, kept.at, res.removed ? `${res.removed} row(s) that are done (imported, moved, deleted or sent to Review) left the kept list.` : null);
+      if (signature && kept.r.signature !== signature) markStale();
+      try { window.localStorage.setItem(SHOWN_KEY, root); } catch (e) { /* ignore */ }
+      return true;
+    }
+    async function restoreAnalysis(sources) {
       try {
-        const last = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
-        const src = last && last.r && sources.find((x) => x.root === last.root && x.exists);
+        if (resultSlot.childNodes.length) return;
+        const withSaved = sources.filter((x) => x.exists && x.saved_at);
+        const last = window.localStorage.getItem(SHOWN_KEY);
+        const pick = withSaved.find((x) => x.root === last) || withSaved.sort((m, n) => n.saved_at - m.saved_at)[0];
+        if (pick) { await showSaved(pick.root, pick.signature); return; }
+        // taken over once: the analysis the old versions kept in this browser
+        const old = JSON.parse(window.localStorage.getItem(LAST_KEY) || 'null');
+        const src = old && old.r && sources.find((x) => x.root === old.root && x.exists);
         if (!src || resultSlot.childNodes.length) return;
-        if (src.signature && last.r.signature === src.signature) { renderAnalysis(last.root, last.r, last.at); return; }
-        // Something changed since (a Group, a link, Organized, files): the saved analysis is out of date, so it is made again.
-        analyse(last.root);
+        await window.SRW.loadMetadataProviderUrls();
+        renderAnalysis(old.root, old.r, old.at);
+        if (src.signature && old.r.signature !== src.signature) markStale();
+        rememberAnalysis(old.root, old.r, old.at);
       } catch (e) { /* ignore */ }
     }
 
-    let shown = null; // {root, signature} of the analysis on screen
+    let shown = null; // {root, signature, r, at, stale, hint} of the analysis on screen
     let analysing = false;
-    function renderAnalysis(root, r, at) {
-      shown = { root, signature: r.signature };
+    const analysedAt = (at) => `Analysed ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
+    function markStale() {
+      if (!shown) return;
+      shown.stale = true;
+      shown.hint.textContent = `${analysedAt(shown.at)}. The folder has changed since then, so this list can be out of date: "Analyse" on the folder makes a new one (an import checks each file again in any case).`;
+    }
+
+    // After an import only the imported rows leave the list; nothing is analysed again (v0.266.8).
+    async function afterImport(root, res, doneNote) {
+      // a file that left the folder otherwise (an old list) goes too (v0.268.0)
+      const gone = (res.failed || []).filter((i) => i.reason === 'not in this folder any more');
+      const ids = new Set([...(res.done || []), ...gone].map((i) => String(i.scene_id)));
+      if (!ids.size || !shown || shown.root !== root) return;
+      const { r, at, stale } = shown;
+      r.items = r.items.filter((i) => !ids.has(String(i.scene_id)));
+      r.counts = r.items.reduce((c, i) => ({ ...c, [i.kind]: (c[i.kind] || 0) + 1 }), {});
+      if (!stale) { // the folder as it is now is what this shorter list describes
+        const src = ((await window.SRW.runOp('import_sources')).sources || []).find((x) => x.root === root);
+        if (src) r.signature = src.signature;
+      }
+      rememberAnalysis(root, r, at);
+      const failed = res.failed || [];
+      renderAnalysis(root, r, at, doneNote || `${(res.done || []).length} file(s) done, ${ids.size} row(s) removed${failed.length ? `, ${failed.length} not done: ${failed[0].reason}` : ''} (details in History).`);
+      if (stale) markStale();
+      loadSources(); // the counts of the folder
+    }
+
+    // "Wrong match" (v0.267.0): the row moves to Unknown (name suggestions, hand tools) without a new analysis; Undo puts it back.
+    function redraw() {
+      const { root, r, at, stale } = shown;
+      r.counts = r.items.reduce((c, i) => ({ ...c, [i.kind]: (c[i.kind] || 0) + 1 }), {});
+      rememberAnalysis(root, r, at);
+      renderAnalysis(root, r, at);
+      if (stale) markStale();
+    }
+
+    async function wrongMatch(x, rowStatus) {
+      const { provider, provider_id: providerId } = x;
+      rowStatus.textContent = ' saving…';
+      const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider, provider_id: providerId });
+      if (res.error) { rowStatus.textContent = ` error: ${res.error}`; return; }
+      const before = { ...x };
+      Object.assign(x, {
+        kind: 'unknown', how: `you said this is not that ${window.SRW.providerLabel(provider)} scene`, provider: null, provider_id: null,
+        stashdb_id: null, new_path: null, similar: false, matched: false, can_trust: false,
+        rejected: [...(x.rejected || []), { provider, provider_id: providerId }], before,
+      });
+      redraw();
+      window.SRW.dismissedNotice('Wrong match', `"${before.title}" is now under Unknown.`, async () => {
+        const back = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider, provider_id: providerId, undo: true });
+        if (back.error) return back;
+        restoreRow(x);
+        return back;
+      }, () => {});
+    }
+
+    function restoreRow(x) {
+      const before = x.before;
+      delete x.before;
+      delete x.rejected;
+      Object.assign(x, before);
+      redraw();
+    }
+
+    function undoRejectButton(x, rowStatus) {
+      return el('button', {
+        className: 'srw-btn srw-btn-sm', textContent: 'Undo "Wrong match"',
+        onClick: async () => {
+          const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, undo: true });
+          if (res.error) rowStatus.textContent = ` error: ${res.error}`;
+          else if (x.before) restoreRow(x);
+          else rowStatus.textContent = ' undone -- "Analyse" on the folder shows the match again';
+        },
+      });
+    }
+
+    function renderAnalysis(root, r, at, note) {
+      const hint = el('p', { className: 'srw-hint', textContent: `${analysedAt(at)} (kept; "Analyse" on the folder makes a new one).` });
+      shown = { root, signature: r.signature, r, at, stale: false, hint };
       const c = r.counts || {};
       const tab = (kind, short, pane) => ({ key: kind, label: `${short} (${c[kind] || 0})`, pane });
       const panes = [
@@ -2008,12 +2215,30 @@
         tab('unknown', 'Unknown', group('Unknown — name suggestions', r.items.filter((x) => x.kind === 'unknown'), 'unknown', root,
           'No fingerprint match. "Suggest" searches StashDB and ThePornDB with words from the file name; nothing is imported unless you pick a match. Old films with CD parts belong to the movie handling, not here.')),
       ];
-      resultSlot.replaceChildren(
-        el('h4', { textContent: `${root} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
-        el('p', { className: 'srw-hint', textContent: `Analysed ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} (kept from the last visit, nothing has changed since; "Analyse" on the folder makes a new one).` }),
+      // (replaceChildren / append turn a null into the text "null": the lists are filtered)
+      resultSlot.replaceChildren(...[
+        el('h4', { textContent: `${root}${r.folders ? ` (${r.folders.length} folder(s): ${r.folders.map((f) => f || 'direct files').join(', ')})` : ''} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
+        hint,
+        note ? el('p', { className: 'srw-hint', textContent: note }) : null,
+        r.review_waiting ? el('p', { className: 'srw-hint', textContent: `${r.review_waiting} scene(s) tagged "Review: Identify Scene" wait in Maintenance > Review and are not analysed here.` }) : null,
         window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown'].find((k) => c[k])),
         ...panes.map((x) => x.pane),
-      );
+      ].filter(Boolean));
+    }
+
+    // The provider's name is the link to the scene's page there, to look at the match before importing it (v0.266.7)
+    function providerPageLink(provider, id, text) {
+      return el('a', { href: window.SRW.sceneUrl(provider, id), target: '_blank', rel: 'noopener noreferrer', textContent: text || window.SRW.providerLabel(provider) });
+    }
+
+    // "fingerprint (ThePornDB)": the name in brackets is the link; a reason that names no provider gets it added
+    function howText(x) {
+      const how = x.how || '';
+      if (!x.provider || !x.provider_id) return el('span', { className: 'srw-release-date', textContent: how });
+      const m = how.match(/\((StashDB|ThePornDB)\)/);
+      const before = m ? how.slice(0, m.index) : (how ? `${how} ` : '');
+      const after = m ? how.slice(m.index + m[0].length) : '';
+      return el('span', { className: 'srw-release-date' }, [`${before}(`, providerPageLink(x.provider, x.provider_id), `)${after}`]);
     }
 
     function candidateRow(x, c, rowStatus) {
@@ -2028,7 +2253,7 @@
       });
       return el('li', { className: 'srw-release-item' }, [
         el('span', { className: 'srw-release-date', textContent: `${Math.round(c.score * 100)}%` }),
-        el('span', { className: 'srw-history-category', textContent: window.SRW.providerLabel(c.provider) }),
+        el('span', { className: 'srw-history-category' }, [providerPageLink(c.provider, c.provider_id)]),
         el('span', { textContent: ` ${c.studio || ''} — ${c.title || ''} (${c.date || '?'}${c.minutes ? `, ${c.minutes} min` : ''}) ${c.performers.join(', ')}` }),
         btn,
       ]);
@@ -2037,12 +2262,14 @@
     // The hand tools for a file no fingerprint knows (v0.226.3) are the ones of the other Maintenance pages, not a second set:
     // a MOVIE gets its Group like on Movies & groups ("Make a movie…": create it from a title, or scrape it from a page, e.g. a shop
     // page; movies_create_group), a single SCENE goes to Review: Identify Scene (the tag of Unidentified scenes' "Send to Identify Scene").
-    function manualTools(x, rowStatus) {
+    function manualTools(x, rowStatus, root) {
       const { confirmInline } = window.SRW;
       const guess = (x.title || '').replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[._-]+/g, ' ')
         .replace(/\b(\d{3,4}p|[248]k|hevc|x26[45]|web ?dl|xxx)\b/gi, ' ').replace(/\s+/g, ' ').trim();
       const panel = el('div', { className: 'srw-manual-search-panel' });
       const doneSlot = el('span');
+      // only this scene is analysed again and its row replaced (v0.270.9); the list is not made anew
+      const reanalyseThis = () => reanalyseRow(root, x.scene_id, rowStatus);
       const doCreate = async (body) => {
         rowStatus.textContent = ' working…';
         let r;
@@ -2050,10 +2277,11 @@
         if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
         rowStatus.textContent = '';
         panel.replaceChildren();
-        makeBtn.remove(); identBtn.remove();
+        makeBtn.remove(); identBtn.remove(); if (tpdbBtn) tpdbBtn.remove(); if (entryBtn) entryBtn.remove(); if (useGroupBtn) useGroupBtn.remove();
         doneSlot.replaceChildren(
           el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }),
-          el('span', { className: 'srw-key-status', textContent: ' The scene is in the group. It counts as a movie here once the group has a ThePornDB movie link or you mark the scene Organized in Stash; then Analyse again.' }));
+          el('span', { className: 'srw-key-status', textContent: ' The scene is in the group; only this file is checked again…' }));
+        await reanalyseThis();
       };
       const titleInput = el('input', { type: 'text', value: guess, className: 'srw-input' });
       const makeBtn = el('button', {
@@ -2070,6 +2298,68 @@
             buildGroupScrape(titleInput.value, doCreate));
         },
       });
+      // The ThePornDB entry of this file is a whole FILM (v0.270.4): search the movie there and make the Group from it (name, date, length,
+      // studio, cover, ThePornDB link); the file becomes a scene of that film. Only offered where the row has a provider entry.
+      const tpdbPanel = el('div', { className: 'srw-manual-search-panel' });
+      const tpdbInput = el('input', { type: 'search', className: 'srw-search-input', value: x.title || guess });
+      const tpdbResults = el('div');
+      const tpdbStatus = el('span', { className: 'srw-key-status' });
+      async function tpdbSearch() {
+        const q = tpdbInput.value.trim();
+        if (!q) return;
+        window.SRW.setBusy(tpdbStatus, 'searching…');
+        tpdbResults.replaceChildren();
+        const res = await window.SRW.runOp('movies_tpdb_search', { q, minutes: x.minutes });
+        tpdbStatus.textContent = res.error ? ` error: ${res.error}` : '';
+        if (res.error) return;
+        if (!(res.results || []).length) { tpdbResults.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words.' })); return; }
+        res.results.forEach((c) => tpdbResults.appendChild(el('div', { className: 'srw-manual-search-result' }, [
+          el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
+          el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', x.minutes ? `file ${x.minutes} min` : null].filter(Boolean).join(' · ') }),
+          c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
+          el('button', {
+            className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Create group from this movie',
+            title: 'Creates the Group from the ThePornDB movie and puts this file in it as a scene; the scene itself stays as it is',
+            onClick: (e) => confirmInline(e.currentTarget, `Create the group "${c.title}" (${c.year || '?'}) from ThePornDB and put this file in it as a scene of the film?`,
+              () => { tpdbPanel.replaceChildren(); return doCreate({ tpdb_id: c.id }); }),
+          }),
+        ])));
+      }
+      tpdbInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') tpdbSearch(); });
+      // The file's own ThePornDB entry (a scene there, standing for the whole film) is the film: no search needed (v0.270.6).
+      const shortFile = /much shorter than the provider entry/.test(x.how || ''); // only these rows may be a scene of a film
+      // The scene is in a Group already (v0.270.10): that Group IS the film -- a second one must not be made. One Group: it gets the entry as
+      // its link and the import takes the file as its scene; several: they have to be sorted out in Stash first.
+      const filmGroups = x.film_groups || [];
+      const useGroupBtn = shortFile && x.provider === 'theporndb' && filmGroups.length === 1 ? el('button', {
+        className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Use the group "${filmGroups[0].name}" as the film`,
+        title: 'Adds the ThePornDB entry to the group as its link and fills the fields the group lacks (nothing that is set changes); then only this file is checked again',
+        onClick: (e) => confirmInline(e.currentTarget, `The file is already a scene of the group "${filmGroups[0].name}" (${filmGroups[0].scenes || '?'} scene(s)). Link that group to the ThePornDB entry of this file, so the import takes the file as a scene of that film?`, async () => {
+          rowStatus.textContent = ' linking…';
+          const r = await window.SRW.runOp('movies_link_tpdb', { group_id: filmGroups[0].id, tpdb_scene_id: x.provider_id });
+          if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
+          rowStatus.textContent = ` linked${(r.filled || []).length ? ` (filled: ${r.filled.join(', ')})` : ''}…`;
+          await reanalyseThis();
+        }),
+      }) : null;
+      const manyGroups = filmGroups.length > 1 ? el('span', { className: 'srw-history-category',
+        textContent: `in ${filmGroups.length} groups (${filmGroups.map((g) => `"${g.name}" ${g.id}`).join(', ')}) -- a film scene belongs to one group; remove it from the wrong one in Stash`,
+        title: 'The import takes a scene as a film scene only when it is in exactly one group' }) : null;
+      const entryBtn = shortFile && !filmGroups.length && x.provider === 'theporndb' && x.provider_id ? el('button', {
+        className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Make a movie from this entry',
+        title: 'The ThePornDB entry of this file is the whole film: the Group is created from it (name, date, length, studio, cover, link) and this file becomes a scene of it',
+        onClick: (e) => confirmInline(e.currentTarget, `Create the group "${x.title}" from the ThePornDB entry of this file and put the file in it as a scene of the film?`,
+          () => { tpdbPanel.replaceChildren(); return doCreate({ tpdb_scene_id: x.provider_id }); }),
+      }) : null;
+      const tpdbBtn = shortFile && !filmGroups.length && x.provider_id ? el('button', {
+        className: 'srw-btn srw-btn-sm', textContent: 'Find the film among the ThePornDB movies…',
+        title: 'The provider entry is the whole film and this file is one scene of it: search the movie at ThePornDB and create its Group',
+        onClick: () => {
+          if (tpdbPanel.childNodes.length) { tpdbPanel.replaceChildren(); return; }
+          tpdbPanel.replaceChildren(el('span', {}, [tpdbInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: tpdbSearch }), tpdbStatus]), tpdbResults);
+          tpdbSearch();
+        },
+      }) : null;
       // already sent (the scene carries the tag): a badge instead of a button that would be clicked again (v0.228.5)
       const inReviewBadge = () => el('span', { className: 'srw-history-category', textContent: 'in Review: Identify Scene', title: 'The scene carries the tag; identify it there (Maintenance > Review: Identify Scene)' });
       const identBtn = x.in_review ? inReviewBadge() : window.SRW.iconButton('button', ['faFingerprint', 'faMagnifyingGlass'], 'Send to Identify Scene', {
@@ -2079,12 +2369,38 @@
           const res = await window.SRW.runOp('compare_review_add', { scene_id: x.scene_id });
           if (res.error) { rowStatus.textContent = ` error: ${res.error}`; return; }
           x.in_review = true;
-          markReviewed(x.scene_id);
-          identBtn.replaceWith(inReviewBadge());
-          rowStatus.textContent = ' sent (the file stays here until it is identified; then Analyse again)';
+          afterImport(root, { done: [x] }, `"${x.title}" is sent to Maintenance > Review: Identify Scene and left this list (it is not analysed here again).`);
         },
       });
-      return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'), makeBtn, identBtn, doneSlot, panel];
+      // Park the file like "Unidentified scenes" does (the tag it needs is added and taken off by the move): the row leaves the list (v0.270.8)
+      const parkBtn = x.in_review || /\/_UNMATCHED\//.test(x.path) ? null : window.SRW.iconButton('button', ['faFolderOpen', 'faQuestion'], 'Park in _UNMATCHED', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Moves the file to scenes/_UNMATCHED/<its folders> until it can be identified; the Stash scene and its data stay (a backup is made). The row leaves this list.',
+        onClick: (e) => confirmInline(e.currentTarget, `Move the file of "${x.title}" to scenes/_UNMATCHED? The scene and its data stay; a backup is made.`, async () => {
+          rowStatus.textContent = ' parking…';
+          const tagged = await window.SRW.runOp('compare_review_add', { scene_id: x.scene_id });
+          if (tagged.error) { rowStatus.textContent = ` error: ${tagged.error}`; return; }
+          const res = await window.SRW.runOp('compare_review_unmatched', { scene_id: x.scene_id });
+          if (res.error) { rowStatus.textContent = ` error: ${res.error} (the scene now carries the tag "Review: Identify Scene")`; return; }
+          afterImport(root, { done: [x] }, `"${x.title}" is parked in scenes/_UNMATCHED and left this list.`);
+        }),
+      });
+      // A preview or sample is not worth keeping: say so, and offer to delete it (recycle bin; the Stash scene goes, its data is backed up)
+      const deleteTools = x.preview_hint && !(x.film_groups || []).length ? [
+        el('span', { className: 'srw-history-category', textContent: x.preview_hint }),
+        el('button', {
+          className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Delete this file',
+          title: 'The file goes to the recycle bin and its Stash scene is removed (a backup of the scene is saved first)',
+          onClick: (e) => confirmInline(e.currentTarget, `Delete "${x.path.split('/').pop()}"? The file goes to the recycle bin, the Stash scene "${x.title}" is removed (a backup of the scene data is saved).`, async () => {
+            rowStatus.textContent = ' deleting…';
+            const res = await window.SRW.runOp('import_discard', { root, scene_id: x.scene_id });
+            const failed = (res.failed || [])[0];
+            if (res.error || failed) { rowStatus.textContent = ` error: ${res.error || failed.reason}`; return; }
+            afterImport(root, res, `"${x.title}": the file is in the recycle bin and the scene is removed (details in History).`);
+          }),
+        }),
+      ] : [];
+      return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'), ...deleteTools, useGroupBtn, manyGroups, entryBtn, tpdbBtn, makeBtn, identBtn, parkBtn, doneSlot, panel, tpdbPanel];
     }
 
     // A file whose Group exists (e.g. scraped from a shop page) but has no ThePornDB movie link yet (v0.227.0): search the movie at ThePornDB and
@@ -2155,8 +2471,142 @@
             const failed = (r.failed || [])[0];
             const moved = (r.done || []).length;
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : moved ? ' done' : ' not moved (the plan changed: analyse again)';
-            if (!r.error && !failed && moved) analyse(root, true);
+            if (!r.error && !failed && moved) afterImport(root, r);
           }),
+      });
+    }
+
+    // A file of a scene the library has already (v0.268.0): look at both, then keep the library's file or put this one in its place.
+    function heldTools(x, rowStatus, root) {
+      const questions = {
+        keep: `Keep the library's file? ${short(x.path)} goes to the recycle bin.`,
+        replace: `Replace the library's file with ${short(x.path)}? The old file goes to the recycle bin.`,
+      };
+      const resolve = async (action) => {
+        window.SRW.setBusy(rowStatus, 'working…');
+        const r = await window.SRW.runOp('import_resolve', { root, scene_id: x.scene_id, action });
+        rowStatus.textContent = r.error ? ` error: ${r.error}` : ' done';
+        if (!r.error) afterImport(root, r);
+      };
+      const run = (icon, label, action, extra) => window.SRW.iconButton('button', icon, label, {
+        className: 'srw-btn srw-btn-sm', title: `${label}: ${extra}`,
+        onClick: (e) => window.SRW.confirmInline(e.currentTarget, questions[action], () => resolve(action)),
+      });
+      // both files side by side, with the same two choices under them (v0.270.0)
+      const compare = () => {
+        if (!sideBySide) sideBySide = buildCompareSection('viewer');
+        sideBySide.showTwo(x.scene_id, x.held_id, {
+          names: { a: 'This file', b: 'Library' },
+          actions: (close) => {
+            const choice = (label, action, title) => el('button', {
+              className: 'srw-btn srw-btn-primary', textContent: label, title,
+              onClick: (e) => window.SRW.confirmInline(e.currentTarget, questions[action], async () => { close(); await resolve(action); }),
+            });
+            return {
+              a: choice('Keep this file', 'replace', 'It takes the library file\'s place in the library scene; the old file goes to the recycle bin'),
+              b: choice('Keep the library file', 'keep', 'The library scene stays as it is; this file goes to the recycle bin'),
+            };
+          },
+        });
+      };
+      return [
+        window.SRW.iconButton('button', 'faCodeCompare', 'Compare both files', { className: 'srw-btn srw-btn-sm', title: 'Compare: this file and the library scene side by side', onClick: compare }),
+        run('faTrash', 'Keep the library file', 'keep', 'this file goes to the recycle bin, the library scene stays as it is'),
+        run('faRightLeft', 'Replace the library file', 'replace', 'the library scene keeps its id, data and history and gets this file; the old one goes to the recycle bin'),
+      ];
+    }
+
+    // Only this file is analysed again and its row replaced (v0.270.9); the rest of the list and the kept analysis stay as they are.
+    async function reanalyseRow(root, sceneId, rowStatus) {
+      const again = await window.SRW.runOp('import_reanalyse', { root, scene_ids: [sceneId] });
+      if (again.error) { rowStatus.textContent = ` error: ${again.error}`; return false; }
+      if (!shown || shown.root !== root) return false;
+      const gone = new Set((again.scene_ids || []).map(String));
+      shown.r.items = shown.r.items.filter((i) => !gone.has(String(i.scene_id))).concat(again.items || []);
+      redraw();
+      return true;
+    }
+
+    // The releases of one film (v0.270.13): this file next to the other files of its Group -- resolution, codec, bit rate, size, length --
+    // with a plain verdict, the side-by-side dialog and (for this file) the delete button. Nothing changes until you press a button.
+    function groupCompareTools(x, rowStatus, root) {
+      const groupId = x.group_id || ((x.film_groups || [])[0] || {}).id;
+      if (!groupId || (x.film_groups || []).length > 1) return [];
+      const panel = el('div', { className: 'srw-manual-search-panel' });
+      const res = (f) => (f.width && f.height ? `${f.width}×${f.height}` : '?');
+      const mbit = (f) => (f.bit_rate ? `${(f.bit_rate / 1e6).toFixed(2)} Mbit/s` : '?');
+      const verdict = (mine, other) => {
+        const px = (f) => f.width * f.height;
+        const said = [];
+        if (px(other) !== px(mine)) said.push(`${px(other) > px(mine) ? 'the library file' : 'this file'} has the higher resolution (${res(px(other) > px(mine) ? other : mine)} against ${res(px(other) > px(mine) ? mine : other)})`);
+        if (other.modern !== mine.modern) said.push(`${other.modern ? 'the library file' : 'this file'} has a codec every browser plays (${other.modern ? other.codec : mine.codec}); ${other.modern ? 'this file' : 'the library file'} has ${other.modern ? mine.codec : other.codec}, which a browser cannot play directly`);
+        if (Math.abs(other.bit_rate - mine.bit_rate) > 0.15 * Math.max(other.bit_rate, mine.bit_rate, 1)) said.push(`${other.bit_rate > mine.bit_rate ? 'the library file' : 'this file'} has the higher bit rate`);
+        if (Math.abs(other.minutes - mine.minutes) >= 1) said.push(`the lengths differ by ${Math.abs(other.minutes - mine.minutes).toFixed(1)} min (${mine.minutes} against ${other.minutes} -- another cut, another frame rate, or extras)`);
+        return said.length ? `${said.join('; ')}.` : 'The two files are alike in resolution, codec, bit rate and length.';
+      };
+      const show = async () => {
+        if (panel.childNodes.length) { panel.replaceChildren(); return; }
+        panel.replaceChildren(el('span', { className: 'srw-hint', textContent: 'Reading the files of the group…' }));
+        const r = await window.SRW.runOp('import_group_files', { group_id: groupId, scene_id: x.scene_id });
+        if (r.error) { panel.replaceChildren(el('span', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
+        const mine = r.files.find((f) => f.this);
+        const others = r.files.filter((f) => !f.this);
+        if (!mine || !others.length) { panel.replaceChildren(el('span', { className: 'srw-hint', textContent: `The group "${r.group.name}" holds no other file to compare with.` })); return; }
+        const line = (label, f) => el('li', {}, [el('strong', { textContent: `${label}: ` }),
+          `${res(f)} · ${f.codec || '?'} · ${mbit(f)} · ${Math.round(f.size / 1e6)} MB · ${f.minutes} min${f.fps ? ` · ${Math.round(f.fps * 100) / 100} fps` : ''} — ${short(f.path)}`]);
+        panel.replaceChildren(
+          el('p', { className: 'srw-hint', textContent: `Group "${r.group.name}"${r.group.date ? ` (${r.group.date})` : ''}${r.group.minutes ? `, ${r.group.minutes} min at the provider` : ''}` }),
+          el('ul', {}, [line('This file', mine), ...others.map((f) => line('In the library', f))]),
+          ...others.map((f) => el('p', { className: 'srw-hint', textContent: verdict(mine, f) })),
+          ...others.map((f) => el('button', {
+            className: 'srw-btn srw-btn-sm', textContent: 'Compare side by side',
+            onClick: () => {
+              if (!sideBySide) sideBySide = buildCompareSection('viewer');
+              sideBySide.showTwo(x.scene_id, f.scene_id, {
+                names: { a: 'This file', b: 'In the library' },
+                actions: (close) => ({
+                  a: el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Delete this file',
+                    title: 'The file goes to the recycle bin and its Stash scene is removed (a backup of the scene is saved first)',
+                    onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Delete "${x.path.split('/').pop()}"? The file goes to the recycle bin, the Stash scene is removed (a backup of the scene data is saved).`, async () => {
+                      close(); rowStatus.textContent = ' deleting…';
+                      const d = await window.SRW.runOp('import_discard', { root, scene_id: x.scene_id });
+                      const failed = (d.failed || [])[0];
+                      if (d.error || failed) { rowStatus.textContent = ` error: ${d.error || failed.reason}`; return; }
+                      afterImport(root, d, `"${x.title}": the file is in the recycle bin and the scene is removed (details in History).`);
+                    }) }),
+                  b: el('span', { className: 'srw-hint', textContent: 'The library file stays as it is.' }),
+                }),
+              });
+            },
+          })),
+          el('button', {
+            className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Delete this file',
+            title: 'The file goes to the recycle bin and its Stash scene is removed (a backup of the scene is saved first); the library file stays',
+            onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Delete "${x.path.split('/').pop()}"? The file goes to the recycle bin, the Stash scene is removed (a backup of the scene data is saved). The library file stays.`, async () => {
+              rowStatus.textContent = ' deleting…';
+              const d = await window.SRW.runOp('import_discard', { root, scene_id: x.scene_id });
+              const failed = (d.failed || [])[0];
+              if (d.error || failed) { rowStatus.textContent = ` error: ${d.error || failed.reason}`; return; }
+              afterImport(root, d, `"${x.title}": the file is in the recycle bin and the scene is removed (details in History).`);
+            }),
+          }));
+      };
+      return [window.SRW.iconButton('button', 'faCodeCompare', 'Compare with the other files of this film', {
+        className: 'srw-btn srw-btn-sm', title: 'This file next to the other file(s) of its group: resolution, codec, bit rate, size, length', onClick: show }), panel];
+    }
+
+    // "Check this file again" (v0.270.12): after something changed outside this page (a Group, a link, a tag), one file is looked at anew
+    // without making the whole list again.
+    function recheckButton(x, rowStatus, root) {
+      return window.SRW.iconButton('button', 'faRotateRight', 'Check this file again', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Analyses only this file again (its Group, links and tags as they are now) and replaces its row; the rest of the list stays',
+        onClick: async (e) => {
+          e.currentTarget.disabled = true;
+          window.SRW.setBusy(rowStatus, 'checking…');
+          const ok = await reanalyseRow(root, x.scene_id, rowStatus);
+          if (!ok && e.currentTarget.isConnected) e.currentTarget.disabled = false;
+        },
       });
     }
 
@@ -2169,7 +2619,10 @@
         el('div', { className: 'srw-review-box' }, [
           el('span', { className: 'srw-history-message', textContent: x.new_path ? `${short(x.path)}\n→ ${short(x.new_path)}` : short(x.path) }),
         ]),
-        el('span', { className: 'srw-release-date', textContent: x.how || '' }),
+        howText(x),
+        x.file_id ? recheckButton(x, rowStatus, root) : null,
+        x.file_id ? rowStatus : null,
+        ...(x.file_id && (x.kind === 'unknown' || x.kind === 'review' || x.kind === 'movie') ? groupCompareTools(x, rowStatus, root) : []),
       ];
       if (x.kind === 'ready' || x.kind === 'identify' || x.kind === 'movie') {
         parts.push(el('button', {
@@ -2179,10 +2632,19 @@
             const r = await window.SRW.runOp('import_apply', { root, scene_ids: [x.scene_id] });
             const failed = (r.failed || [])[0];
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : ' done';
-            if (!r.error && !failed) analyse(root, true); else e.target.disabled = false;
+            if (!r.error && (!failed || failed.reason === 'not in this folder any more')) afterImport(root, r); else e.target.disabled = false;
           },
         }), rowStatus);
-      } else if (x.kind === 'unknown' || x.kind === 'review') {
+      }
+      if (x.held_id && x.kind === 'review') parts.push(...heldTools(x, rowStatus, root));
+      if (x.provider_id && (x.kind === 'identify' || (x.kind === 'review' && x.matched))) {
+        parts.push(el('button', {
+          className: 'srw-btn srw-btn-sm', textContent: 'Wrong match', title: 'This is not the file\'s scene: never offer it for this file again (nothing in Stash changes)',
+          onClick: () => wrongMatch(x, rowStatus),
+        }), x.kind === 'identify' ? null : rowStatus);
+      }
+      if (x.rejected && x.kind === 'unknown') parts.push(undoRejectButton(x, rowStatus));
+      if (x.kind === 'unknown' || x.kind === 'review') {
         if (x.file_id) {
           parts.push(el('button', {
             className: 'srw-btn srw-btn-sm', textContent: 'Suggest',
@@ -2199,7 +2661,7 @@
         }
         parts.push(sugSlot);
         if (x.can_trust) parts.push(trustButton(x, rowStatus, root));
-        if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? tpdbTools(x, rowStatus, root) : []) : manualTools(x, rowStatus)));
+        if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? tpdbTools(x, rowStatus, root) : []) : manualTools(x, rowStatus, root)));
       }
       return el('li', { className: 'srw-release-item' }, parts);
     }
@@ -2208,16 +2670,17 @@
       const g = el('div', { className: 'srw-import-pane' });
       if (hint) g.appendChild(el('p', { className: 'srw-hint', textContent: hint }));
       const bulkStatus = el('span', { className: 'srw-key-status' });
-      if ((kind === 'ready' || kind === 'identify' || kind === 'movie') && items.length) {
+      if ((kind === 'ready' || kind === 'identify' || kind === 'movie') && items.some((x) => !x.similar)) {
+        const bulk = items.filter((x) => !x.similar); // similar-picture matches are imported one by one, after a look
         g.appendChild(el('div', { className: 'srw-toolbar' }, [
           el('button', {
-            className: 'srw-btn srw-btn-primary', textContent: `Import all ${items.length}`,
-            onClick: (e) => confirmInline(e.currentTarget, `Import ${items.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
+            className: 'srw-btn srw-btn-primary', textContent: `Import all ${bulk.length}`,
+            onClick: (e) => confirmInline(e.currentTarget, `Import ${bulk.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
               bulkStatus.textContent = ' working -- this can take a while (Stash rescans the folders)…';
-              const r = await window.SRW.runOp('import_apply', { root, scene_ids: items.map((x) => x.scene_id) });
+              const r = await window.SRW.runOp('import_apply', { root, scene_ids: bulk.map((x) => x.scene_id) });
               bulkStatus.textContent = r.error ? ` error: ${r.error}`
                 : ` done ${(r.done || []).length}, failed ${(r.failed || []).length}${(r.leftovers || []).length ? `, ${r.leftovers.length} folder(s) with leftovers` : ''} (details in History)`;
-              analyse(root, true);
+              afterImport(root, r);
             }),
           }),
           bulkStatus,
@@ -2236,7 +2699,7 @@
               bulkStatus.textContent = r.error ? ` error: ${r.error}`
                 : ` done ${(r.done || []).length}, failed ${(r.failed || []).length} (details in History)`;
               ids.forEach((i) => delete picks[i]);
-              analyse(root, true);
+              afterImport(root, r);
             },
           }),
           bulkStatus,
@@ -4161,7 +4624,6 @@
       el('div', { className: 'srw-toolbar' }, [statusBar, refreshBtn, closeBtn, status]),
       el('div', { className: 'srw-toolbar' }, [aIn, bIn, labelIn, addBtn]),
       list,
-      viewer,
       aliasPanel,
     ]);
 
@@ -4224,10 +4686,35 @@
     const fmtDur = (s) => { if (!s) return '?'; const m = Math.floor(s / 60); return `${m}:${String(Math.round(s % 60)).padStart(2, '0')} min`; };
     const fmtMb = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
 
+    // Side by side opens in a dialog over the list (v0.270.0), like the review; closing it stops the players.
+    let pairModal = null;
+    const resetPair = () => {
+      viewer.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone already */ } });
+      viewer.replaceChildren(); openId = null;
+    };
+    function closePair() {
+      const m = pairModal; pairModal = null;
+      resetPair();
+      if (m) m.close();
+    }
+    function showPairModal(title) {
+      if (!pairModal) pairModal = window.SRW.openModal(title, viewer, { size: 'modal-xl srw-modal-wide', onClose: () => { pairModal = null; resetPair(); } });
+    }
+    // Two scenes that are no stored pair (Import folder): the same view, nothing to write in it; `actions(close)` = {a, b}, one button per column.
+    async function showTwo(a, b, { names, actions }) {
+      openId = `${a}:${b}`;
+      viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Loading both scenes and the provider entries…' }));
+      showPairModal('Compare scenes');
+      const p = await window.SRW.runOp('compare_scenes', { a, b });
+      if (openId !== `${a}:${b}`) return;
+      if (p.error) { viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${p.error}` })); return; }
+      renderPair({ ...p, readonly: true, names, actions: actions(closePair) });
+    }
+
     async function openPair(id) {
       openId = id;
       viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Loading both scenes and the provider entries…' }));
-      viewer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      showPairModal('Compare scenes');
       const p = await window.SRW.runOp('compare_pair', { id });
       if (openId !== id) return;
       if (p.error) { viewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${p.error}` })); return; }
@@ -4243,8 +4730,9 @@
         : ` The files are DIFFERENT videos (phash distance ${dist}).`;
       const sharedText = p.shared_ids && p.shared_ids.length
         ? `Both scenes carry the same provider id (${p.shared_ids.map((x) => x.slice(0, 8)).join(', ')}).` : 'The scenes carry different provider ids.';
+      const names = p.names || { a: 'A', b: 'B' };
       const audio = el('select', { title: 'Which scene plays sound' }, [
-        el('option', { value: 'a', textContent: 'Sound: A' }), el('option', { value: 'b', textContent: 'Sound: B' }),
+        el('option', { value: 'a', textContent: `Sound: ${names.a}` }), el('option', { value: 'b', textContent: `Sound: ${names.b}` }),
         el('option', { value: '', textContent: 'Sound: off' }),
       ]);
       const applyAudio = () => videos.forEach((pl, i) => { pl.video.muted = audio.value !== ['a', 'b'][i]; });
@@ -4258,8 +4746,8 @@
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '−10 s', onClick: () => each((pl) => pl.seek(pl.time() - 10)) }),
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '+10 s', onClick: () => each((pl) => pl.seek(pl.time() + 10)) }),
         el('button', { className: 'srw-btn srw-btn-sm', textContent: '+60 s', onClick: () => each((pl) => pl.seek(pl.time() + 60)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', title: 'Jump both to the same position (the time of A)',
-          textContent: 'B to A’s time', onClick: () => { if (videos[1] && videos[0]) videos[1].seek(videos[0].time()); } }),
+        el('button', { className: 'srw-btn srw-btn-sm', title: `Jump both to the same position (the time of ${names.a})`,
+          textContent: `${names.b} to ${names.a}’s time`, onClick: () => { if (videos[1] && videos[0]) videos[1].seek(videos[0].time()); } }),
         el('button', { className: 'srw-btn srw-btn-sm', title: 'Both to the middle of their own length -- the quick way to compare different cuts',
           textContent: 'Jump to 50 %', onClick: () => each((pl) => pl.seek(pl.total * 0.5)) }),
         audio,
@@ -4268,25 +4756,27 @@
         const r = await window.SRW.runOp('compare_status', { id: p.id, status: s });
         if (r.error) { window.SRW.notify('Compare scenes', r.error, 'error'); return; }
         window.SRW.notify('Compare scenes', s === 'done' ? 'Marked done.' : s === 'skipped' ? 'Put on "later".' : 'Reopened.', 'success');
-        viewer.replaceChildren(); openId = null; load();
+        closePair(); load();
       };
-      const footer = el('div', { className: 'srw-toolbar' }, [
+      // each choice sits in the column of the file that STAYS, above its player, so both are level (v0.270.2)
+      if (p.readonly) ['a', 'b'].forEach((side, i) => cols[i].firstChild.after(el('div', { className: 'srw-toolbar' }, [p.actions[side]])));
+      const footer = el('div', { className: 'srw-toolbar' }, p.readonly ? [el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair })] : [
         el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Done', onClick: () => setStatus('done') }),
         el('button', { className: 'srw-btn', textContent: 'Later', onClick: () => setStatus('skipped') }),
         el('button', { className: 'srw-btn', textContent: 'Reopen', onClick: () => setStatus('pending') }),
-        el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => { viewer.replaceChildren(); openId = null; } }),
+        el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair }),
       ]);
-      viewer.replaceChildren(
-        el('h4', { textContent: p.label || `Pair ${p.id}` }),
+      viewer.replaceChildren(...[
+        p.readonly ? null : el('h4', { textContent: p.label || `Pair ${p.id}` }),
         el('p', { className: 'srw-hint', textContent: `${sharedText}${distText}` }),
         bar,
         el('div', { className: 'srw-cmp-grid' }, cols),
         footer,
-      );
+      ].filter(Boolean));
     }
 
     function buildColumn(p, side, s, videos) {
-      const tag = side === 'review' ? 'Scene' : side.toUpperCase();
+      const tag = side === 'review' ? 'Scene' : ((p.names && p.names[side]) || side.toUpperCase());
       if (!s || s.missing) return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: `${tag}: scene not found` })]);
       const f = (s.files && s.files[0]) || {};
       // Containers a browser can not play natively go through Stash's transcode from the start; seeking in a
@@ -4360,8 +4850,8 @@
             i.url ? el('a', { href: i.url, target: '_blank', rel: 'noopener noreferrer', textContent: `${i.stash_id.slice(0, 8)}…` }) : i.stash_id.slice(0, 8),
           ]),
           el('div', { className: 'srw-hint', textContent: info }),
-          rm,
-        ]);
+          p.readonly ? null : rm,
+        ].filter(Boolean));
       }) : [el('div', { className: 'srw-hint', textContent: 'No provider id on this scene.' })];
       const wrap = el('div', { className: 'srw-cmp-videowrap', style: 'position: relative' }, [video]);
       const heading = el('h5', {}, [`${tag}: `, el('a', { href: `/scenes/${s.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${s.id} open in Stash` })]);
@@ -4379,7 +4869,7 @@
         heading,
         wrap, note, buildFaceHint(s), buildFramesStrip(s), table,
         el('div', { className: 'srw-cmp-ids' }, ids),
-        (s.stash_ids || []).length ? null : buildIdentifyPanel(p, s, tag),
+        p.readonly || (s.stash_ids || []).length ? null : buildIdentifyPanel(p, s, tag),
       ]);
     }
 
@@ -4994,6 +5484,7 @@
       recheckStatus,
       reviewList,
     ]);
+    if (part === 'viewer') return { showTwo }; // the dialog alone (Import folder)
     // Only the part that is shown is loaded (each area is its own page now).
     if (part === 'review') {
       reviewSection.open = true;

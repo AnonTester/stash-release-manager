@@ -35,11 +35,11 @@ applied = []
 imp = object.__new__(Importer)
 imp.queue_guard = lambda force: None
 imp.renamer_guard = lambda ignore: None
-imp.analyse = lambda root: plan
+imp._analyse_scenes = lambda root, scenes: plan
 imp._scenes_in = lambda root: [{"id": i, "files": [{"id": f"f{i}"}]} for i in (1, 2, 3)]
 def plan_target(it, scene, f): it["new_path"] = f"/data/scenes/Studio/{it['title']}.mp4"  # noqa: E704
 imp._plan_target = plan_target
-def apply_items(label, items): applied.extend(items); return {"done": items, "failed": [], "leftovers": []}  # noqa: E704
+def apply_items(label, items, skipped=()): applied.extend(items); return {"done": items, "failed": [], "leftovers": []}  # noqa: E704
 imp._apply_items = apply_items
 
 r = imp.apply("/data/Scenes", ["1", "2", "3"])

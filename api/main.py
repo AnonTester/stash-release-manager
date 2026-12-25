@@ -811,6 +811,7 @@ def _after_import(scene_id, new_path=None):
 
 _file_importer_module.after_import_hook = _after_import
 _file_importer_module.organize_scene_hook = _organize_scene
+_file_importer_module.move_by_own_data_hook = lambda scene_id, path, studio: _organizer().move_by_own_data(scene_id, path, studio)
 # Upgrade downloads retire the file they replace (upgrades.on_upgrade_imported()).
 _file_importer_module.upgrade_import_hook = lambda provider, stash_id, path, verified: upgrades.on_upgrade_imported(
     db, get_stash_client(), _stash_path_to_local, _recycle_library_file, provider, stash_id, path, verified,

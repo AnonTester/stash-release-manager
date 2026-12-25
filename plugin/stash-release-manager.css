@@ -2578,3 +2578,8 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 /* the years as small switchable fields in a wrapping grid, not a long line of tick boxes */
 .srw-backlog-years { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.3rem 0 0.5rem; }
 .srw-backlog-years .srw-backlog-year-label { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.1rem 0.5rem; border: 1px solid rgba(128, 128, 128, 0.45); border-radius: 0.8rem; white-space: nowrap; }
+
+/* Import folder: the subfolders to analyse (v0.269.0) -- its own line below the source row */
+.srw-import-folders { flex-basis: 100%; width: 100%; }
+.srw-import-folder-list { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin-top: 0.25rem; }
+.srw-import-folder-list label { margin: 0; white-space: nowrap; }

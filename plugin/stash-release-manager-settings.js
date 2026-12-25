@@ -2755,14 +2755,14 @@
       const sidecarUrl = ((await window.SRW.getSettings()) || {}).sidecarUrl || '';
       fileBox.replaceChildren(r.files.length ? el('ul', { className: 'srw-release-list' }, r.files.map((f) => {
         const row = el('li', { className: 'srw-release-item' });
-        row.append(
+        row.append(...[
           el('span', { className: 'srw-release-title', textContent: f.name }),
           el('span', { className: 'srw-release-date', textContent: `${f.modified} · ${humanSize(f.size)}${f.error ? '' : ` · ${f.rows} rows · version ${f.version}`}` }),
           f.error ? el('span', { className: 'srw-hint', textContent: f.error }) : null,
           el('a', { className: 'srw-btn srw-btn-sm', href: `${sidecarUrl}/transfer/download?name=${encodeURIComponent(f.name)}`, textContent: 'Download',
             title: 'The file itself (the browser must reach the sidecar); it also lies in data/ on the sidecar machine' }),
           f.error ? null : el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Check import (dry run)', onClick: (e) => { e.currentTarget.remove(); importFlow(f, row); } }),
-        );
+        ].filter(Boolean));
         return row;
       })) : el('p', { className: 'srw-hint', textContent: 'No export or import file yet. To import on another machine drop the ZIP on the area above (or put it into the folder data/imports/ of that installation).' }));
     }
@@ -4430,12 +4430,12 @@
       const body = await st.build();
       if (STEPS[current] !== st) return; // the user moved on while it was loading
       paneHost.replaceChildren(...[heading, st.intro ? note(st.intro) : null, body].filter(Boolean));
-      footer.replaceChildren(
+      footer.replaceChildren(...[
         current > 0 ? el('button', { className: 'srw-btn', textContent: 'Back', onClick: () => show(current - 1) }) : null,
         current < STEPS.length - 1 ? el('button', { className: 'srw-btn srw-btn-primary', textContent: st.optional && !stepDone(st.key) ? 'Skip' : 'Next', onClick: () => show(current + 1) }) : null,
         el('button', { className: 'srw-btn', title: 'Close the guide for now; it stays available under Settings and as a reminder on the Releases page',
           textContent: 'Later', onClick: () => { try { window.localStorage.setItem(SETUP_LATER_KEY, '1'); } catch (e) { /* ignore */ } window.location.assign('/plugins/stash-release-manager'); } }),
-      );
+      ].filter(Boolean));
     }
     container.append(el('h2', { textContent: 'Setup guide' }),
       note('The entries every new installation needs, once and in one place. Everything you enter here is saved at once and can be changed later under Settings.'),

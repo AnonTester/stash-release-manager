@@ -1275,6 +1275,64 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
     return {"ok": True, "scene": scene["id"], "title": found["title"], "organized": organized}
 
 
+# callable(stash scene id, path, studio fallback) -> {"new_path"} or {"error"}: names a scene from its own Stash data (set by main.py, Organizer)
+move_by_own_data_hook = None
+
+
+def keep_as_other_video(db, stash_client, provider, stash_id):
+    """"Other video, keep file" on an Import-failed row (v0.272.0): the download is a video the provider does not know. The file and its Stash scene
+    stay, named after what the user entered in Stash; the download is blocklisted for this scene (and for scenes that offer the same release for
+    review), and this scene goes back on the wishlist / upgrade list. Nothing is deleted. Returns {"ok", "scene", "new_path", "blocklisted_title",
+    "status"} or {"error"} (then nothing was changed)."""
+    with _finalize_lock:
+        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
+                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        if row is None:
+            return {"error": "no failed import with a recorded file for this release"}
+        path = row["pending_import_path"]
+        scene = stash_client.find_scene_by_path(path)
+        if scene is None:
+            return {"error": "Stash has no scene for this file (any more)"}
+        if any(s.get("stash_id") == stash_id for s in scene.get("stash_ids") or []):
+            return {"error": "the Stash scene carries this release's own id -- use \"File is correct\", or remove the id in Stash first"}
+        twin = duplicate_of(stash_client, path)
+        if twin:
+            return {"error": f"the library already has this exact file ({twin['path']}): use \"Fix wrong download\" instead"}
+        moved = move_by_own_data_hook(scene["id"], path, row.get("studio_name"))
+        if moved.get("error"):
+            return moved
+        # the scan after the move is not waited for: the hashes are still found under the old path
+        if not stored_found(row):
+            known_release.record(db, stash_client, provider, stash_id, path, row.get("grabbed_title"), "wrong", _grab_info_of(db, provider, stash_id))
+        title = blocklist_download(db, row)
+        if title:
+            _reject_same_candidate(db, title, (provider, stash_id))
+        release_repo.set_status_for_scene(db, provider, stash_id, "sent_to_whisparr")
+        release_repo.set_download_job_for_scene(db, provider, stash_id, None, None)
+        release_repo.set_import_error_for_scene(db, provider, stash_id, None, None)
+        release_repo.set_pending_import_path_for_scene(db, provider, stash_id, None)
+        release_repo.set_mismatch_found_for_scene(db, provider, stash_id, None)
+        import upgrades
+        status = "upgrade_wanted" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "sent_to_whisparr"
+        history.scene("info", "wishlist", "Other video, file kept: download blocklisted, "
+                      + ("the upgrade is wanted again" if status == "upgrade_wanted" else "back on the wishlist"),
+                      provider, stash_id, details={"stash_scene": scene["id"], "old": path, "new": moved["new_path"]})
+        _trigger_generate(stash_client, scene["id"])
+    return {"ok": True, "scene": scene["id"], "new_path": moved["new_path"], "blocklisted_title": title, "status": status}
+
+
+def _reject_same_candidate(db, title, except_scene):
+    """The release just rejected may wait for review at another scene too: blocked there as well (exact name only)."""
+    with db.connect() as conn:
+        rows = conn.execute("SELECT provider, scene_stashdb_id, review_candidate FROM release WHERE review_candidate IS NOT NULL").fetchall()
+    for r in rows:
+        key = (r["provider"], r["scene_stashdb_id"])
+        if key != except_scene and json.loads(r["review_candidate"]).get("title") == title:
+            release_repo.add_review_rejected_title(db, *key, title, exact=True)
+            release_repo.set_search_result_for_scene(db, *key, "title_mismatch_only")
+            history.scene("warning", "blocklist", f"Possible match removed, it is another video: {title}", *key)
+
+
 def confirm_mismatched_file(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None, submit=False,
                             upload_enabled=False):
     """"File is correct" on an Import-failed row (v0.106.6): the verification said the file matches none of the provider's

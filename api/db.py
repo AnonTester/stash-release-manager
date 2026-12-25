@@ -534,6 +534,15 @@ CREATE TABLE IF NOT EXISTS review_hit (
     found_at   TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Import folder "Wrong match" (v0.267.0): the lookup's scene is NOT this file's scene; never offered for it again.
+CREATE TABLE IF NOT EXISTS import_rejected (
+    scene_id    TEXT NOT NULL,
+    provider    TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    rejected_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (scene_id, provider, provider_id)
+);
+
 -- Fingerprint check of unidentified scenes (v0.170.2): the dry-run result per scene, so it survives a page reload and a restart.
 -- state: unique / ambiguous / held / shared / none; matches = JSON [{id, title}]. Deleted when the scene is assigned.
 CREATE TABLE IF NOT EXISTS fingerprint_check (

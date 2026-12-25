@@ -151,6 +151,8 @@ def main():
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/identify-file", {}, timeout=180)
     elif mode == "releases_place_file":
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/place-file", {}, timeout=600)
+    elif mode == "releases_keep_file":
+        result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/keep-file", {}, timeout=600)
     elif mode == "releases_upgrade_compare":
         result = _get(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/upgrade-compare", timeout=60)
     elif mode == "releases_recheck_fingerprints":
@@ -489,6 +491,8 @@ def main():
                        {"a": args.get("a"), "b": args.get("b"), "label": args.get("label")}, timeout=30)
     elif mode == "compare_pair":
         result = _get(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}", timeout=120)
+    elif mode == "compare_scenes":
+        result = _get(sidecar_url, f"/maintenance/compare/scenes?a={quote(str(args.get('a')))}&b={quote(str(args.get('b')))}", timeout=120)
     elif mode == "compare_status":
         result = _post(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}/status",
                        {"status": args.get("status"), "note": args.get("note")}, timeout=30)
@@ -532,6 +536,9 @@ def main():
         result = _get(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie", timeout=60)
     elif mode == "compare_movie_search":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie-search", {"q": args.get("q")}, timeout=90)
+    elif mode == "compare_whole_film":
+        result = _post(sidecar_url, f"/maintenance/compare/scene/{quote(str(args.get('scene_id')))}/whole-film",
+                       {"tpdb_id": args.get("tpdb_id"), "name": args.get("name")}, timeout=300)
     elif mode == "compare_movie_create":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/movie-create", {"tpdb_id": args.get("tpdb_id")}, timeout=300)
     elif mode == "compare_movie_create_manual":
@@ -638,10 +645,27 @@ def main():
         # Maintenance > Import folder (2026-09-29), see api/library_import.py.
         result = _get(sidecar_url, "/maintenance/import/sources", timeout=120)
     elif mode == "import_analyse":
-        result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}", timeout=1800)
+        only = args.get("folders")
+        result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}"
+                      + ("" if only is None else f"&folders={quote(json.dumps(only))}"), timeout=1800)
+    elif mode == "import_saved":
+        result = _get(sidecar_url, f"/maintenance/import/saved?root={quote(str(args.get('root')))}", timeout=60)
+    elif mode == "import_saved_put":
+        result = _post(sidecar_url, "/maintenance/import/saved", {k: args.get(k) for k in ("root", "r", "at")}, timeout=120)
+    elif mode == "import_group_files":
+        result = _get(sidecar_url, f"/maintenance/import/group-files?group_id={quote(str(args.get('group_id')))}&scene_id={quote(str(args.get('scene_id')))}", timeout=60)
+    elif mode == "import_reanalyse":
+        result = _post(sidecar_url, "/maintenance/import/reanalyse", {"root": args.get("root"), "scene_ids": args.get("scene_ids")}, timeout=900)
+    elif mode == "import_discard":
+        result = _post(sidecar_url, "/maintenance/import/discard", {"root": args.get("root"), "scene_id": args.get("scene_id")}, timeout=900)
+    elif mode == "import_saved_forget":
+        result = _post(sidecar_url, "/maintenance/import/saved/forget", {"root": args.get("root")}, timeout=30)
     elif mode == "import_apply":
         result = _post(sidecar_url, "/maintenance/import/apply",
                        {k: args.get(k) for k in ("root", "scene_ids", "picks", "ignore_renamers", "trust")}, timeout=3600)
+    elif mode == "import_resolve":
+        result = _post(sidecar_url, "/maintenance/import/resolve",
+                       {k: args.get(k) for k in ("root", "scene_id", "action")}, timeout=3600)
     elif mode == "import_add_check":
         result = _get(sidecar_url, f"/maintenance/import/add-check?path={quote(str(args.get('path')))}", timeout=300)
     elif mode == "import_add":
@@ -657,10 +681,10 @@ def main():
     elif mode == "movies_tpdb_search":
         result = _post(sidecar_url, "/maintenance/movies/tpdb-search", {"q": args.get("q"), "minutes": args.get("minutes")}, timeout=60)
     elif mode == "movies_link_tpdb":
-        result = _post(sidecar_url, "/maintenance/movies/link-tpdb", {"group_id": args.get("group_id"), "tpdb_id": args.get("tpdb_id")}, timeout=120)
+        result = _post(sidecar_url, "/maintenance/movies/link-tpdb", {"group_id": args.get("group_id"), "tpdb_id": args.get("tpdb_id"), "tpdb_scene_id": args.get("tpdb_scene_id")}, timeout=120)
     elif mode == "movies_create_group":
         result = _post(sidecar_url, "/maintenance/movies/create-group",
-                       {k: args.get(k) for k in ("title", "scene_ids", "group_id", "scrape_url")}, timeout=300)
+                       {k: args.get(k) for k in ("title", "scene_ids", "group_id", "scrape_url", "tpdb_id", "tpdb_scene_id")}, timeout=300)
     elif mode == "movies_compare_groups":
         result = _get(sidecar_url, "/maintenance/movies/compare-groups" + ("?refresh=true" if args.get("refresh") else ""), timeout=300)
     elif mode == "movies_compare_groups_ignore":
@@ -685,6 +709,9 @@ def main():
         result = _post(sidecar_url, f"/maintenance/movies/groups/{quote(str(args.get('group_id')), safe='')}/delete", {}, timeout=60)
     elif mode == "movies_groups_empty":
         result = _get(sidecar_url, "/maintenance/movies/groups-empty" + ("?refresh=true" if args.get("refresh") else ""), timeout=300)
+    elif mode == "import_reject":
+        result = _post(sidecar_url, "/maintenance/import/reject",
+                       {k: args.get(k) for k in ("scene_id", "provider", "provider_id", "undo")}, timeout=60)
     elif mode == "import_suggest":
         result = _post(sidecar_url, "/maintenance/import/suggest",
                        {k: args.get(k) for k in ("root", "scene_ids")}, timeout=900)
