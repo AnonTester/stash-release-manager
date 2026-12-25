@@ -1249,6 +1249,10 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         # the other wishlist scene is done
         release_repo.set_pending_import_path_for_scene(db, provider, other, None)
         release_repo.set_status_for_scene(db, provider, other, "imported")
+        if row.get("download_client_id") and row.get("download_job_id"):
+            # v0.272.2: the download now belongs to the scene the file was imported for, so "Remove completed downloads" takes it out of the client
+            # (torrent with its data, once its seeding goal is met) like after any other import
+            release_repo.set_download_job_for_scene(db, provider, other, row["download_client_id"], row["download_job_id"])
         release_repo.set_import_error_for_scene(db, provider, other, None, None)
         history.scene("info", "import", f"Imported from a wrong download of {row.get('title')!r} (the file is this scene, fingerprints match)",
                       provider, other, details={"path": path})
@@ -1259,6 +1263,7 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         release_repo.set_import_error_for_scene(db, provider, stash_id, None, None)
         release_repo.set_pending_import_path_for_scene(db, provider, stash_id, None)
         release_repo.set_mismatch_found_for_scene(db, provider, stash_id, None)
+        release_repo.forget_search_outcome(db, provider, stash_id)
         import upgrades
         back = "the upgrade is wanted again" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "back on the wishlist"
         history.scene("info", "wishlist", f"The downloaded file belongs to {found['title']!r}: blocklisted, {back}",
@@ -1312,6 +1317,7 @@ def keep_as_other_video(db, stash_client, provider, stash_id):
         release_repo.set_import_error_for_scene(db, provider, stash_id, None, None)
         release_repo.set_pending_import_path_for_scene(db, provider, stash_id, None)
         release_repo.set_mismatch_found_for_scene(db, provider, stash_id, None)
+        release_repo.forget_search_outcome(db, provider, stash_id)
         import upgrades
         status = "upgrade_wanted" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "sent_to_whisparr"
         history.scene("info", "wishlist", "Other video, file kept: download blocklisted, "

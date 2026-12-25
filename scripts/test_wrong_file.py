@@ -75,11 +75,17 @@ fi.organize_scene_hook = lambda sid: organized.append(sid) or {"done": [{"path":
 fi._trigger_generate = lambda *a, **k: None
 fi._after_import = lambda *a, **k: None
 fi._provider_client = lambda provider, sdb, getp: p
+release_repo.set_download_job_for_scene(db, "stashdb", "A", 1, "abc123")
+release_repo.set_search_result_for_scene(db, "stashdb", "A", "duplicate_download")  # stale outcome of an earlier search
 res = fi.place_file_for_other_scene(db, Stash(), None, "stashdb", "A")
 check("placed: ok", res.get("ok") and res["title"] == "Scene B")
 check("the Stash scene is tagged with scene B and organised", tagged == [("77", "B")] and organized == ["77"])
 a, b = release_repo.list_rows_for_scene(db, "stashdb", "A")[0], release_repo.list_rows_for_scene(db, "stashdb", "B")[0]
 check("B counts as imported", b["status"] == "imported")
+check("the download now belongs to B (so 'Remove completed downloads' takes it out of the client), not to A",
+      (b["download_client_id"], b["download_job_id"]) == (1, "abc123") and a["download_job_id"] is None)
+check("A's old search outcome is forgotten (it is searched again, then listed under what that finds)",
+      a["last_search_result"] is None and a["last_search_at"] is None)
 check("A is back on the wishlist, the wrong download blocklisted, nothing pending",
       a["status"] == "sent_to_whisparr" and a["pending_import_path"] is None and a["import_error_code"] is None and a["mismatch_found"] is None
       and "Wrong.Release.1080p" in (release_repo.get_review_rejected_titles(db, "stashdb", "A") or []))

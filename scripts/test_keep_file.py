@@ -29,6 +29,7 @@ def add(sid, status, **kw):
 add("A", "import_failed", path=OLD, code="fingerprint_mismatch", grabbed="Other.Video.1080p")
 add("B", "sent_to_whisparr")
 release_repo.set_review_candidate_for_scene(db, "stashdb", "B", {"title": "Other.Video.1080p"})
+release_repo.set_search_result_for_scene(db, "stashdb", "A", "duplicate_download")  # the stale outcome of an earlier search
 
 class Stash:
     title, stash_ids = "Own Title", []
@@ -65,6 +66,8 @@ check("kept: ok", res.get("ok") and res["new_path"] == NEW)
 check("the file is moved after the Stash data (studio from the release)", os.path.exists(local(NEW)) and not os.path.exists(local(OLD)))
 a = row("A")
 check("back on the wishlist, nothing pending", a["status"] == "sent_to_whisparr" and a["pending_import_path"] is None and a["import_error_code"] is None)
+check("the old search outcome is forgotten (searched again, then listed under what that finds)",
+      a["last_search_result"] is None and a["last_search_at"] is None)
 check("blocklisted", "Other.Video.1080p" in release_repo.get_review_rejected_titles(db, "stashdb", "A"))
 check("the same release waiting for review elsewhere is removed", not row("B")["review_candidate"]
       and release_repo.get_review_rejected_titles(db, "stashdb", "B") == ["exact:Other.Video.1080p"])
