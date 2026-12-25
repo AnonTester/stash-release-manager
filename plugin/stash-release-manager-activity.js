@@ -850,18 +850,19 @@
               }),
           }));
         }
-        // A video the provider does not know (v0.272.0): keep it under the data entered in Stash, want this scene again.
+        // The wrong download, kept (v0.272.0, v0.273.0): as the scene the file really is (looked up when needed), else as a video of its own.
         extra.push(window.SRW.iconButton('button', ['faFilm', 'faCheck'], 'Other video, keep file', {
-          title: 'Other video, keep file: it stays in the library, renamed and moved after the title, date and studio you entered in Stash; this download is blocklisted and this scene goes back on the wishlist',
+          title: 'Other video, keep file: the file stays in the library as the scene it really is (looked up at the provider by its hashes, else by the release name): that scene\'s details and performers are added in Stash and the file is renamed and moved. A video no provider knows is named after the title, date and studio you entered in Stash. The download is removed from the download client and blocklisted, and this scene is searched again',
           onClick: (e) => confirmInline(e.currentTarget,
-            `Keep the file as a video of its own (named after the data entered in Stash), blocklist this download and put "${r.title}" back on the ${r.upgrade_of ? 'upgrade list' : 'wishlist'}? Nothing is deleted.`,
+            `Keep the file as the scene it really is${found ? ` ("${found.title}")` : ' (looked up now; a video nobody knows is named after the data entered in Stash)'}, remove the download from the download client, blocklist it and search "${r.title}" again? Nothing is deleted from the library.`,
             async () => {
-              window.SRW.setBusy(fixStatus, 'moving...');
+              window.SRW.setBusy(fixStatus, 'looking up and moving...');
               try {
                 const result = await window.SRW.runOp('releases_keep_file', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
                 if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Other video, keep file', result.error, 'error'); return; }
-                window.SRW.notify('Other video, keep file', `Kept as ${result.new_path}. "${r.title}" is wanted again.`
-                  + (result.blocklisted_title ? '' : ' The download\'s name is unknown, so it could not be blocklisted.'), result.blocklisted_title ? 'success' : 'error');
+                const what = result.placed ? `The file now belongs to "${result.title}" (tagged, renamed / moved).` : `Kept as ${result.new_path}.`;
+                window.SRW.notify('Other video, keep file', `${what} "${r.title}" is searched again.`
+                  + (result.placed || result.blocklisted_title ? '' : ' The download\'s name is unknown, so it could not be blocklisted.'), result.placed || result.blocklisted_title ? 'success' : 'error');
                 if (onChanged) onChanged();
               } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
             }),

@@ -1209,11 +1209,50 @@ def identify_wrong_file(db, stash_client, provider_client, provider, stash_id, p
 organize_scene_hook = None
 
 
-def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None):
+def _scene_of_file(stash_client, path):
+    """The Stash scene of the file at `path`; when Stash has none yet it is scanned in and looked for again (v0.273.0)."""
+    scene = stash_client.find_scene_by_path(path)
+    if scene is None:
+        try:
+            stash_client.wait_for_job(stash_client.scan_paths([path]))
+        except Exception:
+            logger.exception("scanning %s into Stash failed", path)
+        scene = stash_client.find_scene_by_path(path)
+    return scene
+
+
+def _remove_download_now(db, row):
+    """Takes the download of `row` out of its client right away, with its data (the library has its own copy), when "Remove completed downloads"
+    is on (v0.273.0). Used where no other scene's row can carry the download to the normal cleanup (torrent_cleanup.py). A job the client no longer
+    has is fine. Returns True when something was removed."""
+    from routers.settings import get_setting_value  # (here, not at the top: routers.settings imports half the app)
+    client_id, job_id = row.get("download_client_id"), row.get("download_job_id")
+    if not client_id or not job_id or str(get_setting_value(db, "remove_completed_downloads", "false")).lower() != "true":
+        return False
+    try:
+        client_row = download_client_repo.get_one(db, client_id)
+        if client_row is None:
+            return False
+        if client_row["type"] == "qbittorrent":
+            import download_jobs
+            download_jobs.torrent_client(client_row).delete(job_id, delete_files=True)
+        elif client_row["type"] == "sabnzbd":
+            SabnzbdClient(client_row["url"], client_row["api_key"]).delete_history(job_id, del_files=True)
+        else:
+            return False
+    except Exception:
+        logger.warning("removing the download %s from its client failed", job_id, exc_info=True)
+        return False
+    history.event("info", "download", f"Wrong download removed from {client_row['name']}: {row.get('grabbed_title') or job_id}")
+    return True
+
+
+def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None, allow_name=False):
     """"Use for the other scene" on an Import-failed row (v0.260.0): the file is not this scene but one on our wishlist (or one that is neither wanted nor in the library). The Stash scene made from the
     file is tagged with the OTHER scene's metadata, that wishlist scene counts as imported, the file is renamed and moved to the naming scheme
     (Organizer, fingerprint-verified), and this scene goes back on the wishlist with the wrong download blocklisted -- the file itself is kept.
-    Not for upgrade-list scenes or scenes that already have a file. Returns {"ok", "scene", "title", "organized"} or {"error"}."""
+    Not for upgrade-list scenes or scenes that already have a file. `allow_name`: also a scene only the release NAME points to (v0.273.0, "Other video, keep
+    file": the user's own click decides). Returns {"ok", "scene", "title", "organized"} or {"error"}."""
     with _finalize_lock:
         row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
                     if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
@@ -1222,14 +1261,14 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         found = stored_found(row)
         if not found:
             return {"error": "it is not known which scene the file is (look it up first)"}
-        if found.get("source") == "name":
+        if found.get("source") == "name" and not allow_name:
             return {"error": "the release name only suggests that scene, the file's hashes do not confirm it -- not placed automatically"}
         other = found["id"]
         path = row["pending_import_path"]
         twin = duplicate_of(stash_client, path)
         if twin:
             return {"error": f"the library already has this exact file ({twin['path']}, scene {twin['title']!r}): the download is a duplicate -- use \"Fix wrong download\" / remove it instead"}
-        scene = stash_client.find_scene_by_path(path)
+        scene = _scene_of_file(stash_client, path)
         if scene is None:
             return {"error": "Stash has no scene for this file (any more)"}
         provider_client = _provider_client(provider, stashdb_client, get_provider_client)
@@ -1249,7 +1288,9 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         # the other wishlist scene is done
         release_repo.set_pending_import_path_for_scene(db, provider, other, None)
         release_repo.set_status_for_scene(db, provider, other, "imported")
-        if row.get("download_client_id") and row.get("download_job_id"):
+        if not release_repo.list_rows_for_scene(db, provider, other):
+            _remove_download_now(db, row)  # no row of that scene to hand the download to
+        elif row.get("download_client_id") and row.get("download_job_id"):
             # v0.272.2: the download now belongs to the scene the file was imported for, so "Remove completed downloads" takes it out of the client
             # (torrent with its data, once its seeding goal is met) like after any other import
             release_repo.set_download_job_for_scene(db, provider, other, row["download_client_id"], row["download_job_id"])
@@ -1284,18 +1325,37 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
 move_by_own_data_hook = None
 
 
-def keep_as_other_video(db, stash_client, provider, stash_id):
-    """"Other video, keep file" on an Import-failed row (v0.272.0): the download is a video the provider does not know. The file and its Stash scene
-    stay, named after what the user entered in Stash; the download is blocklisted for this scene (and for scenes that offer the same release for
-    review), and this scene goes back on the wishlist / upgrade list. Nothing is deleted. Returns {"ok", "scene", "new_path", "blocklisted_title",
-    "status"} or {"error"} (then nothing was changed)."""
+def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None):
+    """"Other video, keep file" on an Import-failed row (v0.272.0, v0.273.0): the download is not the scene that was wanted. The file is kept as the
+    scene it really is: the one its hashes (or, failing that, the release name) point to, looked up here when the row has no answer yet -- the Stash scene
+    gets that scene's details and performers (place_file_for_other_scene), the file is renamed and moved, the download is taken out of the client and
+    blocklisted for this scene, and this scene is searched again. A video nobody knows (or a found scene that cannot take the file): the file stays
+    named after what the user entered in Stash. Nothing is deleted from the library. Returns {"ok", ...} or {"error"} (then nothing was changed)."""
+    with _finalize_lock:
+        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
+                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+    if row is None:
+        return {"error": "no failed import with a recorded file for this release"}
+    path = row["pending_import_path"]
+    found = stored_found(row)
+    if found is None:
+        try:
+            provider_client = _provider_client(provider, stashdb_client, get_provider_client)
+            found = identify_wrong_file(db, stash_client, provider_client, provider, stash_id, path)
+        except Exception:
+            logger.exception("keep_as_other_video: looking up the scene of the file failed")
+    refused = None
+    if found and not found.get("duplicate_of"):
+        placed = place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash_id, get_provider_client, allow_name=True)
+        if placed.get("ok"):
+            return {**placed, "placed": True}
+        refused = placed["error"]
     with _finalize_lock:
         row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
                     if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
         if row is None:
-            return {"error": "no failed import with a recorded file for this release"}
-        path = row["pending_import_path"]
-        scene = stash_client.find_scene_by_path(path)
+            return {"error": refused or "no failed import with a recorded file for this release"}
+        scene = _scene_of_file(stash_client, path)
         if scene is None:
             return {"error": "Stash has no scene for this file (any more)"}
         if any(s.get("stash_id") == stash_id for s in scene.get("stash_ids") or []):
@@ -1305,13 +1365,15 @@ def keep_as_other_video(db, stash_client, provider, stash_id):
             return {"error": f"the library already has this exact file ({twin['path']}): use \"Fix wrong download\" instead"}
         moved = move_by_own_data_hook(scene["id"], path, row.get("studio_name"))
         if moved.get("error"):
-            return moved
+            return {"error": (f"The file looks like {scene_ref(found)}, but it cannot be used for that scene ({refused}). " if found and refused else
+                              "No scene is known for this file. ") + moved["error"]}
         # the scan after the move is not waited for: the hashes are still found under the old path
         if not stored_found(row):
             known_release.record(db, stash_client, provider, stash_id, path, row.get("grabbed_title"), "wrong", _grab_info_of(db, provider, stash_id))
         title = blocklist_download(db, row)
         if title:
             _reject_same_candidate(db, title, (provider, stash_id))
+        _remove_download_now(db, row)
         release_repo.set_status_for_scene(db, provider, stash_id, "sent_to_whisparr")
         release_repo.set_download_job_for_scene(db, provider, stash_id, None, None)
         release_repo.set_import_error_for_scene(db, provider, stash_id, None, None)
