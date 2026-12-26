@@ -606,6 +606,8 @@ def main():
         result = _post(sidecar_url, f"/maintenance/upgrades/library-check/start?force={'true' if args.get('force') else 'false'}", {}, timeout=30)
     elif mode == "upgrades_library_check_status":
         result = _get(sidecar_url, "/maintenance/upgrades/library-check/status", timeout=30)
+    elif mode == "upgrades_finish_replacements":
+        result = _post(sidecar_url, "/maintenance/upgrades/finish-replacements", {}, timeout=120)
     elif mode == "upgrades_search":
         # Real grab only when dry_run is explicitly false (bool or string).
         qs = "?dry_run=false" if str(args.get("dry_run")).lower() in ("false", "0") else "?dry_run=true"
@@ -797,13 +799,17 @@ def main():
         # A real move+scan+verify round trip per completed download,
         # not just a status flip -- same generous-timeout reasoning as
         # releases_fix_mismatch/maintenance_check_apply above.
-        result = _post(sidecar_url, "/file-import/run", {}, timeout=120)
+        result = _post(sidecar_url, "/file-import/run", {}, timeout=30)  # starts the run in the background; file_import_status tells when it is done
     elif mode == "file_import_status":
         result = _get(sidecar_url, "/file-import/status", timeout=15)
     elif mode == "file_import_source_status":
         result = _get(sidecar_url, "/file-import/source-status", timeout=15)
     elif mode == "file_import_sync_source":
         result = _post(sidecar_url, "/file-import/sync-source", {}, timeout=15)
+    elif mode == "recycle_bin_files":
+        result = _get(sidecar_url, "/file-import/recycle-bin/files", timeout=30)
+    elif mode == "recycle_bin_restore":
+        result = _post(sidecar_url, f"/file-import/recycle-bin/restore/{int(args.get('record_id'))}", {}, timeout=700)
     elif mode == "recycle_bin_cleanup_run":
         result = _post(sidecar_url, "/file-import/recycle-bin/cleanup", {}, timeout=60)
     elif mode == "recycle_bin_cleanup_status":

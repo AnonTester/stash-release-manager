@@ -330,6 +330,7 @@ def replace(db, stash_client, to_local, recycle, row):
             files = stash_client.scene_files(scene_id)
             if files is None:
                 raise RuntimeError(f"scene {scene_id} no longer exists in Stash")
+            old_file_id = next((f["id"] for f in files if f["path"] == old), None)  # a rename plugin may move the file: its id stays
             if written not in [f["path"] for f in files]:
                 if not os.path.exists(to_local(written)):
                     raise RuntimeError("the converted file is missing")
@@ -346,8 +347,11 @@ def replace(db, stash_client, to_local, recycle, row):
                 raise Retry("the converted file is not part of the scene after the merge")
             stash_client.set_primary_file(scene_id, new_file["id"])
             set_phase(row_id, "moving the old file to the recycle bin")
-            if os.path.exists(to_local(old)):
-                recycle(to_local(old))
+            old_now = old
+            if old_file_id is not None:  # where the old file is NOW (v0.273.4)
+                old_now = next((f["path"] for f in stash_client.scene_files(scene_id) or [] if f["id"] == old_file_id), old)
+            if os.path.exists(to_local(old_now)):
+                recycle(to_local(old_now))
             _set(db, row_id, new_path=final)  # from here on only the tail is left
         if same_name and os.path.exists(to_local(written)):  # x.srm-convert.mp4 moves onto the freed x.mp4; Stash sees the move by the fingerprint
             os.rename(to_local(written), to_local(old))

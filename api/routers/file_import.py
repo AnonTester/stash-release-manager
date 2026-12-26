@@ -1,4 +1,9 @@
+import logging
+import threading
+
 from fastapi import APIRouter
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/file-import", tags=["file-import"])
 
@@ -10,12 +15,19 @@ _run_recycle_bin_cleanup = None
 _last_recycle_bin_result = None
 _on_scene_created = None
 _on_download_complete = None
+_is_running = None
+_restore = None
+_get_db = None
+_manual_lock = threading.Lock()
+_manual_running = False
 
 
 def init_file_import_router(run_import, get_whisparr_client=None, get_file_import_source=None,
-                             run_recycle_bin_cleanup=None, on_scene_created=None, on_download_complete=None):
+                             run_recycle_bin_cleanup=None, on_scene_created=None, on_download_complete=None,
+                             is_running=None, restore_recycled=None, db=None):
     global _run_import, _get_whisparr_client, _get_file_import_source, _run_recycle_bin_cleanup
-    global _on_scene_created, _on_download_complete
+    global _on_scene_created, _on_download_complete, _is_running, _restore, _get_db
+    _is_running, _restore, _get_db = is_running, restore_recycled, db
     _on_scene_created = on_scene_created
     _on_download_complete = on_download_complete
     _run_import = run_import
@@ -24,13 +36,35 @@ def init_file_import_router(run_import, get_whisparr_client=None, get_file_impor
     _run_recycle_bin_cleanup = run_recycle_bin_cleanup
 
 
+def _manual_run():
+    global _last_result, _manual_running
+    try:
+        result = _run_import()
+        if not (isinstance(result, dict) and result.get("skipped")):  # an import that was already running reports for itself
+            _last_result = result
+    except Exception as e:  # noqa: BLE001
+        logger.exception("manual file import failed")
+        _last_result = {"error": f"{type(e).__name__}: {e}"}
+    finally:
+        _manual_running = False
+
+
+def _running():
+    return _manual_running or bool(_is_running and _is_running())
+
+
 @router.post("/run")
 def run_now():
-    """Manual "run file import now" trigger -- same pattern as
-    /scan/run and /import-check/run."""
-    global _last_result
-    _last_result = _run_import()
-    return _last_result
+    """Manual "run file import now" trigger -- same pattern as /scan/run and /import-check/run. Runs in the background and answers at once
+    (v0.274.0): the Settings page asks /file-import/status until it is done, so reloading the page during a run (or a slow import) loses
+    nothing. A second click while one runs is told so."""
+    global _manual_running
+    with _manual_lock:
+        if _running():
+            return {"started": False, "running": True}
+        _manual_running = True
+    threading.Thread(target=_manual_run, daemon=True).start()
+    return {"started": True, "running": True}
 
 
 @router.post("/scene-created")
@@ -57,7 +91,7 @@ def download_complete(body: dict):
 
 @router.get("/status")
 def status():
-    return {"last_result": _last_result}
+    return {"running": _running(), "last_result": _last_result}
 
 
 @router.get("/source-status")
@@ -107,3 +141,19 @@ def recycle_bin_cleanup_run():
 @router.get("/recycle-bin/status")
 def recycle_bin_cleanup_status():
     return {"last_result": _last_recycle_bin_result}
+
+
+@router.get("/recycle-bin/files")
+def recycle_bin_files():
+    """What the recycle bin holds that can be put back (recycle_bin.list_records())."""
+    import recycle_bin
+    return {"files": recycle_bin.list_records(_get_db)}
+
+
+@router.post("/recycle-bin/restore/{record_id}")
+def recycle_bin_restore(record_id: int):
+    from fastapi import HTTPException
+    result = _restore(record_id)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    return result

@@ -3364,21 +3364,44 @@
     section.appendChild(uploadStatus);
 
     const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run file import now' });
-    runBtn.addEventListener('click', async () => {
+    const runStatus = el('span', { className: 'srw-key-status' });
+    // The run happens in the sidecar, in the background (v0.274.0): the button starts it and asks for its state until it is done, so a reload
+    // of the page in between loses nothing -- the page that loads next picks the run up again.
+    let importPoll = null;
+    const showImportDone = (r) => {
+      runBtn.disabled = false;
+      runBtn.textContent = 'Run file import now';
+      if (!r) { runStatus.textContent = ''; return; }
+      if (r.error) { window.SRW.notify('File import', `File import failed: ${r.error}`, 'error'); return; }
+      window.SRW.notify('File import', `Checked ${r.checked ?? 0}: ${(r.imported || []).length} imported, `
+        + `${(r.import_failed || []).length} failed.`, 'info');
+    };
+    const watchImport = () => {
       runBtn.disabled = true;
       runBtn.textContent = 'Importing...';
+      runStatus.textContent = ' running in the background -- you can leave this page';
+      clearInterval(importPoll);
+      importPoll = setInterval(async () => {
+        if (!runBtn.isConnected) { clearInterval(importPoll); return; }
+        try {
+          const st = await window.SRW.runOp('file_import_status');
+          if (st && st.error) return;
+          if (!st.running) { clearInterval(importPoll); runStatus.textContent = ''; showImportDone(st.last_result); }
+        } catch (e) { /* a lost request: asked again */ }
+      }, 2000);
+    };
+    window.SRW.runOp('file_import_status').then((st) => { if (st && st.running) watchImport(); }).catch(() => {});
+    runBtn.addEventListener('click', async () => {
+      runBtn.disabled = true;
       try {
-        const result = await window.SRW.runOp('file_import_run');
-        window.SRW.notify('File import', `Checked ${result.checked ?? 0}: ${(result.imported || []).length} imported, `
-          + `${(result.import_failed || []).length} failed.`, 'info');
+        const started = await window.SRW.runOp('file_import_run');
+        if (started && started.error) throw new Error(started.error);
+        watchImport();
       } catch (e) {
-        window.SRW.notify('File import', `File import failed: ${e.message}`, 'error');
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Run file import now';
+        showImportDone({ error: e.message });
       }
     });
-    section.appendChild(el('div', { className: 'srw-toolbar' }, [runBtn]));
+    section.appendChild(el('div', { className: 'srw-toolbar' }, [runBtn, runStatus]));
 
     // Added 2026-09-19 directly in response to that same day's real
     // data-loss bug (see PROGRESS.md's "Milestone 2 cutover: RESOLVED"
@@ -3448,6 +3471,49 @@
     });
     section.appendChild(el('br'));
     section.appendChild(el('div', { className: 'srw-toolbar' }, [cleanupBtn, cleanupStatus]));
+
+    // What is in the bin, and putting it back (v0.274.0)
+    const binList = el('div', { className: 'srw-result-list' });
+    const binStatus = el('span', { className: 'srw-key-status' });
+    const mb = (n) => (n ? (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : '');
+    const loadBin = async () => {
+      binStatus.textContent = ' loading...';
+      binList.textContent = '';
+      try {
+        const r = await window.SRW.runOp('recycle_bin_files');
+        if (r.error) { binStatus.textContent = ` error: ${r.error}`; return; }
+        const files = r.files || [];
+        binStatus.textContent = files.length ? ` ${files.length} file(s)` : ' the recycle bin is empty (or holds files from before the bin kept a record)';
+        files.forEach((f) => {
+          const note = el('span', { className: 'srw-key-status' });
+          const restore = el('button', {
+            className: 'srw-btn srw-btn-sm', textContent: 'Restore',
+            title: 'Puts the file back where it came from and joins it to its Stash scene again (or recreates the scene when it is gone).',
+            onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Put "${f.name}" back into the library?`, async () => {
+              restore.disabled = true;
+              note.textContent = ' restoring (Stash scans the file)...';
+              try {
+                const res = await window.SRW.runOp('recycle_bin_restore', { record_id: f.id });
+                if (res.error) { note.textContent = ` error: ${res.error}`; restore.disabled = false; return; }
+                note.textContent = res.joined ? ' restored and joined to its scene' : (res.note || ' restored');
+                window.SRW.notify('Recycle bin', `"${f.name}" is back in the library${res.joined ? ' (joined to its scene)' : ''}.`, 'success');
+              } catch (err) { note.textContent = ` error: ${err.message}`; restore.disabled = false; }
+            }),
+          });
+          binList.appendChild(el('div', { className: 'srw-manual-search-result srw-result-row' }, [
+            el('div', { className: 'srw-result-main' }, [
+              el('div', { className: 'srw-result-head' }, [el('span', { textContent: f.name })]),
+              el('div', { className: 'srw-result-facts' }, [el('span', { className: 'srw-hint', textContent:
+                [mb(f.size), `recycled ${String(f.recycled_at || '').slice(0, 16)} UTC`, f.scene_title ? `scene: ${f.scene_title}` : null].filter(Boolean).join(' · ') })]),
+            ]),
+            el('div', { className: 'srw-result-actions' }, [restore, note]),
+          ]));
+        });
+      } catch (err) { binStatus.textContent = ` error: ${err.message}`; }
+    };
+    section.appendChild(el('div', { className: 'srw-toolbar' }, [
+      el('button', { className: 'srw-btn', textContent: 'Show the files in the recycle bin', onClick: loadBin }), binStatus]));
+    section.appendChild(binList);
 
     // History/Events log retention (2026-09-28, v0.79.0) -- see the
     // History page; pruned once a day.

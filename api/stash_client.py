@@ -525,9 +525,8 @@ class StashClient:
 
     def generate_metadata_for_scenes(self, scene_ids):
         """Triggers Stash's own metadataGenerate job (covers, sprites,
-        previews) scoped to `scene_ids` -- deliberately NOT covering
-        `phashes` (already produced by scan_paths()'s own
-        `scanGeneratePhashes`) or `transcodes`/`markers`/heatmaps (no
+        previews, and the phashes that are still missing) scoped to `scene_ids` --
+        deliberately NOT overwriting anything and NOT covering `transcodes`/`markers`/heatmaps (no
         reason for this project's own fresh-import path to force those).
         Fire-and-forget by design: unlike scan_paths(), the caller
         should NOT wait_for_job() on this one -- Stash runs its job
@@ -541,6 +540,8 @@ class StashClient:
         variables = {"input": {
             "sceneIDs": [str(i) for i in scene_ids],
             "covers": True, "sprites": True, "previews": True,
+            # Only the missing ones (no overwrite): the scan's own phash fails when a rename plugin moves the file during the scan (v0.273.4)
+            "phashes": True,
         }}
         data = self._graphql(GENERATE_METADATA_MUTATION, variables)
         return data["metadataGenerate"]
@@ -1006,6 +1007,28 @@ class StashClient:
     def set_primary_file(self, scene_id, file_id):
         self._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }",
                       {"i": {"id": str(scene_id), "primary_file_id": str(file_id)}})
+
+    def scene_files_detail(self, scene_id):
+        """The files of a scene as they are NOW: [{id, path, size, height, fingerprints: [(type, value)]}], or None when the scene is gone (v0.273.4).
+        A rename plugin changes paths within a second of a scan or merge, so a path recorded earlier is not to be trusted -- the file id is."""
+        data = self._graphql("query($id: ID!) { findScene(id: $id) { id files { id path size height fingerprints { type value } } } }", {"id": str(scene_id)})
+        scene = data["findScene"]
+        if not scene:
+            return None
+        return [{"id": f["id"], "path": f["path"], "size": f.get("size"), "height": f.get("height"),
+                 "fingerprints": [(fp["type"], fp["value"]) for fp in f.get("fingerprints") or []]} for f in scene["files"]]
+
+    def destroy_files(self, file_ids):
+        """Drops file entries from Stash's database only (the files on disk are not touched) -- what a file that went to the recycle bin
+        leaves behind. A scene's primary file cannot go: switch the primary first."""
+        data = self._graphql("mutation($ids: [ID!]!) { destroyFiles(ids: $ids) }", {"ids": [str(i) for i in file_ids]})
+        return bool(data["destroyFiles"])
+
+    def assign_file(self, scene_id, file_id):
+        """Moves a file (that belongs to no other scene, or to a scene that is dropped afterwards) into `scene_id`."""
+        data = self._graphql("mutation($i: AssignSceneFileInput!) { sceneAssignFile(input: $i) }",
+                             {"i": {"scene_id": str(scene_id), "file_id": str(file_id)}})
+        return bool(data["sceneAssignFile"])
 
     def clean_paths(self, paths):
         """Stash's Clean task limited to `paths`: drops file entries whose

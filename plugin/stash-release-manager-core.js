@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.273.3';
+  const PLUGIN_VERSION = '0.274.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -57,6 +57,15 @@
     try { window.sessionStorage.setItem(IGNORE_RENAMERS_KEY, on ? '1' : '0'); } catch (e) { /* private mode: the warning just stays */ }
   }
 
+  // A page that is being reloaded / left aborts the requests in flight: the browser reports "NetworkError when attempting to fetch resource", which
+  // every caller would show as a red error box on a page that is going away (v0.274.0). Such a failure is swallowed: the promise never settles,
+  // the page is gone anyway; what the sidecar was doing goes on and is shown by the page that loads next.
+  let pageLeaving = false;
+  const leaving = () => { pageLeaving = true; };
+  window.addEventListener('beforeunload', leaving);
+  window.addEventListener('pagehide', leaving);
+  window.addEventListener('pageshow', () => { pageLeaving = false; }); // back/forward cache: the page is alive again
+
   async function runOp(mode, args = {}) {
     const settings = await getSettings();
     const query = `
@@ -64,26 +73,38 @@
         runPluginOperation(plugin_id: $plugin_id, args: $args)
       }
     `;
-    const response = await fetch('/graphql', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query,
-        variables: {
-          plugin_id: PLUGIN_ID,
-          args: {
-            mode, sidecar_url: settings.sidecarUrl,
-            stash_url_suggested: window.location.origin,
-            ...args,
-            ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
+    let response;
+    try {
+      response = await fetch('/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          variables: {
+            plugin_id: PLUGIN_ID,
+            args: {
+              mode, sidecar_url: settings.sidecarUrl,
+              stash_url_suggested: window.location.origin,
+              ...args,
+              ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
+            },
           },
-        },
-      }),
-    });
+        }),
+      });
+    } catch (err) {
+      if (pageLeaving) return new Promise(() => {}); // the page is being reloaded: nothing to report
+      throw new Error('Could not reach Stash (the connection was lost) -- the action may still have run; check and try again.');
+    }
     if (!response.ok) {
       throw new Error(`Plugin operation failed: HTTP ${response.status}`);
     }
-    const result = await response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch (err) {
+      if (pageLeaving) return new Promise(() => {});
+      throw err;
+    }
     if (result.errors) {
       throw new Error(result.errors[0]?.message || 'GraphQL error');
     }

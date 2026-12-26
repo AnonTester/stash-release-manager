@@ -85,6 +85,7 @@ import release_repo
 from download_sources import WhisparrQueueSource, SabnzbdSource
 from file_importer import run_file_import as _run_file_import_pipeline, verify_created_scene
 from recycle_bin import cleanup_recycle_bin
+import recycle_bin as recycle_bin_module
 
 from routers.watchlist import router as watchlist_router, init_watchlist_router
 from routers.history import router as history_router
@@ -792,10 +793,35 @@ except Exception:
     logger.exception("VR studio reclassification failed")
 
 
-def _recycle_library_file(local_path):
-    _file_importer_module._recycle_existing_target(
+def _recycle_library_file(local_path, info=None):
+    return _file_importer_module._recycle_existing_target(
         local_path, get_setting_value(db, "local_media_mount", settings.local_media_mount),
-        get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]))
+        get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]), info)
+
+
+def _local_to_stash_path(path):
+    """This sidecar's library path -> the path Stash/Whisparr know (the inverse of _stash_path_to_local())."""
+    remote_root = get_setting_value(db, "whisparr_root_folder_path", settings.whisparr_root_folder_path).rstrip("/")
+    local_mount = get_setting_value(db, "local_media_mount", settings.local_media_mount).rstrip("/")
+    return remote_root + path[len(local_mount):] if remote_root and local_mount and path.startswith(local_mount + "/") else path
+
+
+_file_importer_module.recycle_record_hook = lambda original, recycled, info: recycle_bin_module.record(db, original, recycled, info)
+
+
+def restore_recycled_file(record_id):
+    """Settings > Import & Naming > Recycle bin > Restore (recycle_bin.restore())."""
+    def tag(path, provider_scene_id, provider):
+        endpoint = None
+        client = get_stash_client()
+        if provider == "theporndb":
+            endpoint = client.theporndb_endpoint
+        return _file_importer_module._tag_imported_scene(client, provider_scene_id, path, endpoint)
+    result = recycle_bin_module.restore(db, get_stash_client(), record_id, _local_to_stash_path, tag=tag)
+    if result.get("ok"):
+        history.add("info", "history", "recycle_bin", f"Restored from the recycle bin: {result.get('path')}"
+                    + (" (joined to its scene)" if result.get("joined") else ""), details=result)
+    return result
 
 
 def _after_import(scene_id, new_path=None):
@@ -1670,6 +1696,7 @@ def run_recycle_bin_cleanup():
             get_setting_value(db, "local_media_mount", settings.local_media_mount),
             get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]),
             float(get_setting_value(db, "recycle_bin_cleanup_days", DEFAULTS["recycle_bin_cleanup_days"])),
+            db=db,
         ))
     finally:
         _recycle_bin_cleanup_lock.release()
@@ -1701,7 +1728,8 @@ init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job, _fix_w
                         upgrade_search=run_upgrade_search, cutoff_resolution=_cutoff_resolution,
                         get_provider_client=get_provider_client, to_local=_stash_path_to_local,
                         organizer_factory=_organizer, importer_factory=_importer, movies_factory=_movies,
-                        duration_job=duration_job, readd=readd_library_scene, library_check_job=upgrade_library_check_job)
+                        duration_job=duration_job, readd=readd_library_scene, library_check_job=upgrade_library_check_job,
+                        recycle=_recycle_library_file)
 init_compare_router(db, lambda: scene_compare.SceneCompare(db, get_stash_client, get_provider_client, settings.data_dir,
                                                               get_importer=_importer, to_local=_stash_path_to_local))
 init_file_import_router(
@@ -1710,6 +1738,7 @@ init_file_import_router(
     run_recycle_bin_cleanup,
     on_scene_created=on_scene_created,
     on_download_complete=on_download_complete,
+    is_running=_file_import_lock.locked, restore_recycled=restore_recycled_file, db=db,
 )
 init_covers_router(db, get_stash_client, get_provider_client)
 init_search_router(db, get_stashdb_client, get_theporndb_client, get_stash_client, get_whisparr_client,

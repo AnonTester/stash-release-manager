@@ -26,19 +26,26 @@ class Stash:
     def __init__(self, have_old=True, boom=False):
         self.have_old, self.boom, self.log = have_old, boom, []
     def find_scene_by_path(self, p):
-        if p == NEW: return {"id": "2", "files": [{"path": NEW}]}
-        return {"id": "1", "files": [{"path": OLD}]} if self.have_old else None
+        if p == NEW: return {"id": "2", "files": [{"id": "f2", "path": NEW}]}
+        return {"id": "1", "files": [{"id": "f1", "path": OLD}]} if self.have_old else None
     def file_details(self, p): return {"width": 1, "height": 1, "duration": 10 if p == OLD else 5, "size": 1}
     def merge_scene_into(self, s, d):
         if self.boom: raise RuntimeError("merge failed")
         self.log.append(("merge", s, d))
     def scene_files(self, i): return [{"id": "f1", "path": OLD}, {"id": "f2", "path": NEW}]
+    def scene_files_detail(self, i): return [{"id": "f1", "path": OLD, "size": 1, "fingerprints": []}, {"id": "f2", "path": NEW, "size": 2, "fingerprints": []}]
+    def destroy_files(self, ids): self.log.append(("destroy", tuple(ids))); return True
     def set_primary_file(self, s, f): self.log.append(("primary", s, f))
     def clean_paths(self, p): self.log.append(("clean",))
 
 recycled = []
 current = {}
-fi.upgrade_import_hook = lambda prov, sid, path, ok: upgrades.on_upgrade_imported(db, current["s"], lambda p: p, recycled.append, prov, sid, path, ok)
+LOCAL = tempfile.mkdtemp()
+for _p in (OLD, NEW):
+    os.makedirs(os.path.dirname(LOCAL + _p), exist_ok=True)
+    open(LOCAL + _p, "w").close()
+to_local = lambda p: LOCAL + p
+fi.upgrade_import_hook = lambda prov, sid, path, ok: upgrades.on_upgrade_imported(db, current["s"], to_local, lambda p, info=None: recycled.append(p[len(LOCAL):]), prov, sid, path, ok)
 fi._trigger_generate = lambda *a, **k: None
 fi._provider_client = lambda *a: None
 confirm = lambda s: (current.update(s=s), fi.confirm_mismatched_file(db, s, None, "stashdb", "A"))[1]
@@ -52,6 +59,7 @@ s = Stash()
 res = confirm(s)
 check("confirmed: merged into the old scene, new file primary", res.get("ok") and res["scene_id"] == "1" and ("merge", "2", "1") in s.log and ("primary", "1", "f2") in s.log)
 check("old file recycled once", recycled == [OLD])
+check("its Stash entry is dropped, after the new file became primary", ("destroy", ("f1",)) in s.log and s.log.index(("primary", "1", "f2")) < s.log.index(("destroy", ("f1",))))
 r = row()
 check("release imported + user_confirmed, nothing pending",
       r["status"] == "imported" and r["import_error_code"] == "user_confirmed" and r["pending_import_path"] is None and r["upgrade_of"] is None)
