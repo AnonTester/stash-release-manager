@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.273.2';
+  const PLUGIN_VERSION = '0.273.3';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -1246,6 +1246,7 @@
     no_candidates: 'no indexer results',
     title_mismatch_only: 'results found, none matched the title',
     no_quality_match: 'results found, none matched quality/VR',
+    not_better: 'results found, none passes the upgrade rule of the file in the library (see the log: Grab takes one anyway)',
     all_blocklisted: 'results found, but all of them are on this scene\'s blocklist (or belong to another scene)',
     // 2026-09-28: one download per scene; same scene imported via another provider.
     already_downloading: 'a download for this scene is already running',
@@ -1824,6 +1825,9 @@
     review: 'needs review',
     lower_rank: 'OK, but another ranked higher',
     quality_not_allowed: 'quality not in profile',
+    // The upgrade rule of the library file refused it (v0.273.3), see upgrades._better_filter(); "Grab" still takes it.
+    length_mismatch: 'size does not fit the scene\'s length (upgrade rule of the file)',
+    not_better: 'not better than the file in the library',
     not_vr: 'not VR',
     // Stricter VR rules (2026-09-26), see indexer_search.vr_candidate_problem().
     vr_2d: '2D version of a VR scene',

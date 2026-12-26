@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.273.3 (by AnonTester)
+- **Fix: the upgrade search refused a right release for a scene whose file is too short.** On Upgrade wanted with the reason "wrong length", a release had to be at most 2.5x the size the current file would have at the scene's full length. A 1080p release of a 720p file (about 4x the bitrate) never fitted, so the right release ("WowGirls.2012.09.24.A.Date.With.Herself.1080p...", 742 MB for a 109 MB file) was dropped. A release of a higher resolution than the file is now allowed proportionally more (the pixel count ratio: 720p to 1080p = 2.25x). The lower limit and the "file is longer than the scene" direction are unchanged. Rebuild the sidecar.
+- **The search log keeps the releases the upgrade rule refused.** They were removed before the log was written, so a scene showed "no indexer results" although the indexers had answered. Now every result is listed with its verdict ("size does not fit the scene's length", "not better than the file in the library"; the checks for another scene / blocklist come first), the log counts all results, and "Grab" in the log takes one anyway. A scene with at least one fitting release that was refused gets the new result "none passes the upgrade rule" (Stuck: quality) instead of "no indexer results". Rebuild the sidecar and reload the plugin.
+
 ## 0.273.2
 - **Fix: Missing from Catalog -- after "Add" the row offered "Add" again (and no "Search now")** as soon as the list was drawn again (filter, page, Dismiss of another row). Reload the plugin.
 - **Maintenance > Import folder:** the rows use the layout of the other lists (text left, one button column right), and the folder choice of "Analyse" is a tree of all subfolders. Rebuild the sidecar container and reload the plugin.

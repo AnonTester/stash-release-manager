@@ -1572,6 +1572,7 @@
 .srw-verdict-grabbed .srw-verdict { background: rgba(60, 170, 90, 0.45); }
 .srw-verdict-review .srw-verdict { background: rgba(220, 160, 40, 0.45); }
 .srw-verdict-lower_rank .srw-verdict { background: rgba(70, 130, 200, 0.4); }
+.srw-verdict-length_mismatch .srw-verdict, .srw-verdict-not_better .srw-verdict { background: rgba(70, 130, 200, 0.4); }
 
 /* Imported without fingerprint verification yet (2026-09-25). */
 .srw-unverified-badge {

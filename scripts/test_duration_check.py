@@ -52,3 +52,16 @@ check("no stored lengths -> no", not upgrades.duration_size_ok({"cur_size": 100}
 check("re-add by hand has no filter (whatever the normal search accepts)", upgrades._better_filter({"reason": "readd"}) is None)
 print("\nALL OK" if all(res) else "\nFAILED")
 sys.exit(0 if all(res) else 1)
+# a higher resolution is bigger at the same length (v0.273.3): 109 MB / 670 s 720p file, scene 1102 s -> plain window 142..449 MB
+upg = {"cur_size": 109320520, "cur_duration": 670.78, "provider_duration": 1102.0, "cur_height": 720}
+check("1080p release of a 720p file: 742 MB fits (it did not before)", upgrades.duration_size_ok(upg, 742e6, 1080))
+check("same size without a known resolution is still refused", not upgrades.duration_size_ok(upg, 742e6))
+check("same size at the file's own resolution is still refused", not upgrades.duration_size_ok(upg, 742e6, 720))
+check("a 1080p release far too big even for 1080p is refused", not upgrades.duration_size_ok(upg, 1500e6, 1080))
+check("a 1080p release still has to be bigger than the file", not upgrades.duration_size_ok(upg, 120e6, 1080))
+flt = upgrades._better_filter({**upg, "reason": "duration", "rejected_titles": '["Bad.Release.XXX.1080p"]'})
+rel = lambda t, size, h: {"title": t, "size": size, "quality": {"quality": {"resolution": h}}}
+check("filter takes the 742 MB 1080p release", flt(rel("WowGirls.2012.09.24.A.Date.With.Herself.1080p.AAC.H264", 742e6, 1080)))
+check("filter verdict of a refused size: length_mismatch", flt.why(rel("X.720p", 742e6, 720)) == "length_mismatch")
+check("filter verdict of a user-rejected release: blocklisted", flt.why(rel("Bad.Release.XXX.1080p", 742e6, 1080)) == "blocklisted")
+check("other reasons: not_better", upgrades._better_filter({"reason": "low_quality", "cur_height": 720}).why(rel("X", 1, 480)) == "not_better")

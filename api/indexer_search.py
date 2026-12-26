@@ -1121,7 +1121,7 @@ def _preferred_torrent_rank(candidates, cfg):
 # plugin, and the listings no longer carry it (release_repo._listed()), so it only costs room in the database (about 0.4 KB per result).
 _SEARCH_LOG_MAX_CANDIDATES = 500
 # Display order of verdicts in the log -- the interesting ones first.
-_VERDICT_ORDER = ("grabbed", "review", "lower_rank", "quality_not_allowed", "not_vr",
+_VERDICT_ORDER = ("grabbed", "review", "lower_rank", "length_mismatch", "not_better", "quality_not_allowed", "not_vr",
                   "vr_2d", "vr_no_format", "vr_res_too_high", "vr_too_large", "vr_too_small",
                   "too_large", "title_mismatch", "too_old", "other_scene", "blocklisted")
 
@@ -1157,7 +1157,7 @@ def torrent_facts(r, duration_s=None):
 
 def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, performer_names,
                         require_vr, rejected_titles, chosen, review, vr_rules=None, allow_unknown_resolution=False,
-                        taken_titles=(), size_limits=None, duration_s=None, studio_names=()):
+                        taken_titles=(), size_limits=None, duration_s=None, studio_names=(), filtered_out=None):
     """Per-candidate verdicts for the search log -- the SAME predicates
     `_select_best()` applies, in the same order, just recorded instead of
     silently `continue`d past, so the log shows exactly why each result
@@ -1165,7 +1165,10 @@ def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, 
     refactor of `_select_best()`: the grab decision stays untouched.
     `chosen` is the candidate `_select_best()` returned (same object,
     compared by identity); `review` is `_select_review_candidate()`'s
-    result, a NEW dict, so it's matched by title + downloadUrl."""
+    result, a NEW dict, so it's matched by title + downloadUrl.
+    `filtered_out` (v0.273.3): {id(release): verdict} of the releases the upgrade filter refused before the selection -- `releases` then holds
+    ALL results, and such a release shows that verdict (after the checks that say it is another scene), so it can be seen and picked by hand."""
+    filtered_out = filtered_out or {}
     rejected = _split_rejected(rejected_titles)
     taken_identities = {_review_identity(t) for t in taken_titles}
     entries = []
@@ -1184,6 +1187,8 @@ def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, 
             verdict = "too_old"
         elif not _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             verdict = "title_mismatch"
+        elif id(r) in filtered_out:
+            verdict = filtered_out[id(r)]
         elif require_vr and quality.get("source") != "vr":
             verdict = "not_vr"
         elif require_vr and vr_candidate_problem(title, r.get("size"), vr_rules):
@@ -1463,6 +1468,8 @@ RESULT_SEARCH_BACKEND_UNAVAILABLE = "search_backend_unavailable"
 RESULT_NO_CANDIDATES = "no_candidates"
 RESULT_TITLE_MISMATCH_ONLY = "title_mismatch_only"
 RESULT_NO_QUALITY_MATCH = "no_quality_match"
+# Results that fit the scene, but none passes the upgrade rule of the library file (v0.273.3)
+RESULT_NOT_BETTER = "not_better"
 RESULT_ALL_BLOCKLISTED = "all_blocklisted"  # v0.260.5: the releases that look like the scene are all on its blocklist / held by another scene
 RESULT_NEEDS_REVIEW = "needs_review"
 RESULT_NO_DOWNLOAD_CLIENT = "no_download_client"
@@ -1747,11 +1754,13 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             return
         release_repo.set_search_details_for_scene(db, provider, scene_stashdb_id, {
             "backend": backend, "queries": queries_sent, "error": error,
-            "total": len(releases) if releases is not None else 0,
+            "total": len(found_all) if found_all is not None else (len(releases) if releases is not None else 0),
             "candidates": candidates or [],
         })
 
     releases = None
+    found_all = None  # every result of the indexers, before the upgrade filter (the log's "distinct results")
+    filtered_out = {}
 
     if not dry_run and not replace_job and release_repo.scene_has_active_download(db, provider, scene_stashdb_id):
         logger.info("indexer_search: %s scene %s already has a running download, not searching again",
@@ -1841,8 +1850,27 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
         import upgrades  # lazy: upgrades imports this module
         candidate_filter = upgrades.filter_for_scene(db, provider, scene_stashdb_id)
     if releases and candidate_filter is not None:
-        releases = [r for r in releases if candidate_filter(r)]
+        # The upgrade filter's refusals stay in the log (v0.273.3): "no indexer results" hid a perfect release that only failed the size rule
+        found_all = list(releases)
+        why = getattr(candidate_filter, "why", None)
+        for r in found_all:
+            if not candidate_filter(r):
+                filtered_out[id(r)] = why(r) if why else "not_better"
+        releases = [r for r in found_all if id(r) not in filtered_out]
+    def _refused_but_fitting():
+        """True when the upgrade filter refused a release that is this scene (not blocklisted, not posted before it): the scene is not
+        "without results", it has a release that does not pass the upgrade rule (v0.273.3)."""
+        return any(id(r) in filtered_out and filtered_out[id(r)] != "blocklisted" and not predates_scene(scene_date, r)
+                   and _candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names) for r in found_all or ())
+
     if not releases:
+        if filtered_out:
+            profile_resolutions = quality_profile["resolutions"] if quality_profile else []
+            explained = _explain_candidates(found_all, profile_resolutions, scene_title, scene_date, performer_names, is_vr, rejected_titles,
+                                            None, None, load_vr_rules(db) if is_vr else None, True, taken_titles, load_size_limits(db), duration_s,
+                                            studio_names, filtered_out)
+            _log(explained)
+            return _finish(RESULT_NOT_BETTER if _refused_but_fitting() else RESULT_NO_CANDIDATES)
         _log()
         return _finish(RESULT_NO_CANDIDATES)
     # Release names the stash-box shows as ANOTHER scene (studio + date of the name, performer in its cast; v0.259.0) are never this scene's
@@ -1914,9 +1942,9 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             logger.info("scene %s: %r set aside, its studio is not connected to %r", scene_stashdb_id, review_candidate.get("title"), studio_name)
             review_candidate = None
         taken_titles = taken_titles + unrelated
-        _log(_explain_candidates(releases, review_resolutions, scene_title, scene_date, performer_names,
+        _log(_explain_candidates(found_all if found_all is not None else releases, review_resolutions, scene_title, scene_date, performer_names,
                                  is_vr, rejected_titles, None, review_candidate, vr_rules,
-                                 allow_unknown_resolution, taken_titles, size_limits, duration_s, studio_names))
+                                 allow_unknown_resolution, taken_titles, size_limits, duration_s, studio_names, filtered_out))
         if not dry_run:
             previous = release_repo.get_review_candidate_for_scene(db, provider, scene_stashdb_id)
             release_repo.set_review_candidate_for_scene(db, provider, scene_stashdb_id, review_candidate)
@@ -1941,11 +1969,13 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             split = _split_rejected(list(rejected_titles) + taken_titles)
             if looks_like and all(_is_rejected(r.get("title"), split, r) for r in looks_like):
                 return _finish(RESULT_ALL_BLOCKLISTED)  # not a quality problem: every fitting release was refused before
+        if not any_title_match and _refused_but_fitting():
+            return _finish(RESULT_NOT_BETTER)
         return _finish(RESULT_NO_QUALITY_MATCH if any_title_match else RESULT_TITLE_MISMATCH_ONLY)
 
-    _log(_explain_candidates(releases, allowed_resolutions, scene_title, scene_date, performer_names,
+    _log(_explain_candidates(found_all if found_all is not None else releases, allowed_resolutions, scene_title, scene_date, performer_names,
                              is_vr, rejected_titles, best, None, vr_rules, allow_unknown_resolution, taken_titles,
-                             size_limits, duration_s, studio_names))
+                             size_limits, duration_s, studio_names, filtered_out))
     if dry_run:
         dry_info["would_grab"] = {"title": best.get("title"), "indexer": best.get("indexer"),
                                   "size": best.get("size"), "info_url": safe_info_url(best.get("infoUrl"))}

@@ -251,16 +251,20 @@ def _rejected_titles(cand):
         return []
 
 
-def duration_size_ok(cand, size):
+def duration_size_ok(cand, size, height=None):
     """Maintenance > Duration mismatch: is a release of this size plausibly the scene at the length the provider has? The file is
     shorter than the scene (sample, cut): the release must be clearly bigger than the file and not wildly bigger than the file scaled
-    to the provider's length. File longer than the scene: the mirror image. No size / length known -> no (cannot be proven)."""
+    to the provider's length -- a release of a higher resolution than the file (`height`) is allowed proportionally more (v0.273.3: a
+    1080p release of a 720p file is about 4x the bitrate, which the plain limit refused). File longer than the scene: the mirror image.
+    No size / length known -> no (cannot be proven)."""
     cur_size, cur_d, prov_d = cand.get("cur_size"), cand.get("cur_duration"), cand.get("provider_duration")
     if not (size and cur_size and cur_d and prov_d):
         return False
     expected = cur_size * prov_d / cur_d
     if prov_d > cur_d:
-        return size >= cur_size * 1.3 and size <= expected * 2.5
+        cur_h = cand.get("cur_height") or 0
+        scale = (height / cur_h) ** 2 if height and cur_h and height > cur_h else 1
+        return size >= cur_size * 1.3 and size <= expected * 2.5 * scale
     return size <= cur_size * 0.8 and size >= expected * 0.4
 
 
@@ -275,16 +279,23 @@ def _better_filter(cand):
         title = r.get("title") or ""
         if _review_identity(title) in rejected:
             return False  # the user rejected it for this file (Activity > Needs review)
+        resolution = ((r.get("quality") or {}).get("quality") or {}).get("resolution")
         if reason == "duration":
-            return duration_size_ok(cand, r.get("size"))
+            return duration_size_ok(cand, r.get("size"), resolution)
         if reason.startswith("vr_"):
             if _MONO_RE.search(title):
                 return False  # never "upgrade" to another monoscopic file
             if reason == "vr_low_quality":
                 return vr_height(title) > cur_h  # must PROVE a higher resolution
             return True  # vr_2d / vr_mono: any accepted stereo VR release is better
-        resolution = ((r.get("quality") or {}).get("quality") or {}).get("resolution")
         return bool(resolution and resolution > cur_h)
+
+    def why(r):
+        """The verdict the search log shows for a release `better` refused (v0.273.3)."""
+        if _review_identity(r.get("title") or "") in rejected:
+            return "blocklisted"
+        return "length_mismatch" if reason == "duration" else "not_better"
+    better.why = why
     return better
 
 
