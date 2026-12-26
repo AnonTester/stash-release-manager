@@ -562,9 +562,16 @@ def import_saved_forget(body: dict):
     return {"ok": True}
 
 
+@router.post("/import/analyse")
+def import_analyse_post(body: dict):
+    """The same as the GET, for a folder choice too long for a URL."""
+    folders = body.get("folders")
+    return import_analyse(body.get("root") or "", None if folders is None else json.dumps(folders))
+
+
 @router.get("/import/analyse")
 def import_analyse(root: str, folders: str | None = None):
-    """`folders` = JSON list of first-level subfolder names ("" = files directly in the source); left out = everything."""
+    """`folders` = JSON list of folders relative to the source, all levels ("" = files directly in the source); left out = everything."""
     importer = _importer()
     if root.rstrip("/") not in importer.roots():
         raise HTTPException(status_code=400, detail="not an import source")
@@ -581,7 +588,7 @@ def import_analyse(root: str, folders: str | None = None):
             mine = set(chosen)
             def folder(item):
                 rel = item["path"][len(root.rstrip("/")) + 1:]
-                return rel.split("/", 1)[0] if "/" in rel else ""
+                return rel.rsplit("/", 1)[0] if "/" in rel else ""
             result["items"] = sorted([i for i in old.get("items", []) if folder(i) not in mine] + result["items"],
                                      key=lambda x: ({"ready": 0, "movie": 1, "identify": 2, "review": 3, "unknown": 4}.get(x["kind"], 5), x["path"].lower()))
             counts = {}

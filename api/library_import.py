@@ -402,13 +402,13 @@ class Importer(Organizer):
 
     @staticmethod
     def _folder_of(path, root):
-        """The first folder below the source, "" for a file directly in it."""
+        """The folder of the file relative to the source (all levels, "a/b"), "" for a file directly in it."""
         rel = path[len(root.rstrip("/")) + 1:]
-        return rel.split("/", 1)[0] if "/" in rel else ""
+        return rel.rsplit("/", 1)[0] if "/" in rel else ""
 
     def analyse(self, root, folders=None):
-        """Per-file classification of one source folder (see the module docstring). `folders` = only these first-level subfolders ("" =
-        the files directly in the source); None = everything (v0.269.0). The signature is always the whole source's."""
+        """Per-file classification of one source folder (see the module docstring). `folders` = only the files lying directly in these
+        folders (relative to the source, "a/b"; "" = the source itself); None = everything (v0.269.0). The signature is always the whole source's."""
         root = root.rstrip("/")
         scenes = self._scenes_in(root)
         chosen = scenes if folders is None else [s for s in scenes if self._folder_of(s["files"][0]["path"], root) in set(folders)]

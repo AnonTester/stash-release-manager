@@ -16,7 +16,7 @@ def check(name, cond):  # noqa: E302
     print(("ok   " if cond else "FAIL ") + name)
     if not cond: FAILS.append(name)
 
-SMALL = "ExampleStudio.26.10.04.Jane.Doe.REMASTERED.XXX.MP4-GRPX"
+SMALL = "ExampleStudio.26.10.04.Jane.Doe.REMASTERED.XXX.MP4-GRPSD"
 HD = "ExampleStudio.26.10.04.Jane.Doe.REMASTERED.XXX.1080p.HEVC.x265.PRT"
 P720 = "ExampleStudio.26.10.04.Jane.Doe.REMASTERED.XXX.720p.HEVC.x265.PRT"
 

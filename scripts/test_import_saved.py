@@ -82,5 +82,16 @@ res = mt.import_reanalyse({"root": "/data/A", "scene_ids": ["/data/A/1.mp4"]})
 kept = mt.import_saved("/data/A")["saved"]["r"]
 check("one scene analysed again replaces just its row", [(i["path"], i["kind"]) for i in kept["items"]] == [("/data/A/5.mp4", "review"), ("/data/A/1.mp4", "movie")]
       and kept["counts"] == {"review": 1, "movie": 1})
+# --- subfolders of all levels (v0.272.1)
+from library_import import Importer  # noqa: E402
+
+check("a file's folder is its full path below the source", [Importer._folder_of(p, "/data/A") for p in ("/data/A/1.mp4", "/data/A/x/1.mp4", "/data/A/x/y/1.mp4")] == ["", "x", "x/y"])
+del imp.scenes
+imp.known = {}
+imp.answer = {"root": "/data/A", "items": [item("/data/A/x/1.mp4"), item("/data/A/x/y/2.mp4")], "counts": {}, "folders": None, "signature": "s"}
+mt.import_analyse("/data/A")
+imp.answer = {"root": "/data/A", "items": [item("/data/A/x/y/3.mp4")], "counts": {}, "folders": ["x/y"], "signature": "s"}
+res = mt.import_analyse_post({"root": "/data/A", "folders": ["x/y"]})
+check("analysing one subfolder keeps the rows of the folder above it", sorted(i["path"] for i in res["items"]) == ["/data/A/x/1.mp4", "/data/A/x/y/3.mp4"])
 print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall ok")
 sys.exit(1 if FAILS else 0)
