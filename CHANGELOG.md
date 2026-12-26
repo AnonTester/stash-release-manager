@@ -6,6 +6,23 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.273.2
+- **Fix: Missing from Catalog -- after "Add" the row offered "Add" again (and no "Search now")** as soon as the list was drawn again (filter, page, Dismiss of another row). Reload the plugin.
+- **Maintenance > Import folder:** the rows use the layout of the other lists (text left, one button column right), and the folder choice of "Analyse" is a tree of all subfolders. Rebuild the sidecar container and reload the plugin.
+- Includes AnonTester's 0.272.1 - 0.273.1 below. Thank you!
+
+## 0.273.1 (by AnonTester)
+- **Fix: a finished download from a force-started torrent is removed from qBittorrent after its import.** qBittorrent never pauses a force-started torrent when its seed goal is reached, so "Remove completed downloads" (which waits for the pause) left such torrents and their files in the download folder for ever. They are now removed, with their data, once the ratio or seeding time limit (the torrent's own, else qBittorrent's global one) is reached. Rebuild the sidecar container.
+
+## 0.273.0 (by AnonTester)
+- **Activity > Import failed: "Other video, keep file" keeps the file as the scene it really is.** The scene is looked up when the row has no answer yet (the file's hashes at the provider, our own known releases, then the release name) and the Stash scene gets that scene's details and performers (new performers are created like after any import); the file is renamed and moved to the naming scheme. A Stash scene that does not exist yet for the file is scanned in first. The download is taken out of the download client (with "Remove completed downloads" on: at once, or by the normal cleanup when the file went to a scene on your wishlist) and blocklisted for the wanted scene, which is searched again. A video no provider knows is still named after the title, date and studio entered in Stash. Rebuild the sidecar container and reload the plugin.
+
+## 0.272.2 (by AnonTester)
+- **Fix: a download whose file was imported for another scene ("Use for the other scene") is cleaned up like any imported download, and the wanted scene is no longer listed as "Already downloaded / in the library".** The download now belongs to the scene the file was imported for, so "Remove completed downloads" takes it out of the client (torrent with its data, once its seeding goal is met). The wanted scene forgets its old search outcome (also after "Other video, keep file"): it is searched again at the next run and listed on Stuck under what that search finds (blocklisted, nothing found, ...). Rebuild the sidecar container.
+
+## 0.272.1 (by AnonTester)
+- **Fix: the check of a finished encode now also finds a damaged video when ffmpeg ends with exit code 0** (ffmpeg 6.1 does so after "Invalid NAL unit size"); the progress variant of the check only looked at the exit code. Test scripts brought back in step with their placeholder names (`test_near_date`, `test_query_widening`, `test_search_source_urls`, `test_predates_scene`, `test_unidentified`). Rebuild the sidecar container.
+
 ## 0.272.0
 - **Activity > Import failed: new button "Other video, keep file"** for a download the provider does not know. The file and its Stash scene stay, renamed and moved after the title, date and studio you entered in Stash; the download is blocklisted, the same release waiting for review at another scene is removed there, and the wanted scene goes back on the wishlist (or the upgrade list). Nothing is deleted. Rebuild the sidecar container and reload the plugin.
 

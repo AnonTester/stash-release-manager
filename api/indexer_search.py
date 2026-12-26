@@ -714,7 +714,7 @@ def resolution_class(height):
     """The quality class of a named height: the height itself from 720 up, 480 for every standard-definition height."""
     return 480 if height is not None and height <= _SD_CLASS_MAX else height
 # Standard definition without a "480p" in the name (v0.211.6): an "SD" segment ("Name.SD.XXX.MP4") or the SD variant of a release group
-# ("...XXX.MP4-GRPX" next to "...-P0RNL0V3R"). Uppercase only, so words and names cannot trip it. Such a release counts as 480p;
+# ("...XXX.MP4-GRPSD" next to "...-P0RNL0V3R"). Uppercase only, so words and names cannot trip it. Such a release counts as 480p;
 # before, no resolution at all meant "unknown" and let it through to Needs review.
 _SD_RE = re.compile(r"(?:^|[._\s-])SD(?:[._\s-]|$)|-[A-Z0-9]{3,}SD$")
 # NOT \bVR\b -- confirmed live 2026-09-22 against real VR releases this
@@ -1623,7 +1623,7 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
         queries.append(" ".join(names[:2]))
         for brand in site_names or ():
             queries.append(f"{brand} {names[0]}")
-    # The studio's name as release names write it (v0.217.1): "Some Studio: The Series" is released as "FamilyStrokes.26.10.16...", so the part before
+    # The studio's name as release names write it (v0.217.1): "Some Studio: The Series" is released as "SomeStudio.26.10.16...", so the part before
     # a ":" / " - " subtitle is tried as well (after the full name, only while nothing plausible turned up).
     studio_variants = [studio_name or ""]
     base = re.split(r"\s*(?::|\s-\s)\s*", studio_name or "", maxsplit=1)[0]

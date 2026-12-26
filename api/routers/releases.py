@@ -714,7 +714,8 @@ def restore_review_candidate(provider: str, scene_stashdb_id: str):
 @router.post("/{provider}/{scene_stashdb_id}/keep-file")
 def keep_file(provider: str, scene_stashdb_id: str):
     """"Other video, keep file" on an Import-failed row -- see file_importer.keep_as_other_video()."""
-    result = file_importer.keep_as_other_video(_db, _get_stash_client(), provider, scene_stashdb_id)
+    result = file_importer.keep_as_other_video(_db, _get_stash_client(), _get_stashdb_client(), provider, scene_stashdb_id,
+                                               get_provider_client=_get_provider_client)
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result

@@ -66,7 +66,7 @@ class StashDB:
 
 def importer(stashdb, theporndb=None):  # the real Importer._identify, built without its constructor
     imp = library_import.Importer.__new__(library_import.Importer)
-    imp.stashdb, imp.theporndb, imp.stash = stashdb, theporndb, Stash()
+    imp.stashdb, imp.theporndb, imp.stash, imp.db = stashdb, theporndb, Stash(), None
     return imp
 library_import.time.sleep = lambda s: None
 

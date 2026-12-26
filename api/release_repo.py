@@ -780,6 +780,16 @@ def set_search_result_for_scene(db, provider, scene_stashdb_id, result):
         _changed(provider, scene_stashdb_id, "search_result")
 
 
+def forget_search_outcome(db, provider, scene_stashdb_id):
+    """Forgets what the last search of this scene found (v0.272.2): a download was just thrown out as a wrong one, so the old outcome ("the same
+    release was already sent", "grabbed") no longer says anything. The scene is searched again at the next run and only then listed under the
+    reason that search finds (Activity > Stuck)."""
+    with db.connect() as conn:
+        conn.execute("""UPDATE release SET last_search_at = NULL, last_search_result = NULL, last_search_details = NULL, last_targeted_search_at = NULL
+                        WHERE provider = ? AND scene_stashdb_id = ?""", (provider, scene_stashdb_id))
+    _changed(provider, scene_stashdb_id, "search_result")
+
+
 def mark_targeted_search(db, provider, scene_stashdb_id):
     """Records that this scene was just searched for by its own indexer query (RSS mode back-off)."""
     with db.connect() as conn:

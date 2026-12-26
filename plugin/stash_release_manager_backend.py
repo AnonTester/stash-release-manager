@@ -646,8 +646,10 @@ def main():
         result = _get(sidecar_url, "/maintenance/import/sources", timeout=120)
     elif mode == "import_analyse":
         only = args.get("folders")
-        result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}"
-                      + ("" if only is None else f"&folders={quote(json.dumps(only))}"), timeout=1800)
+        if only is None:
+            result = _get(sidecar_url, f"/maintenance/import/analyse?root={quote(str(args.get('root')))}", timeout=1800)
+        else:  # a long folder choice does not fit into a URL
+            result = _post(sidecar_url, "/maintenance/import/analyse", {"root": args.get("root"), "folders": only}, timeout=1800)
     elif mode == "import_saved":
         result = _get(sidecar_url, f"/maintenance/import/saved?root={quote(str(args.get('root')))}", timeout=60)
     elif mode == "import_saved_put":

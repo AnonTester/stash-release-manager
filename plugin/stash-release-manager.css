@@ -2581,5 +2581,11 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 
 /* Import folder: the subfolders to analyse (v0.269.0) -- its own line below the source row */
 .srw-import-folders { flex-basis: 100%; width: 100%; }
-.srw-import-folder-list { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; margin-top: 0.25rem; }
-.srw-import-folder-list label { margin: 0; white-space: nowrap; }
+.srw-tree, .srw-tree ul { list-style: none; margin: 0; padding: 0; }
+.srw-tree ul { padding-left: 1.6rem; }
+.srw-tree-row { display: flex; align-items: center; gap: 0.4rem; min-height: 1.6rem; }
+.srw-tree-row label { margin: 0; overflow-wrap: anywhere; }
+.srw-tree-toggle { flex: 0 0 1.4rem; background: none; border: 0; padding: 0; color: inherit; font-size: 1.1rem; line-height: 1; text-align: center; }
+button.srw-tree-toggle { cursor: pointer; }
+.srw-import-where { overflow-wrap: anywhere; }
+.srw-rr-meta .srw-import-target { flex-basis: 100%; overflow-wrap: anywhere; }

@@ -524,6 +524,13 @@
         return;
       }
       window.SRW.notifyHandoff(release.title, result);
+      // The row's DATA too (v0.273.2): a list kept in the browser is drawn again from it (filter, page, another row's Dismiss) and
+      // offered "Add" again for a scene that is on the wishlist.
+      if (!result.already_in_library) {
+        release.status = 'sent_to_whisparr';
+        if (result.search_result) release.last_search_result = result.search_result;
+        if (result.grabbed) release.download_job_id = release.download_job_id || 'grabbed';
+      }
       // `localPatch` (2026-09-19, v0.41.2, user report: a full
       // onDone() reload here collapsed all the "Missing from Catalog"
       // year/quarter groups back to closed just to show an updated
@@ -1162,7 +1169,7 @@
       // Add / Add + search of a selection are in the selection bar below (v0.253.15), like the buttons of one row; the arrow menu selects everything that can be added.
       const bulkRefresh = () => refreshBacklogResults(resultsArea, provider, entityType, stashId, entityName);
       const extraActions = window.SRW.bulkAddActions(bulkRefresh);
-      const extraSelect = { label: (n) => `Select all ${n} that can be added`, pool: () => eligibleForBulk };
+      const extraSelect = { label: (n) => `Select all ${n} that can be added`, pool: () => eligibleForBulk.filter((r) => r.status !== 'sent_to_whisparr') };
       // "Dismiss N on this page" / "Dismiss all N matching" (v0.250.2) and a Dismiss per row that takes the row out of the list in the browser (no
       // new read of the whole backlog). A scene that is downloading is not offered.
       let view = null;

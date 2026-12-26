@@ -43,7 +43,7 @@ check("each requested file is reported with its reason",
 imp._scenes_in = lambda root: [{"id": i, "files": [{"path": p}]} for i, p in (("1", "/x/a/f.mp4"), ("2", "/x/b/c/f.mp4"), ("3", "/x/f.mp4"))]
 imp._analyse_scenes = lambda root, scenes: {"ids": [s["id"] for s in scenes]}
 imp.signature = lambda scenes: len(scenes)
-check("only the ticked folders, '' = files directly in the source", imp.analyse("/x", ["b", ""])["ids"] == ["2", "3"])
+check("only the ticked folders, each for its own files; '' = files directly in the source", imp.analyse("/x", ["b/c", ""])["ids"] == ["2", "3"] and imp.analyse("/x", ["b"])["ids"] == [])
 check("no choice: everything, and the signature is always the whole source's",
       imp.analyse("/x")["ids"] == ["1", "2", "3"] and imp.analyse("/x", ["a"])["signature"] == 3)
 

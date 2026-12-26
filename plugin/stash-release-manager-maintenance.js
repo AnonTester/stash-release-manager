@@ -1875,6 +1875,7 @@
     const sourcesSlot = el('div');
     const resultSlot = el('div');
     const short = (p) => p.replace(/^\/data\//, '');
+    const order = (node, place) => { if (node) node.dataset.srwOrder = place; return node; }; // a row button's place in the button column
     const picks = {}; // scene_id -> {provider, provider_id} confirmed from the name suggestions
     let sideBySide = null; // the compare dialog, made on first use
 
@@ -1914,16 +1915,24 @@
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
     }
 
-    // Which subfolders "Analyse" takes (v0.269.0). The UNticked names are kept in this browser, so a new folder starts ticked.
-    const SKIP_KEY = 'srw:import-skip-folders';
-    const chosenFolders = {}; // root -> () => names to analyse, null = everything
-    function skipped(root) {
-      try { return new Set((JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}'))[root] || []); } catch (e) { return new Set(); }
+    // Which folders "Analyse" takes: a tree of the source's subfolders (v0.272.1; before: the first level as a flat list). The UNticked
+    // folders are kept in this browser, so a new folder starts ticked.
+    const SKIP_KEY = 'srw:import-skip-dirs';
+    const OLD_SKIP_KEY = 'srw:import-skip-folders'; // first-level names, each meant the whole folder
+    const chosenFolders = {}; // root -> () => folders to analyse, null = everything
+    const openNodes = new Set(); // "root\npath" of the opened folders, kept while the page is open
+    function skipTest(root) {
+      try {
+        const now = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}')[root];
+        if (now) { const set = new Set(now); return (dir) => set.has(dir); }
+        const old = JSON.parse(window.localStorage.getItem(OLD_SKIP_KEY) || '{}')[root] || [];
+        return (dir) => old.some((n) => (n ? dir === n || dir.startsWith(`${n}/`) : dir === ''));
+      } catch (e) { return () => false; }
     }
-    function keepSkipped(root, names) {
+    function keepSkipped(root, dirs) {
       try {
         const all = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}');
-        all[root] = names;
+        all[root] = dirs;
         window.localStorage.setItem(SKIP_KEY, JSON.stringify(all));
       } catch (e) { /* blocked: the choice is just not remembered */ }
     }
@@ -1931,30 +1940,65 @@
       const folders = s.folders || [];
       delete chosenFolders[s.root];
       if (folders.length < 2) return null;
-      const skip = skipped(s.root);
-      const count = el('span', { className: 'srw-release-date' });
-      const boxes = folders.map((f) => {
-        const box = el('input', { type: 'checkbox' });
-        box.checked = !skip.has(f.name);
-        box.addEventListener('change', () => save());
-        return { f, box, node: el('label', {}, [box, ` ${f.name || '(files directly in the folder)'} (${f.scenes})`]) };
+      const isSkipped = skipTest(s.root);
+      const top = { name: '', path: '', kids: new Map() };
+      folders.forEach((f) => {
+        let node = top;
+        (f.name ? f.name.split('/') : []).forEach((part) => {
+          if (!node.kids.has(part)) node.kids.set(part, { name: part, path: node.path ? `${node.path}/${part}` : part, kids: new Map() });
+          node = node.kids.get(part);
+        });
+        node.own = { dir: f.name, scenes: f.scenes, on: !isSkipped(f.name) };
       });
+      const leaves = []; // the folders that hold files
+      const views = []; // every row of the tree: {box, mine} -- mine = the folders its tick stands for
+      const summary = el('span', { className: 'srw-release-date' });
       const show = () => {
-        const on = boxes.filter((b) => b.box.checked);
-        count.textContent = `${on.length} of ${boxes.length} folders, ${on.reduce((n, b) => n + b.f.scenes, 0)} file(s)`;
+        views.forEach(({ box, mine }) => {
+          const on = mine.filter((l) => l.on).length;
+          box.checked = on === mine.length;
+          box.indeterminate = on > 0 && on < mine.length;
+        });
+        const on = leaves.filter((l) => l.on);
+        summary.textContent = `${on.length} of ${leaves.length} folders, ${on.reduce((n, l) => n + l.scenes, 0)} file(s)`;
       };
-      function save() { keepSkipped(s.root, boxes.filter((b) => !b.box.checked).map((b) => b.f.name)); show(); }
-      const setAll = (value) => { boxes.forEach((b) => { b.box.checked = value; }); save(); };
-      chosenFolders[s.root] = () => (boxes.every((b) => b.box.checked) ? null : boxes.filter((b) => b.box.checked).map((b) => b.f.name));
+      const row = (label, mine, toggle, extra) => {
+        const box = el('input', { type: 'checkbox' });
+        box.addEventListener('change', () => {
+          mine.forEach((l) => { l.on = box.checked; });
+          keepSkipped(s.root, leaves.filter((l) => !l.on).map((l) => l.dir));
+          show();
+        });
+        views.push({ box, mine });
+        return el('div', { className: 'srw-tree-row' }, [toggle || el('span', { className: 'srw-tree-toggle' }),
+          el('label', {}, [box, ` ${label}`]), extra || el('span', { className: 'srw-release-date', textContent: `${mine.reduce((n, l) => n + l.scenes, 0)}` })]);
+      };
+      // returns {node: <li>, mine} of one folder; `label` / `extra` only for the source itself
+      const build = (node, label, extra) => {
+        const own = node.own ? [node.own] : [];
+        if (node.own) leaves.push(node.own);
+        if (!node.kids.size) return { node: el('li', {}, [row(label, own, null, extra)]), mine: own };
+        const kids = [...node.kids.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })).map((k) => build(k, k.name));
+        if (node.own) kids.unshift({ node: el('li', {}, [row('(files directly in this folder)', own)]), mine: own });
+        const mine = [...own, ...kids.slice(node.own ? 1 : 0).flatMap((k) => k.mine)];
+        const key = `${s.root}\n${node.path}`;
+        const list = el('ul', {}, kids.map((k) => k.node));
+        const toggle = el('button', { type: 'button', className: 'srw-tree-toggle' });
+        const draw = () => {
+          const open = openNodes.has(key);
+          list.style.display = open ? '' : 'none';
+          toggle.textContent = open ? '▾' : '▸';
+          toggle.setAttribute('aria-expanded', String(open));
+          toggle.title = open ? 'Close' : 'Open';
+        };
+        toggle.addEventListener('click', () => { if (openNodes.has(key)) openNodes.delete(key); else openNodes.add(key); draw(); });
+        draw();
+        return { node: el('li', {}, [row(label, mine, toggle, extra), list]), mine };
+      };
+      const tree = build(top, 'All folders', summary);
+      chosenFolders[s.root] = () => (leaves.every((l) => l.on) ? null : leaves.filter((l) => l.on).map((l) => l.dir));
       show();
-      return el('div', { className: 'srw-import-folders' }, [
-        el('div', { className: 'srw-toolbar' }, [
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'All', onClick: () => setAll(true) }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'None', onClick: () => setAll(false) }),
-          count,
-        ]),
-        el('div', { className: 'srw-import-folder-list' }, boxes.map((b) => b.node)),
-      ]);
+      return el('div', { className: 'srw-import-folders' }, [el('ul', { className: 'srw-tree' }, [tree.node])]);
     }
 
     // Add folder (v0.226.0): browse Stash's own folder tree (the picker of Maintenance's library scope), dry run, then add.
@@ -2217,7 +2261,7 @@
       ];
       // (replaceChildren / append turn a null into the text "null": the lists are filtered)
       resultSlot.replaceChildren(...[
-        el('h4', { textContent: `${root}${r.folders ? ` (${r.folders.length} folder(s): ${r.folders.map((f) => f || 'direct files').join(', ')})` : ''} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
+        el('h4', { textContent: `${root}${r.folders ? ` (${r.folders.length} folder(s))` : ''} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
         hint,
         note ? el('p', { className: 'srw-hint', textContent: note }) : null,
         r.review_waiting ? el('p', { className: 'srw-hint', textContent: `${r.review_waiting} scene(s) tagged "Review: Identify Scene" wait in Maintenance > Review and are not analysed here.` }) : null,
@@ -2331,9 +2375,9 @@
       // The scene is in a Group already (v0.270.10): that Group IS the film -- a second one must not be made. One Group: it gets the entry as
       // its link and the import takes the file as its scene; several: they have to be sorted out in Stash first.
       const filmGroups = x.film_groups || [];
-      const useGroupBtn = shortFile && x.provider === 'theporndb' && filmGroups.length === 1 ? el('button', {
-        className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Use the group "${filmGroups[0].name}" as the film`,
-        title: 'Adds the ThePornDB entry to the group as its link and fills the fields the group lacks (nothing that is set changes); then only this file is checked again',
+      const useGroupBtn = shortFile && x.provider === 'theporndb' && filmGroups.length === 1 ? window.SRW.iconButton('button', ['faLayerGroup', 'faCheck'], `Use the group "${filmGroups[0].name}" as the film`, {
+        className: 'srw-btn srw-btn-sm srw-btn-primary',
+        title: `Use the group "${filmGroups[0].name}" as the film: adds the ThePornDB entry to the group as its link and fills the fields the group lacks (nothing that is set changes); then only this file is checked again`,
         onClick: (e) => confirmInline(e.currentTarget, `The file is already a scene of the group "${filmGroups[0].name}" (${filmGroups[0].scenes || '?'} scene(s)). Link that group to the ThePornDB entry of this file, so the import takes the file as a scene of that film?`, async () => {
           rowStatus.textContent = ' linking…';
           const r = await window.SRW.runOp('movies_link_tpdb', { group_id: filmGroups[0].id, tpdb_scene_id: x.provider_id });
@@ -2345,15 +2389,15 @@
       const manyGroups = filmGroups.length > 1 ? el('span', { className: 'srw-history-category',
         textContent: `in ${filmGroups.length} groups (${filmGroups.map((g) => `"${g.name}" ${g.id}`).join(', ')}) -- a film scene belongs to one group; remove it from the wrong one in Stash`,
         title: 'The import takes a scene as a film scene only when it is in exactly one group' }) : null;
-      const entryBtn = shortFile && !filmGroups.length && x.provider === 'theporndb' && x.provider_id ? el('button', {
-        className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Make a movie from this entry',
-        title: 'The ThePornDB entry of this file is the whole film: the Group is created from it (name, date, length, studio, cover, link) and this file becomes a scene of it',
+      const entryBtn = shortFile && !filmGroups.length && x.provider === 'theporndb' && x.provider_id ? window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Make a movie from this entry', {
+        className: 'srw-btn srw-btn-sm srw-btn-primary',
+        title: 'Make a movie from this entry: the ThePornDB entry of this file is the whole film: the Group is created from it (name, date, length, studio, cover, link) and this file becomes a scene of it',
         onClick: (e) => confirmInline(e.currentTarget, `Create the group "${x.title}" from the ThePornDB entry of this file and put the file in it as a scene of the film?`,
           () => { tpdbPanel.replaceChildren(); return doCreate({ tpdb_scene_id: x.provider_id }); }),
       }) : null;
-      const tpdbBtn = shortFile && !filmGroups.length && x.provider_id ? el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Find the film among the ThePornDB movies…',
-        title: 'The provider entry is the whole film and this file is one scene of it: search the movie at ThePornDB and create its Group',
+      const tpdbBtn = shortFile && !filmGroups.length && x.provider_id ? window.SRW.iconButton('button', ['faFilm', 'faMagnifyingGlass'], 'Find the film among the ThePornDB movies…', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Find the film among the ThePornDB movies: the provider entry is the whole film and this file is one scene of it: search the movie at ThePornDB and create its Group',
         onClick: () => {
           if (tpdbPanel.childNodes.length) { tpdbPanel.replaceChildren(); return; }
           tpdbPanel.replaceChildren(el('span', {}, [tpdbInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: tpdbSearch }), tpdbStatus]), tpdbResults);
@@ -2389,8 +2433,8 @@
       const deleteTools = x.preview_hint && !(x.film_groups || []).length ? [
         el('span', { className: 'srw-history-category', textContent: x.preview_hint }),
         el('button', {
-          className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Delete this file',
-          title: 'The file goes to the recycle bin and its Stash scene is removed (a backup of the scene is saved first)',
+          className: 'srw-btn srw-btn-sm srw-btn-danger srw-btn-dismiss', textContent: 'Delete',
+          title: 'Delete this file: it goes to the recycle bin and its Stash scene is removed (a backup of the scene is saved first)',
           onClick: (e) => confirmInline(e.currentTarget, `Delete "${x.path.split('/').pop()}"? The file goes to the recycle bin, the Stash scene "${x.title}" is removed (a backup of the scene data is saved).`, async () => {
             rowStatus.textContent = ' deleting…';
             const res = await window.SRW.runOp('import_discard', { root, scene_id: x.scene_id });
@@ -2400,6 +2444,7 @@
           }),
         }),
       ] : [];
+      order(useGroupBtn, 10); order(entryBtn, 10); order(makeBtn, 40); order(tpdbBtn, 42); order(identBtn, 50); order(parkBtn, 55);
       return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'), ...deleteTools, useGroupBtn, manyGroups, entryBtn, tpdbBtn, makeBtn, identBtn, parkBtn, doneSlot, panel, tpdbPanel];
     }
 
@@ -2450,7 +2495,7 @@
         },
       });
       return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'),
-        window.SRW.buildStashLink('group', x.group_id, 'Open group'), btn, panel];
+        window.SRW.buildStashLink('group', x.group_id, 'Open group'), order(btn, 40), panel];
     }
 
     // The provider has this id but cannot confirm the FILE by fingerprint (no fingerprints stored there, or they differ): after looking at it
@@ -2460,8 +2505,8 @@
       const meta = [x.provider_studio, x.provider_date].filter(Boolean).join(', ');
       const writes = x.provider_title ? `${provider} says: "${x.provider_title}"${meta ? ` (${meta})` : ''}. ` : '';
       return el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Import anyway (I checked it)',
-        title: `The check says: ${x.how}. Only if you have looked at the file and it is this scene.`,
+        className: 'srw-btn srw-btn-sm', textContent: 'Import anyway',
+        title: `I checked it. The check says: ${x.how}. Only if you have looked at the file and it is this scene.`,
         onClick: (e) => window.SRW.confirmInline(e.currentTarget,
           `${x.how}. The scene is "${x.title}". ${writes}Import applies the ${provider} title, date, studio and performers of the id this scene carries now -- they REPLACE what the scene has (a copy of the current data is saved first) -- and moves the file. Only if that id is the right one.`
           + (/older than/.test(x.how) ? ' A file older than the release can be another release of the scene or another scene.' : ''),
@@ -2510,9 +2555,9 @@
         });
       };
       return [
-        window.SRW.iconButton('button', 'faCodeCompare', 'Compare both files', { className: 'srw-btn srw-btn-sm', title: 'Compare: this file and the library scene side by side', onClick: compare }),
-        run('faTrash', 'Keep the library file', 'keep', 'this file goes to the recycle bin, the library scene stays as it is'),
-        run('faRightLeft', 'Replace the library file', 'replace', 'the library scene keeps its id, data and history and gets this file; the old one goes to the recycle bin'),
+        order(window.SRW.iconButton('button', 'faCodeCompare', 'Compare both files', { className: 'srw-btn srw-btn-sm', title: 'Compare: this file and the library scene side by side', onClick: compare }), 30),
+        order(run('faTrash', 'Keep the library file', 'keep', 'this file goes to the recycle bin, the library scene stays as it is'), 35),
+        order(run('faRightLeft', 'Replace the library file', 'replace', 'the library scene keeps its id, data and history and gets this file; the old one goes to the recycle bin'), 36),
       ];
     }
 
@@ -2591,8 +2636,8 @@
             }),
           }));
       };
-      return [window.SRW.iconButton('button', 'faCodeCompare', 'Compare with the other files of this film', {
-        className: 'srw-btn srw-btn-sm', title: 'This file next to the other file(s) of its group: resolution, codec, bit rate, size, length', onClick: show }), panel];
+      return [order(window.SRW.iconButton('button', 'faCodeCompare', 'Compare with the other files of this film', {
+        className: 'srw-btn srw-btn-sm', title: 'This file next to the other file(s) of its group: resolution, codec, bit rate, size, length', onClick: show }), 30), panel];
     }
 
     // "Check this file again" (v0.270.12): after something changed outside this page (a Group, a link, a tag), one file is looked at anew
@@ -2612,20 +2657,23 @@
 
     function itemRow(x, kind, root) {
       const rowStatus = el('span', { className: 'srw-key-status' });
-      const sugSlot = el('ul', { className: 'srw-release-list' });
+      const sugSlot = el('ul', { className: 'srw-release-list srw-rr-slot' });
+      // the folder only when the title is the file name already
+      const file = x.path.split('/').pop();
+      const named = x.title === file || x.title === file.replace(/\.[a-z0-9]{2,4}$/i, '');
+      const where = el('span', { className: 'srw-import-where', title: x.path, textContent: named ? short(x.path.slice(0, -file.length - 1)) : short(x.path) });
       const parts = [
         el('a', { className: 'srw-release-title', href: `/scenes/${x.scene_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: x.title }),
-        x.vr ? el('span', { className: 'srw-history-category', textContent: 'VR' }) : null,
-        el('div', { className: 'srw-review-box' }, [
-          el('span', { className: 'srw-history-message', textContent: x.new_path ? `${short(x.path)}\n→ ${short(x.new_path)}` : short(x.path) }),
-        ]),
+        x.vr ? el('span', { className: 'srw-history-category srw-film-class', textContent: 'VR' }) : null,
+        where,
         howText(x),
-        x.file_id ? recheckButton(x, rowStatus, root) : null,
+        x.new_path ? el('span', { className: 'srw-import-target', textContent: `→ ${short(x.new_path)}` }) : null,
+        x.file_id ? order(recheckButton(x, rowStatus, root), 80) : null,
         x.file_id ? rowStatus : null,
         ...(x.file_id && (x.kind === 'unknown' || x.kind === 'review' || x.kind === 'movie') ? groupCompareTools(x, rowStatus, root) : []),
       ];
       if (x.kind === 'ready' || x.kind === 'identify' || x.kind === 'movie') {
-        parts.push(el('button', {
+        parts.push(order(el('button', {
           className: 'srw-btn srw-btn-sm', textContent: 'Import',
           onClick: async (e) => {
             e.target.disabled = true; rowStatus.textContent = ' working…';
@@ -2634,19 +2682,19 @@
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : ' done';
             if (!r.error && (!failed || failed.reason === 'not in this folder any more')) afterImport(root, r); else e.target.disabled = false;
           },
-        }), rowStatus);
+        }), 10), rowStatus);
       }
       if (x.held_id && x.kind === 'review') parts.push(...heldTools(x, rowStatus, root));
       if (x.provider_id && (x.kind === 'identify' || (x.kind === 'review' && x.matched))) {
-        parts.push(el('button', {
+        parts.push(order(el('button', {
           className: 'srw-btn srw-btn-sm', textContent: 'Wrong match', title: 'This is not the file\'s scene: never offer it for this file again (nothing in Stash changes)',
           onClick: () => wrongMatch(x, rowStatus),
-        }), x.kind === 'identify' ? null : rowStatus);
+        }), 20), x.kind === 'identify' ? null : rowStatus);
       }
-      if (x.rejected && x.kind === 'unknown') parts.push(undoRejectButton(x, rowStatus));
+      if (x.rejected && x.kind === 'unknown') parts.push(order(undoRejectButton(x, rowStatus), 20));
       if (x.kind === 'unknown' || x.kind === 'review') {
         if (x.file_id) {
-          parts.push(el('button', {
+          parts.push(order(el('button', {
             className: 'srw-btn srw-btn-sm', textContent: 'Suggest',
             onClick: async (e) => {
               e.target.disabled = true; window.SRW.setBusy(rowStatus, 'searching…');
@@ -2657,13 +2705,22 @@
               rowStatus.textContent = s.candidates.length ? ` searched "${s.query}"` : ` nothing found for "${s.query}"`;
               sugSlot.replaceChildren(...s.candidates.map((c) => candidateRow(x, c, rowStatus)));
             },
-          }), rowStatus);
+          }), 10), rowStatus);
         }
         parts.push(sugSlot);
-        if (x.can_trust) parts.push(trustButton(x, rowStatus, root));
+        if (x.can_trust) parts.push(order(trustButton(x, rowStatus, root), 12));
         if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? tpdbTools(x, rowStatus, root) : []) : manualTools(x, rowStatus, root)));
       }
-      return el('li', { className: 'srw-release-item' }, parts);
+      // The shared row layout (v0.272.1): text on the left, the buttons in one column on the right in a fixed order; what they open
+      // (search panels, suggestions) spans the row below.
+      const below = parts.filter((p) => p && (p === sugSlot || p.classList.contains('srw-manual-search-panel')));
+      const li = el('li', { className: 'srw-release-item' }, parts.filter((p) => p && !below.includes(p)));
+      window.SRW.arrangeReleaseRow(li, null);
+      const actions = li.querySelector('.srw-rr-actions');
+      const place = (n) => Number(n.dataset.srwOrder || (n.classList.contains('srw-play-link') ? 0 : n.classList.contains('srw-btn-danger') ? 90 : 50));
+      [...actions.children].sort((m, n) => place(m) - place(n)).forEach((n) => actions.appendChild(n));
+      below.forEach((p) => li.appendChild(p));
+      return li;
     }
 
     function group(label, items, kind, root, hint) {
