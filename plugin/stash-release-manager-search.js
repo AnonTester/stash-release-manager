@@ -68,9 +68,8 @@
 
     container.appendChild(el('p', {
       className: 'srw-hint',
-      textContent: 'Find a Performer, Studio, or Scene that isn’t on the watchlist yet — against '
-        + 'whichever metadata provider you pick here, not just whichever one Whisparr itself is '
-        + 'configured against. Adding a Performer/Studio puts it on the watchlist (the eye) or, with Settings > Watchlist source = Favorites, '
+      textContent: 'Search a stash-box (StashDB, ThePornDB, ...) for a performer, studio, scene or movie you do not follow yet. '
+        + 'Titles and pictures open that provider\'s website (marked with its name and ↗); a scene you already have opens in your Stash. Adding a Performer/Studio puts it on the watchlist (the eye) or, with Settings > Watchlist source = Favorites, '
         + 'stars it in Stash (the heart) -- the same way tagging or starring it in Stash directly would.',
     }));
 
@@ -630,6 +629,14 @@
       updateToggles();
       renderResults(Array.isArray(v.response.results) ? v.response.results : [], v.response.total);
       resultsArea.prepend(window.SRW.keptNote(lastSearch.at));
+    }
+    // "Find ..." from Home / the jump-to palette (UI v2): /discover/find?q=<name> searches for that name at once.
+    const asked = new URLSearchParams(window.location.search).get('q');
+    if (asked && asked.trim()) {
+      termInput.value = asked.trim();
+      if (!['performers', 'studios'].includes(type)) { type = 'performers'; updateToggles(); }
+      termInput.dispatchEvent(new Event('input'));
+      runSearch();
     }
   }
 

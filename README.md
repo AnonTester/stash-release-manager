@@ -7,13 +7,13 @@ A self-hosted add-on for [Stash](https://github.com/stashapp/stash): it watches 
 Two parts:
 
 * **sidecar** (`api/`, Docker): database, provider lookups (StashDB, ThePornDB), indexer search, download client hand-off, import and clean-up.
-* **plugin** (`plugin/`): the pages inside Stash (Releases, Activity, Maintenance, Settings ...).
+* **plugin** (`plugin/`): the pages inside Stash (Home, Discover, Queue, Following, Library, Settings).
 
 New here? [FIRST_STEPS.md](FIRST_STEPS.md) walks from an empty installation to the first download, with screenshots. See [INSTALL.md](INSTALL.md) for installation, the first-start setup guide, running Stash behind an HTTPS reverse proxy (Nginx Proxy Manager, Authelia), moving to another machine and updating.
 
 Requirements: Docker with Compose v2, Stash, a StashDB account, a search backend (Prowlarr or Newznab indexers) and a download client (SABnzbd; qBittorrent is supported but less tested). Whisparr is optional.
 
-Status: used daily by its author, but expect rough edges. Torrent support and further metadata providers need more testing. Use at your own risk; make backups of your library and database first (Settings > General > Backup & move).
+Status: used daily by its author, but expect rough edges. Torrent support and further metadata providers need more testing. Use at your own risk; make backups of your library and database first (Settings > Data & Backup).
 
 This project contains no media and no explicit content; it only manages metadata and files you already have the right to hold. You are responsible for following the law and the terms of the services you connect.
 

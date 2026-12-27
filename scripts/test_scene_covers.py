@@ -1,5 +1,7 @@
 """Scene covers (v0.254.0), performer pictures and studio logos (v0.256.0): in Stash -> Stash's picture and no cached copy; otherwise the
 stash-box picture, fetched once, scaled and cached."""
+import atexit
+import shutil
 import base64
 import os
 import sys
@@ -16,6 +18,7 @@ def check(name, cond):
     if not cond: fails.append(name)
 
 tmp = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, tmp, True)  # test files can be large, /tmp is a RAM disk
 db = dbmod.Database(os.path.join(tmp, "t.sqlite3")) if hasattr(dbmod, "Database") else dbmod.DB(os.path.join(tmp, "t.sqlite3"))
 db.init() if hasattr(db, "init") else None
 

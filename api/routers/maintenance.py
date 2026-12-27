@@ -58,14 +58,16 @@ _fix_wrong_download = None
 
 _upgrade_search = None
 _cutoff_resolution = None
+_recycle = None
 
 
 def init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job=None, fix_wrong_download=None,
                             upgrade_search=None, cutoff_resolution=None, get_provider_client=None, to_local=None,
-                            organizer_factory=None, importer_factory=None, movies_factory=None, duration_job=None, readd=None, library_check_job=None):
+                            organizer_factory=None, importer_factory=None, movies_factory=None, duration_job=None, readd=None, library_check_job=None, recycle=None):
     global _db, _get_stash_client, _get_stashdb_client, _vr_job, _fix_wrong_download
     global _upgrade_search, _cutoff_resolution, _get_provider_client, _to_local, _organizer, _importer, _movies
-    global _duration_job, _readd, _library_check_job
+    global _duration_job, _readd, _library_check_job, _recycle
+    _recycle = recycle
     _duration_job, _readd, _library_check_job = duration_job, readd, library_check_job
     _importer = importer_factory
     _movies = movies_factory
@@ -110,6 +112,12 @@ def upgrades_refresh():
     from routers.settings import get_setting_value
     return upgrades.refresh_candidates(_db, _get_stash_client(), lambda k, d: get_setting_value(_db, k, d),
                                        _cutoff_resolution() if _cutoff_resolution else None)
+
+
+@router.post("/upgrades/finish-replacements")
+def upgrades_finish_replacements():
+    """Retires the old files of finished upgrades that are still in their scene (upgrades.finish_replacements(), v0.273.4)."""
+    return upgrades.finish_replacements(_db, _get_stash_client(), _to_local, _recycle)
 
 
 @router.post("/upgrades/{cand_id}/search")
@@ -875,12 +883,12 @@ def slow_counts():
     out = {}
     for key, count in (
         ("performers", lambda: len([p for p in _movies().performers_without_scenes() if not p["on_watchlist"]])),
-        ("unidentified", lambda: len(compare_router._compare().unidentified_list()["scenes"])),
+        ("unidentified", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s.get("has"))),
         # Movies & groups: the videos in the movie folders that are in no group yet (v0.241.8), from the kept list of that page. (Compare groups is
         # a tab of that page since v0.242.0; its number is in the tab.)
         ("movies", lambda: len(kept_lists.get(_db, "movies_no_group", lambda: _movies().videos_without_group())[0])),
         # Untitled & unorganized (v0.248.0): untitled scenes without an id (from the kept Unidentified list) + scenes with an id that are not Organized
-        ("untitled", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s["title"])
+        ("untitled", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s["title"] and not s.get("has"))
          + len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
     ):
         try:

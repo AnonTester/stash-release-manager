@@ -58,7 +58,7 @@ query($id: ID!) { findScene(id: $id) { id images { url } } }
 """
 
 FIND_SCENE_FINGERPRINTS_QUERY = """
-query($id: ID!) { findScene(id: $id) { id fingerprints { hash algorithm } } }
+query($id: ID!) { findScene(id: $id) { id fingerprints { hash algorithm duration } } }
 """
 
 # Backs file_naming.py's naming tokens (Milestone 2, 2026-09-17) --

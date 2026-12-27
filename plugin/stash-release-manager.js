@@ -14,35 +14,18 @@
   let mountToken = 0;
 
   async function pluginPageMount(route) {
-    // /plugins/stash-release-manager              -> releases list
-    // /plugins/stash-release-manager/activity     -> download/import activity
-    // /plugins/stash-release-manager/search       -> ad-hoc provider search
-    // /plugins/stash-release-manager/maintenance  -> library check / bulk correction
-    // /plugins/stash-release-manager/watchlist    -> watched studios/performers
-    // /plugins/stash-release-manager/settings     -> settings
+    // UI v2: the shell (stash-release-manager-shell.js) maps the address to a destination and a view and mounts the page module for it:
+    //   /plugins/stash-release-manager                Home
+    //   .../discover  .../queue[/stage]  .../following[/view]  .../library[/tool]  .../settings  .../setup
+    //   old addresses (/activity /history /search /watchlist /maintenance/...) still work and are rewritten to the new ones.
     const myToken = ++mountToken;
     let container = document.querySelector('#srw-plugin-root');
     if (!container) {
       container = await createPluginRoot();
       if (myToken !== mountToken) { container.remove(); return; } // superseded
     }
-    if (route.subpath === '/settings') {
-      window.SRW_Settings.render(container);
-    } else if (route.subpath === '/setup') {
-      window.SRW_Settings.renderSetup(container);
-    } else if (route.subpath === '/watchlist') {
-      window.SRW_Settings.renderWatchlistPage(container);
-    } else if (route.subpath === '/maintenance' || route.subpath.startsWith('/maintenance/')) {
-      window.SRW_Maintenance.render(container);
-    } else if (route.subpath === '/search') {
-      window.SRW_Search.render(container);
-    } else if (route.subpath === '/activity') {
-      window.SRW_Activity.render(container);
-    } else if (route.subpath === '/history') {
-      window.SRW_History.render(container);
-    } else {
-      window.SRW_Releases.render(container);
-    }
+    window.SRW_Shell.observeLinks(container);
+    await window.SRW_Shell.mount(container, route);
   }
 
   async function createPluginRoot() {
@@ -79,6 +62,7 @@
     }
     document.getElementById('srw-plugin-root')?.remove();
     window.SRW_EntityPanel.injectPanel(route);
+    if (window.SRW_ScenePanel) window.SRW_ScenePanel.inject(route);
   }
 
   function init() {

@@ -238,7 +238,12 @@ def _apply_permissions(target_path, set_permissions, chmod_folder, chown_group):
         logger.warning("_apply_permissions: couldn't set permissions/group on %s: %s", target_path, e)
 
 
-def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path):
+# Set by main.py: called as hook(original_path, recycled_path, info) after every file went to the recycle bin, so the bin knows where a file came
+# from and the Settings page can put it back (recycle_bin.record / restore, v0.274.0).
+recycle_record_hook = None
+
+
+def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path, info=None):
     """Moves whatever's already at `target_path` into the recycle bin
     instead of letting `_move_file()` below silently overwrite/destroy
     it (`os.link()` fails with `FileExistsError` when the target
@@ -253,7 +258,7 @@ def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path):
     the bin -- see recycle_bin.py's own cleanup job for when these
     actually get deleted for good."""
     if not os.path.exists(target_path):
-        return
+        return None
     root = recycle_bin.recycle_bin_root(local_media_mount, recycle_bin_path)
     os.makedirs(root, exist_ok=True)
     dest = os.path.join(root, f"{os.path.basename(target_path)}.{int(time.time())}")
@@ -264,6 +269,12 @@ def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path):
         pass
     logger.warning("_recycle_existing_target: %s already existed -- moved it to the recycle bin (%s) "
                     "before replacing it", target_path, dest)
+    if recycle_record_hook is not None:
+        try:
+            recycle_record_hook(target_path, dest, info or {})
+        except Exception:
+            logger.exception("recycle record for %s could not be written (the file is in the bin all the same)", dest)
+    return dest
 
 
 def _cleanup_source_dir(output_path, root=None):

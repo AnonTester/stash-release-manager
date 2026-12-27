@@ -1,8 +1,11 @@
 """Tests (v0.245.0): the Convert page's candidate list, job flow and file swap (api/convert.py) with a FAKED Stash and throwaway folders.
 Run: venv/bin/python scripts/test_convert.py"""
+import atexit
+import shutil
 import os, sys, tempfile, threading
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)  # test files can be large, /tmp is a RAM disk
 os.environ["DATA_DIR"] = TMP
 import convert
 import history

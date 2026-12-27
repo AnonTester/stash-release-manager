@@ -1,5 +1,7 @@
 """Tests (v0.250.9): the reason shown for a finished download whose file the import cannot find.
 Run:  venv/bin/python scripts/test_source_missing_message.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -14,6 +16,7 @@ def check(name, cond):  # noqa: E302
 
 err = FileNotFoundError("no video file found under /x")
 d = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, d, True)  # test files can be large, /tmp is a RAM disk
 check("a folder that exists keeps the plain message", fi.source_missing_message(err, d, "/client/path") == str(err))
 msg = fi.source_missing_message(err, "/downloads/complete/srm/Release", "/downloads/complete/srm/Release")
 check("a missing folder says so and names both paths", "does not exist in the sidecar" in msg and msg.count("/downloads/complete/srm/Release") == 2)

@@ -32,6 +32,7 @@
     const { view: logView, group: logGroup, summary: logSummary } = buildLogSection();
     const imported = el('div');
     await renderImported(imported);
+    if (!container.isConnected) return; // another page was opened meanwhile
     // The two sections are tabs (v0.103.1), like on Activity and Releases: [Log (n)] [Imported (n)].
     logGroup.open = true;
     logGroup.classList.add('srw-panel-flat');
@@ -62,15 +63,25 @@
     const group = el('details', { className: 'srw-date-group' }, [summary]);
     window.SRW.rememberOpen(group, 'history:log', true);
 
-    const levelSelect = select([['', 'All levels'], ['error', 'Errors'], ['warning', 'Warnings'], ['info', 'Info']]);
-    const kindSelect = select([['', 'Scenes + system'], ['history', 'Scenes only'], ['event', 'System only']]);
-    const categorySelect = select([['', 'All categories']]);
-    const knownCategories = new Set();
-    const controls = el('div', { className: 'srw-toolbar' }, [levelSelect, kindSelect, categorySelect]);
-    group.appendChild(controls);
+    // Level, scenes / system and category: behind the funnel with the dates, with a chip per choice like the filters of the other lists (v0.281.2)
+    let categories = [];
+    const CHOICES = () => [
+      ['level', 'Levels', [['', 'All levels'], ['error', 'Errors'], ['warning', 'Warnings'], ['info', 'Info']]],
+      ['kind', 'Scenes or system', [['', 'Scenes + system'], ['history', 'Scenes only'], ['event', 'System only']]],
+      ['category', 'What the entry is about', [['', 'All categories'], ...categories.map((c) => [c, c])]],
+    ];
+    const extraFilters = {
+      nodes: (changed) => CHOICES().map(([key, hint, options]) => window.SRW.buildSelect(
+        options.map(([k, label]) => ({ key: k, label })), () => extra[key], (v) => { extra[key] = v; changed(); }, hint)),
+      describe: (add) => CHOICES().forEach(([key, , options]) => {
+        if (extra[key]) add((options.find(([k]) => k === extra[key]) || [extra[key], extra[key]])[1], () => { extra[key] = ''; });
+      }),
+      clear: () => { extra.level = ''; extra.kind = ''; extra.category = ''; },
+    };
 
     const view = window.SRW.buildFilteredPagedList({
       filters: ['search', 'dates'],
+      extraFilters,
       perPage: 50,
       emptyText: 'Nothing logged yet.',
       fetchPage: async (f, page, perPage) => {
@@ -79,29 +90,16 @@
           date_from: f.dateFrom, date_until: f.dateUntil, page, per_page: perPage,
         });
         if (response.error) return response;
-        (response.categories || []).forEach((c) => {
-          if (knownCategories.has(c)) return;
-          knownCategories.add(c);
-          categorySelect.appendChild(el('option', { value: c, textContent: c }));
-        });
+        categories = response.categories || categories;
         return { total: response.total, items: response.rows };
       },
       renderItems: (items) => el('ul', { className: 'srw-release-list srw-history-list' }, items.map(renderEntry)),
       onTotal: (total, active) => { summary.textContent = `Log — ${total}${active || anyExtra() ? ' (filtered)' : ''}`; },
     });
     const anyExtra = () => Boolean(extra.level || extra.kind || extra.category);
-    [[levelSelect, 'level'], [kindSelect, 'kind'], [categorySelect, 'category']].forEach(([node, key]) => {
-      node.addEventListener('change', () => { extra[key] = node.value; view.reset(); });
-    });
     group.appendChild(view.node);
     view.reset();
     return { view, group, summary };
-  }
-
-  function select(options) {
-    const { el } = window.SRW;
-    return el('select', { className: 'srw-filter-preset-select' },
-      options.map(([value, label]) => el('option', { value, textContent: label })));
   }
 
   function localTime(at) {
@@ -146,13 +144,13 @@
   // "Imported" -- the permanent list, moved from the Activity page
   // (2026-09-28); same section builder as there.
   async function renderImported(slot) {
-    const response = await window.SRW.runOp('releases_query', { statuses: ['imported'], per_page: 0 });
+    const response = (await window.SRW.pageAllows('scenes')) ? await window.SRW.runOp('releases_query', { statuses: ['imported'], per_page: 0 }) : { rows: [] };
     if (response.error) {
       slot.replaceChildren(window.SRW.el('p', { textContent: `Error: ${response.error}` }));
       return;
     }
     // Movies of the Movies wishlist that were imported (v0.128.2) sit in the same list, newest first.
-    const films = await window.SRW.runOp('films_imported').catch(() => ({ rows: [] }));
+    const films = (await window.SRW.pageAllows('movies')) ? await window.SRW.runOp('films_imported').catch(() => ({ rows: [] })) : { rows: [] };
     const section = await window.SRW_Activity.buildSection('Imported', window.SRW.groupByScene(response.rows), {
       emptyText: 'Nothing imported yet.', sortBy: 'imported_at', collapsed: true,
       rememberKey: 'history:Imported', openScene: true,

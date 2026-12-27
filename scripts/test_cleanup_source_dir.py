@@ -1,5 +1,7 @@
 """Tests (v0.263.2): the download folder is cleaned after an import, also when SABnzbd reported the FILE (not the folder) of the job.
 Run:  venv/bin/python scripts/test_cleanup_source_dir.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -14,6 +16,7 @@ def check(name, cond):  # noqa: E302
     if not cond: FAILS.append(name)
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 def job(*parts, files=()):  # noqa: E302
     d = os.path.join(root, *parts); os.makedirs(d, exist_ok=True)
     for f in files: open(os.path.join(d, f), "w").write("x")

@@ -200,7 +200,6 @@
     const { el } = window.SRW;
     const list = el('ul', { className: 'srw-release-list' });
     releases.forEach((r) => {
-      const isTpdb = r.provider !== 'stashdb'; // any provider but StashDB: handled by this sidecar without Whisparr
       const items = [
         // the tick box of the bulk Dismiss bar (first column); a dismissed row gets an empty cell so the columns stay aligned
         selectBox ? (r.status === 'dismissed' ? el('span', { className: 'srw-row-select' }) : selectBox(r)) : null,
@@ -264,16 +263,6 @@
       const searchedWithoutGrab = showSearchStatus && r.status === 'sent_to_whisparr'
         && !r.download_job_id && r.last_search_result;
       const searchActions = searchedWithoutGrab ? window.SRW.buildSearchActions(r, onDone) : null;
-      // ThePornDB releases can be added too since 2026-09-25 -- they
-      // take the Whisparr-free path (handoff.hand_off()); the badge just
-      // shows where the release was found.
-      if (isTpdb) {
-        items.push(el('span', {
-          className: 'srw-release-source',
-          title: `Found via ${window.SRW.providerLabel(r.provider)} -- handled by this sidecar without Whisparr`,
-          textContent: window.SRW.providerLabel(r.provider),
-        }));
-      }
       {
         // Default to "Add to Wishlist" (primary blue) -- annotateLibraryStatus()
         // below patches this to "Search now" (teal) once the batched
@@ -287,20 +276,21 @@
         // stopped describing what the button does; Whisparr is still
         // registered with for bookkeeping, but that's an implementation
         // detail, not the user-facing action.
-        const addOnly = el('button', {
-          className: 'srw-btn srw-whisparr-add-only', textContent: 'Add',
+        const addOnly = window.SRW.iconButton('button', 'faPlus', 'Add', {
+          className: 'srw-btn srw-whisparr-add-only',
           title: 'Put it on the wishlist without searching now -- the scheduled search finds it later',
         });
         addOnly.addEventListener('click', () => window.SRW.confirmInline(addOnly,
           `Add "${r.title || r.scene_stashdb_id}" to your wishlist? It is searched by the schedule, not right now.`,
           () => doHandoff(r, onDone, showSearchStatus, false)));
         items.push(addOnly);
-        items.push(el('button', {
+        const addSearch = window.SRW.iconButton('button', ['faPlus', 'faMagnifyingGlass'], 'Add + search', {
           className: 'srw-btn srw-btn-primary srw-whisparr-action',
-          textContent: 'Add + search',
           title: 'Put it on the wishlist and search the indexers right now',
-          onClick: (e) => confirmHandoff(r, onDone, e.currentTarget.textContent, showSearchStatus, e.currentTarget),
-        }));
+          onClick: (e) => confirmHandoff(r, onDone, e.currentTarget.dataset.action === 'search' ? 'Search now' : 'Add + search', showSearchStatus, e.currentTarget),
+        });
+        addSearch.dataset.action = 'add';
+        items.push(addSearch);
       }
       if (searchActions) items.push(searchActions);
       items.push(el('button', {
@@ -383,6 +373,7 @@
       window.SRW.rowMeta(li).appendChild(badge);
       window.SRW.addOpenSceneLink(li, (release && release.provider) || 'stashdb', (release && release.scene_stashdb_id) || li.dataset.sceneId);
     }
+    if (info.maybe_scene_id && !info.in_library) window.SRW.rowMeta(li).appendChild(window.SRW.maybeOwnedBadge(info.maybe_scene_id));
     // Whichever of these is true, it's decided from the same batched
     // check the caller already ran -- see routers/releases.py's
     // library_status() docstring for why this needs a live Whisparr
@@ -420,7 +411,7 @@
       }));
     } else if (info.whisparr_exists && actionBtn) {
       if (onWishlist) {
-        actionBtn.textContent = 'Search now';
+        window.SRW.setRowAction(actionBtn, 'search');
         actionBtn.classList.remove('srw-btn-primary');
         actionBtn.classList.add('srw-btn-whisparr');
       } else {
@@ -1382,7 +1373,9 @@
     if (window.SRW_GroupPanel) window.SRW_GroupPanel.clear();
     if (route.type === 'group') { if (window.SRW_GroupPanel && await window.SRW.scopeAllows('movies')) window.SRW_GroupPanel.inject(route); return; }
     if (route.type !== 'studio' && route.type !== 'performer') return;
-    if (!(await window.SRW.scopeAllows('scenes'))) return; // Settings > Content: movies only -- the scene releases tab is not offered (the watch button above stays)
+    const scenesOn = await window.SRW.scopeAllows('scenes');
+    const moviesOn = route.type === 'studio' && await window.SRW.scopeAllows('movies'); // movies: by studio only (v0.279.0)
+    if (!scenesOn && !moviesOn) return; // Settings > Content (the watch button above stays)
     // Must resolve before any release row builds a scene link (sceneUrl()
     // reads this cache synchronously) -- see core.js's own comment. Note
     // this panel today only ever injects for a StashDB/ThePornDB-linked
@@ -1416,15 +1409,17 @@
     document.getElementById(PANEL_ID)?.remove();
     document.querySelectorAll('.srw-backlog-panel').forEach((n) => n.remove());
     document.getElementById(SUBSTUDIO_PANEL_ID)?.remove();
+    const movieStudio = moviesOn && window.SRW_Films ? info.ids.find((e) => e.provider === 'theporndb') : null;
+    if (!scenesOn && !movieStudio) return;
     // Studio pages only: the sub-studio checklist sits below the Backlog panel.
-    const subPanel = route.type === 'studio' ? buildSubStudiosPanel(info.ids, info.name) : null;
-    const backlogPanels = info.ids.map((entry) => buildBacklogPanel(route.type, entry, info.name, route.id)).filter(Boolean);
+    const subPanel = scenesOn && route.type === 'studio' ? buildSubStudiosPanel(info.ids, info.name) : null;
+    const backlogPanels = scenesOn ? info.ids.map((entry) => buildBacklogPanel(route.type, entry, info.name, route.id)).filter(Boolean) : [];
     // "New releases" first, the deliberately-secondary opt-in Backlog panel below it, the sub-studio checklist last.
-    const panel = buildPanel(route.type, info.ids, info.name);
+    const panel = scenesOn ? buildPanel(route.type, info.ids, info.name) : null;
     const tabLink = document.querySelector('a[id^="performer-tabs-tab-"], a[id^="studio-tabs-tab-"]');
     const nav = tabLink && tabLink.closest('.nav-tabs');
     if (nav) {
-      mountReleasesTab(nav, mount, [panel, ...backlogPanels, subPanel]);
+      mountReleasesTab(nav, mount, [panel, ...backlogPanels, subPanel], { movies: movieStudio ? () => window.SRW_Films.buildStudioCatalog(movieStudio.stashId, route.id) : null });
     } else {
       // Stash's tab strip not found (changed markup?) -- fall back to the old placement above the tabs.
       [subPanel, ...backlogPanels.slice().reverse(), panel].forEach((p) => { if (p) mount.prepend(p); });
@@ -1454,8 +1449,10 @@
       real.forEach((p) => { p.hidden = false; });
     }
     real.forEach((p) => pane.appendChild(p));
+    if (opts.movies) addMoviesSide(pane, real.length > 0, opts.movies);
     nav.appendChild(tab);
     content.appendChild(pane);
+    if (window.SRW_Shell) window.SRW_Shell.observeLinks(pane); // UI v2: the links of this tab say where they go (Stash / which stash-box)
     let stashActive = [];
     const stashPanes = () => [...content.children].filter((c) => c !== pane);
     function show() {
@@ -1484,6 +1481,24 @@
     tab.addEventListener('click', (e) => { e.preventDefault(); show(); });
     nav.addEventListener('click', (e) => { const l = e.target.closest('.nav-link'); if (l && l !== tab) { clearHash(); hide(); } }, true);
     if (location.hash === `#${tabHash}`) show();
+  }
+
+  // Scenes | Movies inside the studio's Releases tab (v0.279.0). The movie side is built the first time it is opened.
+  function addMoviesSide(pane, hasScenes, build) {
+    const { el } = window.SRW;
+    const scenes = el('div', {}, [...pane.childNodes]);
+    const movies = el('div', { hidden: true });
+    pane.append(scenes, movies);
+    let built = false;
+    const buttons = [['scenes', 'Scenes'], ['movies', 'Movies']].map(([k, label]) => el('button', { type: 'button', className: 'srw-kind', textContent: label, onClick: () => show(k) }));
+    function show(k) {
+      if (k === 'movies' && !built) { built = true; movies.appendChild(build()); }
+      scenes.hidden = k !== 'scenes';
+      movies.hidden = k !== 'movies';
+      buttons.forEach((b, i) => b.classList.toggle('active', (i === 0) === (k === 'scenes')));
+    }
+    if (hasScenes) pane.prepend(el('div', { className: 'srw-kind-switch' }, buttons));
+    show(hasScenes ? 'scenes' : 'movies');
   }
 
   window.SRW_EntityPanel = { injectPanel, mountTab: mountReleasesTab };

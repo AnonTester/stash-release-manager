@@ -10,7 +10,7 @@ Open **Release Manager** from the box icon in Stash's top bar (next to *Statisti
 
 ![Releases page](docs/img/01-releases-calendar.jpg)
 
-1. The pages of the plugin: **Releases** (what is new and what is on your wishlist), **Activity** (what is being downloaded, stuck or needs a decision), **History** (a log of everything the plugin did), **Search** (find a performer, studio or scene), **Watchlist**, **Maintenance** (library tools), **Settings**.
+1. The pages of the plugin (since 0.275.0): **Home** (what needs you, what is running, what is new), **Discover** (new releases and the back catalogue, calendar or list), **Queue** (every release by stage: Wanted, Downloading, Review, Stuck, Import failed, File missing, Imported, Dismissed, Log), **Following** (your watchlist and *Find & add* on the stash-boxes), **Library** (the tools for files you already have; formerly *Maintenance*), **Settings**. *Jump to…* (Ctrl+K) opens any page, tool or setting by name. Older names in this guide: Releases = Discover, Activity and History = Queue, Search and Watchlist = Following, Maintenance = Library. Links say where they go: a *Stash* label opens your own Stash, a provider label (e.g. *StashDB ↗*) opens that stash-box in a new tab.
 2. **Run scan now** asks StashDB / ThePornDB for new releases of everyone you follow. A scan also runs by itself every few hours.
 3. The sections of the Releases page: **New releases** (found by a scan, not decided yet), **On Wishlist** (the plugin is looking for them), **Imported**, **Dismissed** and **Added late** (older scenes that turned up in a catalogue afterwards).
 4. **List** or **Calendar** view of the same data.

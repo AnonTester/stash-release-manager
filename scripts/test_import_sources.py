@@ -1,6 +1,8 @@
 """Tests (v0.226.0): Import folder -- sources are added/removed in the UI (setting import_sources), a new folder becomes a Stash library
 path + scan, the duplicate review carries a quality hint. Fake Stash, temp folders, no network.
 Run:  venv/bin/python scripts/test_import_sources.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -34,6 +36,7 @@ class FakeStash:
     def _graphql(self, q, v): return {"findScene": {"files": self.held[v["id"]]}}  # noqa: E704
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 for d, n in (("data/scenes", "a.mp4"), ("data/Movies", "m.mp4"), ("data/new1", "x.mp4"), ("data/new1/sub", "y.mkv"), ("data/empty", "r.txt"), ("data/import", "i.mp4")):
     os.makedirs(os.path.join(root, d), exist_ok=True)
     open(os.path.join(root, d, n), "w").close()

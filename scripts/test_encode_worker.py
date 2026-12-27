@@ -1,8 +1,11 @@
 """Tests (v0.220.0): the encode queue and the encode worker against a real (local) server. Needs ffmpeg. Run: venv/bin/python scripts/test_encode_worker.py"""
+import atexit
+import shutil
 import os, shutil, subprocess, sys, tempfile, threading, time, socket
 from datetime import date, timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)  # test files can be large, /tmp is a RAM disk
 os.environ["DATA_DIR"] = TMP
 import uvicorn
 from fastapi import FastAPI

@@ -7,6 +7,7 @@ release as still-missing -- see PROGRESS.md's note that Whisparr's own
 `hasFile` can be stale and Stash's own current scene list is the
 source of truth for that check.
 """
+import json
 import logging
 import re
 import time
@@ -79,7 +80,7 @@ query SceneFilePaths($id: ID!) {
 
 FIND_SCENE_BY_PATH_QUERY = """
 query FindSceneByPath($scene_filter: SceneFilterType) {
-  findScenes(scene_filter: $scene_filter, filter: {per_page: 1}) {
+  findScenes(scene_filter: $scene_filter, filter: {per_page: 20}) {
     scenes { id title created_at stash_ids { endpoint stash_id } files { id path duration created_at fingerprints { type value } } }
   }
 }
@@ -525,9 +526,8 @@ class StashClient:
 
     def generate_metadata_for_scenes(self, scene_ids):
         """Triggers Stash's own metadataGenerate job (covers, sprites,
-        previews) scoped to `scene_ids` -- deliberately NOT covering
-        `phashes` (already produced by scan_paths()'s own
-        `scanGeneratePhashes`) or `transcodes`/`markers`/heatmaps (no
+        previews, and the phashes that are still missing) scoped to `scene_ids` --
+        deliberately NOT overwriting anything and NOT covering `transcodes`/`markers`/heatmaps (no
         reason for this project's own fresh-import path to force those).
         Fire-and-forget by design: unlike scan_paths(), the caller
         should NOT wait_for_job() on this one -- Stash runs its job
@@ -541,6 +541,8 @@ class StashClient:
         variables = {"input": {
             "sceneIDs": [str(i) for i in scene_ids],
             "covers": True, "sprites": True, "previews": True,
+            # Only the missing ones (no overwrite): the scan's own phash fails when a rename plugin moves the file during the scan (v0.273.4)
+            "phashes": True,
         }}
         data = self._graphql(GENERATE_METADATA_MUTATION, variables)
         return data["metadataGenerate"]
@@ -959,8 +961,23 @@ class StashClient:
         returned 263 unrelated scenes sharing common words)."""
         variables = {"scene_filter": {"path": {"value": path, "modifier": "EQUALS"}}}
         data = self._graphql(FIND_SCENE_BY_PATH_QUERY, variables)
+        # Stash compares paths WITHOUT regard to case (v0.274.1, found live: "... Back for More" and "... Back For More" both came back, the old
+        # scene first, and the new file was never verified): only a scene that really holds this path counts.
         scenes = data["findScenes"]["scenes"]
-        return scenes[0] if scenes else None
+        return next((s for s in scenes if any(f["path"] == path for f in s["files"])), None)
+
+    def scenes_by_dates(self, dates):
+        """{date: [scene]} for the library's scenes of these dates (owned_check.py), 50 dates per request."""
+        out = {}
+        for start in range(0, len(dates), 50):
+            chunk = dates[start:start + 50]
+            query = "query {%s}" % " ".join(
+                f'd{i}: findScenes(scene_filter: {{date: {{value: {json.dumps(day)}, modifier: EQUALS}}}}, filter: {{per_page: -1}}) '
+                '{ scenes { id title stash_ids { endpoint stash_id } studio { name } files { duration fingerprints { type value } } } }'
+                for i, day in enumerate(chunk))
+            data = self._graphql(query, {})
+            out.update({day: data[f"d{i}"]["scenes"] for i, day in enumerate(chunk)})
+        return out
 
     def other_files_with_oshash(self, oshash, exclude_path=None):
         """Every Stash file with this oshash except `exclude_path`: [{"scene": id, "title", "path"}] (v0.265.9: the same file already in the library --
@@ -1006,6 +1023,28 @@ class StashClient:
     def set_primary_file(self, scene_id, file_id):
         self._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }",
                       {"i": {"id": str(scene_id), "primary_file_id": str(file_id)}})
+
+    def scene_files_detail(self, scene_id):
+        """The files of a scene as they are NOW: [{id, path, size, height, fingerprints: [(type, value)]}], or None when the scene is gone (v0.273.4).
+        A rename plugin changes paths within a second of a scan or merge, so a path recorded earlier is not to be trusted -- the file id is."""
+        data = self._graphql("query($id: ID!) { findScene(id: $id) { id files { id path size height fingerprints { type value } } } }", {"id": str(scene_id)})
+        scene = data["findScene"]
+        if not scene:
+            return None
+        return [{"id": f["id"], "path": f["path"], "size": f.get("size"), "height": f.get("height"),
+                 "fingerprints": [(fp["type"], fp["value"]) for fp in f.get("fingerprints") or []]} for f in scene["files"]]
+
+    def destroy_files(self, file_ids):
+        """Drops file entries from Stash's database only (the files on disk are not touched) -- what a file that went to the recycle bin
+        leaves behind. A scene's primary file cannot go: switch the primary first."""
+        data = self._graphql("mutation($ids: [ID!]!) { destroyFiles(ids: $ids) }", {"ids": [str(i) for i in file_ids]})
+        return bool(data["destroyFiles"])
+
+    def assign_file(self, scene_id, file_id):
+        """Moves a file (that belongs to no other scene, or to a scene that is dropped afterwards) into `scene_id`."""
+        data = self._graphql("mutation($i: AssignSceneFileInput!) { sceneAssignFile(input: $i) }",
+                             {"i": {"scene_id": str(scene_id), "file_id": str(file_id)}})
+        return bool(data["sceneAssignFile"])
 
     def clean_paths(self, paths):
         """Stash's Clean task limited to `paths`: drops file entries whose

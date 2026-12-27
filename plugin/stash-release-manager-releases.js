@@ -221,6 +221,7 @@
         ]));
       }
     } catch (e) { /* the reminder is a convenience; the page works without it */ }
+    if (!container.isConnected) return; // another page was opened meanwhile
     // Pushed by the sidecar (was: polled every 5 s, and only while a
     // download was already listed -- a new grab never showed up without a
     // reload): progress bars update in place, any release change reloads
@@ -239,7 +240,7 @@
       hint: liveHint,
     });
     // Settings > Content = movies only: the page is just the movie area (no scene queries at all).
-    const scope = await window.SRW.getContentScope();
+    const scope = await window.SRW.pageScope();
     if (scope === 'movies') {
       const onlyPane = window.SRW_Films ? window.SRW_Films.buildPane() : null;
       container.appendChild(buildScanRow(null, () => 'films', container, onlyPane));
@@ -250,6 +251,7 @@
     // reads this cache synchronously) -- see core.js's own comment.
     await window.SRW.loadMetadataProviderUrls();
     container.appendChild(await buildPendingDecisionsBanner(container));
+    if (!container.isConnected) return;
 
     const listModeBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'List' });
     const calModeBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Calendar' });
@@ -328,7 +330,7 @@
   // used to sit in this row runs by itself (import check hourly, Whisparr registration of new movies) or lives in Maintenance / Settings.
   function buildScanRow(tabs, currentArea, container, filmsRoot) {
     const { el, notify } = window.SRW;
-    const btn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run scan now' });
+    const btn = el('button', { className: 'srw-btn srw-btn-primary srw-scan-run', textContent: 'Run scan now' }); // hidden under the shell, which has one Run scan for everything
     const tip = () => (currentArea() === 'films'
       ? 'Runs the movie feed now (otherwise on the schedule from Settings): ONE ThePornDB request; new movies of the watched studios arrive as suggestions on Movies > New releases.'
       : 'Runs the scene scan now (otherwise on the schedule from Settings): looks up new releases of the watched performers and studios on StashDB / ThePornDB and puts them on this page.');
@@ -1057,7 +1059,6 @@
     const { el } = window.SRW;
     const ul = el('ul', { className: 'srw-release-list' });
     dayReleases.forEach((r) => {
-      const isTpdb = r.provider !== 'stashdb'; // any provider but StashDB: handled by this sidecar without Whisparr
       const items = [
         // the tick box of the selection bar (first column); a dismissed row gets an empty cell so the columns stay aligned
         selectBox ? (r.status === 'dismissed' ? el('span', { className: 'srw-row-select' }) : selectBox(r)) : null,
@@ -1090,16 +1091,6 @@
         ul.appendChild(dli);
         return;
       }
-      // ThePornDB releases can be added too since 2026-09-25 -- they
-      // take the Whisparr-free path (handoff.hand_off()); the badge just
-      // shows where the release was found.
-      if (isTpdb) {
-        items.push(el('span', {
-          className: 'srw-release-source',
-          title: `Found via ${window.SRW.providerLabel(r.provider)} -- handled by this sidecar without Whisparr`,
-          textContent: window.SRW.providerLabel(r.provider),
-        }));
-      }
       {
         // Defaults to "Add to Wishlist" (primary blue) -- annotateWhisparrStatus()
         // patches this to "Search now" (teal) or removes it in favor of
@@ -1110,9 +1101,8 @@
         // note (the actual search runs in this sidecar now, not
         // Whisparr).
         items.push(window.SRW.buildAddOnlyButton(r, () => renderReleaseList(container)));
-        items.push(el('button', {
+        const addSearch = window.SRW.iconButton('button', ['faPlus', 'faMagnifyingGlass'], 'Add + search', {
           className: 'srw-btn srw-btn-primary srw-whisparr-action',
-          textContent: 'Add + search',
           title: 'Put it on the wishlist and search the indexers right now',
           onClick: async (e) => {
             const doHandoff = async () => {
@@ -1126,14 +1116,16 @@
             };
             // "Search now" fires immediately, no confirm() -- see
             // entity-panel.js's confirmHandoff() note (2026-09-19).
-            if (e.currentTarget.textContent !== 'Search now') {
+            if (e.currentTarget.dataset.action !== 'search') {
               const title = r.title || r.scene_stashdb_id;
               window.SRW.confirmInline(e.currentTarget, `Add "${title}" to your wishlist and search for it?`, doHandoff);
               return;
             }
             await doHandoff();
           },
-        }));
+        });
+        addSearch.dataset.action = 'add';
+        items.push(addSearch);
       }
       items.push(el('button', {
         className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss',
@@ -1147,8 +1139,8 @@
       // Hide the scene's studio (2026-10-03): for a sub-studio of a watched network studio the user does not want. Only releases that
       // came in through a STUDIO are hidden (performer hits stay); Settings > Hidden studios brings them back.
       if (((r.entity_types || []).includes('studio') || r.entity_type === 'studio') && !/^(upgrade|film):/.test(String(r.entity_stashdb_id || ''))) {
-        const hideBtn = el('button', {
-          className: 'srw-btn', textContent: 'Hide studio',
+        const hideBtn = window.SRW.iconButton('button', 'faEyeSlash', 'Hide studio', {
+          className: 'srw-btn', 
           title: `Hide every release of “${r.studio_name || 'this studio'}” that came in through a watched studio`,
         });
         hideBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
@@ -1207,6 +1199,7 @@
           rowMeta(li).appendChild(badge);
           window.SRW.addOpenSceneLink(li, 'stashdb', sceneId); // next to Dismiss
         }
+        if (info.maybe_scene_id && !info.in_library) rowMeta(li).appendChild(window.SRW.maybeOwnedBadge(info.maybe_scene_id));
         if (info.whisparr_file_mismatch) {
           // Mirrors the Studio/Performer panel's own handling (see
           // stash-release-manager-entity-panel.js's
@@ -1248,7 +1241,7 @@
           if (!onWishlist) {
             window.SRW.markInWhisparr(actionBtn);
           } else {
-            actionBtn.textContent = 'Search now';
+            window.SRW.setRowAction(actionBtn, 'search');
             actionBtn.classList.remove('srw-btn-primary');
             actionBtn.classList.add('srw-btn-whisparr');
           }
@@ -1283,6 +1276,7 @@
     const sectionArgs = (f) => {
       const args = { ...window.SRW.releaseQueryArgs(f), statuses: [queryStatus] };
       if (status === 'late') args.late_addition = true;
+      if (status === 'sent_to_whisparr') args.waiting = true; // Review, Stuck and Downloading have their own tabs (v0.280.0)
       if (isRecent) {
         const last = endOfLastMonth();
         args.date_until = f.dateUntil && f.dateUntil < last ? f.dateUntil : last;
@@ -1292,12 +1286,26 @@
       return args;
     };
     // "Dismiss N on this page" / "Dismiss all N matching" for the wishlist and the late additions (v0.250.0); a wishlist scene that is downloading is not offered.
-    const dismissible = (r) => (status === 'sent_to_whisparr' ? !r.download_job_id : isLate);
+    const dismissible = (r) => (status === 'sent_to_whisparr' ? !r.download_job_id : (isLate || status === 'dismissed')); // = gets a tick box
+    const chosen = new Map(); // Queue > Dismissed: the ticked scenes, for "Restore n"
+    const selection = { has: (k) => chosen.has(k), add: (k, x) => chosen.set(k, x), delete: (k) => chosen.delete(k), clear: () => chosen.clear(),
+      items: () => [...chosen.values()], get size() { return chosen.size; } };
+    const restoreActions = [{ label: (n) => `Restore ${n}`, icon: 'faRotateLeft', title: 'Put the selected scenes back where they were before the dismiss',
+      run: (items, btn) => window.SRW.confirmInline(btn, `Restore ${items.length} scene(s)? Each goes back to where it was.`, async () => {
+        const res = await window.SRW.runOp('releases_restore_dismissed', { scenes: items.map((x) => ({ provider: x.provider, scene_stashdb_id: x.scene_stashdb_id })) });
+        if (res.error) { window.SRW.notify('Restore', res.error, 'error'); return; }
+        window.SRW.notify('Restore', `${res.restored} scene(s) restored`, 'success');
+        selection.clear();
+        await view.reload();
+        reloadLiveSections();
+        window.dispatchEvent(new CustomEvent('srw:counts-changed'));
+      }) }];
     let shownRows = [];
     let shownFiltered = false;
     let shownTotal = 0;
     let view = null;
-    const bar = (status === 'sent_to_whisparr' || isLate) ? window.SRW.buildBulkDismissBar({
+    const bar = (status === 'sent_to_whisparr' || isLate || status === 'dismissed') ? window.SRW.buildBulkDismissBar({
+      ...(status === 'dismissed' ? { noDismiss: true, selection, extraActions: restoreActions } : {}),
       ...(isLate ? { extraActions: window.SRW.bulkAddActions(async () => { await view.reload(); reloadLiveSections(); }) } : {}), // the Added-late rows have Add / Add + search; a wishlist row has other buttons
       getPage: () => shownRows.filter(dismissible), getTotal: () => shownTotal, filterActive: () => shownFiltered,
       loadAll: async () => {
@@ -1381,8 +1389,8 @@
         if (status === 'late') li.push(window.SRW.buildLateAdditionBadge(r));
         else li.push(el('span', { className: 'srw-release-date', title: 'When the scan found it', textContent: r.discovered_at ? `found ${r.discovered_at.slice(0, 10)}` : '' }));
         li.push(window.SRW.buildAddOnlyButton(r, () => renderCurrentView(container)));
-        li.push(el('button', {
-          className: 'srw-btn srw-btn-primary srw-whisparr-action', textContent: 'Add + search',
+        li.push(window.SRW.iconButton('button', ['faPlus', 'faMagnifyingGlass'], 'Add + search', {
+          className: 'srw-btn srw-btn-primary srw-whisparr-action',
           title: 'Put it on the wishlist and search the indexers right now',
           onClick: (e) => window.SRW.confirmInline(e.currentTarget,
             `Add "${r.title || r.scene_stashdb_id}" to your wishlist and search for it?`, async () => {
@@ -1409,10 +1417,10 @@
       } else if (status === 'dismissed') {
         li.push(window.SRW.iconButton('button', 'faRotateLeft', 'Restore', {
           className: 'srw-btn',
-          title: 'Restore: back on the list',
+          title: 'Restore: back to where it was before the dismiss',
           onClick: async () => {
             await window.SRW.runOp('releases_undismiss', {
-              provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
+              provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, previous: true,
             });
             await renderCurrentView(container);
           },
@@ -1609,6 +1617,7 @@
   // Opens the "On Wishlist" status section on this page and scrolls to /
   // briefly highlights the given scene's row (2026-09-26).
   async function jumpToWishlistRow(container, sceneId, title) {
+    if (window.SRW_Shell) { window.SRW_Shell.setKind('scenes'); window.SRW_Shell.go('/queue/stuck'); return; } // a stuck scene is listed there (v0.280.0)
     let row = container.querySelector(`.srw-releases-page-list li[data-scene-id="${CSS.escape(sceneId)}"]`);
     // Paged since 2026-09-26: the row may be on another page -- narrow the
     // wishlist section to this scene's title, then look again.

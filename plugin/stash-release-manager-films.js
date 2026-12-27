@@ -9,7 +9,8 @@
   // Downloading and Import failed live on the Activity page.
   const TABS = [['wanted', 'On Wishlist'], ['upgrade', 'Upgrade'], ['imported', 'Imported'], ['dismissed', 'Dismissed']];
   // 'Upgrade' is a view of imported movies whose owned file is below the quality profile (upgrade_wanted); Imported shows the others
-  const viewKey = (f) => (f.status === 'imported' && f.upgrade_wanted ? 'upgrade' : f.status);
+  // 'late' = suggestions loaded from a studio's back catalogue (v0.279.0): their own list, not New releases
+  const viewKey = (f) => (f.status === 'imported' && f.upgrade_wanted ? 'upgrade' : (f.status === 'suggested' && f.source === 'catalog' ? 'late' : f.status));
   const COUNTED = ['suggested', 'wanted', 'imported', 'dismissed'];
   const CLASS_LABEL = {
     sure: ['sure match', 'Same title, year and length as the ThePornDB movie'],
@@ -19,6 +20,15 @@
     linked: ['linked by you', 'You picked the ThePornDB movie'],
   };
   const CLASS_ORDER = { sure: 0, likely: 1, linked: 2, unsure: 3, none: 4 };
+
+  // The buttons of a movie row; in a narrow row all but the first fold into "⋯" (shell.css).
+  function rowActions(buttons) {
+    const { el } = window.SRW;
+    const box = el('div', { className: 'srw-row-actions' }, buttons);
+    box.appendChild(el('button', { type: 'button', className: 'srw-btn srw-more', textContent: '⋯', title: 'More actions', 'aria-label': 'More actions',
+      onClick: () => box.classList.toggle('srw-open') }));
+    return box;
+  }
 
   // ---------- ThePornDB search panel: "Add film" and "Link movie" ----------
   function buildTpdbSearch({ initial, actionLabel, onPick }) {
@@ -54,10 +64,14 @@
     return { node: el('div', { className: 'srw-manual-search-panel' }, [el('span', {}, [input, goBtn, st]), results]), run };
   }
 
-  function buildPane() {
+  // Queue > Wanted lists only what still waits: a candidate to decide is under Review, a search that found nothing under Stuck (v0.280.0)
+  const inReviewOrStuck = (f) => Boolean(f.review_candidate) || ['no_match', 'rejected', 'error'].includes(f.last_search_result);
+
+  function buildPane(only = null) {
     const { el, notify, confirmInline } = window.SRW;
     const root = el('div', { className: 'srw-films' });
     let films = [];
+    let whisparrOff = false;
     const counts = el('span', { hidden: true }); // text changes -> the tab labels follow (buildPaneTabs `watch`)
     const views = {};
     const panes = {};
@@ -65,12 +79,9 @@
 
     const countOf = (s) => films.filter((f) => viewKey(f) === s).length;
 
-    // The two suggestion buttons only show while there is something to decide.
+    // The line above the new movies only carries the progress of a look-up on ThePornDB.
     function syncSuggestions() {
-      const n = countOf('suggested');
-      if (acceptAllBtn) acceptAllBtn.hidden = n === 0;
-      if (rematchBtn) rematchBtn.hidden = n === 0;
-      suggestBar.hidden = n === 0 && !status.textContent;
+      suggestBar.hidden = !status.textContent;
     }
 
     // A movie's status changed here (a Dismiss): the list in the browser follows WITHOUT asking the sidecar again (v0.250.0); only an Undo reads it.
@@ -82,7 +93,8 @@
       if (!calPane.hidden) renderCalendar();
     }
     async function load() {
-      const res = await window.SRW.runOp('films_list', { per_page: 0, order: 'title' });
+      const [res, caps] = await Promise.all([window.SRW.runOp('films_list', { per_page: 0, order: 'title' }), window.SRW.getSearchCapabilities(true)]);
+      whisparrOff = Boolean(caps) && caps.scope_preset === 'no_whisparr';
       if (res.error) { status.textContent = ` error: ${res.error}`; return; }
       films = res.rows || [];
       counts.textContent = COUNTED.map((k) => countOf(k)).join('/');
@@ -101,7 +113,7 @@
     const BOOKKEEPING_WARN = new Set(['conflict', 'not_found', 'error']);
     const FILE_WARN = new Set(['not_taken', 'conflict', 'error']);
     function whisparrBadge(f) {
-      if (!f.whisparr_state && !f.whisparr_file_state) return null;
+      if (whisparrOff || (!f.whisparr_state && !f.whisparr_file_state)) return null; // with "No Whisparr" the old states say nothing (v0.277.0)
       const parts = [];
       if (f.whisparr_state) parts.push(BOOKKEEPING_LABEL[f.whisparr_state] || f.whisparr_state);
       if (f.whisparr_file_state) parts.push(FILE_LABEL[f.whisparr_file_state] || f.whisparr_file_state);
@@ -111,6 +123,18 @@
     }
 
     // ---------- one film row ----------
+    // The same hidden list as for scenes (v0.274.5): the studio's new movies and new scenes leave the lists, nothing is deleted.
+    function hideStudio(f, btn) {
+      confirmInline(btn, `Hide the studio “${f.studio_name}”? Its new movies and the scenes that came in through a watched studio leave the lists `
+        + '(nothing is deleted; Undo or Watchlist > Hidden studios shows them again).', async () => {
+        const res = await window.SRW.runOp('muted_studios_mute', { name: f.studio_name, provider: 'theporndb' });
+        if (res.error) { notify('Hide studio', res.error, 'error'); return; }
+        window.SRW.dismissedNotice('Studio hidden', `“${f.studio_name}” is hidden for movies and scenes.`,
+          () => window.SRW.runOp('muted_studios_unmute', { studio_id: res.studio_id }), () => load());
+        await load();
+      });
+    }
+
     function buildRow(f, selectBox = null) {
       const [clsLabel, clsTitle] = CLASS_LABEL[f.match_class] || [null, null];
       const meta = [f.year, f.studio_name, f.duration_min ? `${Math.round(f.duration_min)} min` : null,
@@ -129,13 +153,17 @@
       const mkLink = (href, child, title) => (href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', title }, [child]) : child);
       const seedLine = (text) => {
         let cover = null;
-        if (seedCoverSrc || seedCoverSaved) {
+        const compare = !f.image_url || ['unsure', 'none'].includes(f.match_class); // one cover per row, unless there is something to compare
+        if (compare && (seedCoverSrc || seedCoverSaved)) {
           cover = el('img', { className: 'srw-film-thumb srw-film-thumb-sm', loading: 'lazy', alt: '' });
           cover.addEventListener('error', () => cover.remove());
           if (seedCoverSrc) cover.src = seedCoverSrc;
           else window.SRW.runOp('films_seed_cover', { id: f.id }).then((r) => { if (r && r.data) cover.src = r.data; else cover.remove(); }).catch(() => cover.remove());
         }
-        return el('div', { className: 'srw-hint srw-seed-line' }, [cover ? mkLink(seedHref, cover, seedTitle) : null, mkLink(seedHref, el('span', { textContent: text }), seedTitle)]);
+        let where = 'Stash';
+        if (seedHref && !seedGroup) { try { where = new URL(seedHref).hostname.replace(/^www\./, ''); } catch (e) { where = 'Seed page'; } }
+        return el('div', { className: 'srw-hint srw-seed-line' }, [cover ? mkLink(seedHref, cover, seedTitle) : null, el('span', { textContent: text }),
+          seedHref ? el('a', { className: `srw-linkchip srw-linkchip-${seedGroup ? 'local' : 'ext'}`, href: seedHref, target: '_blank', rel: 'noopener noreferrer', title: seedTitle, textContent: where }) : null]);
       };
       const setStatus = async (to, label) => {
         const res = await window.SRW.runOp('films_set_status', { id: f.id, status: to });
@@ -152,6 +180,10 @@
       if (f.status === 'suggested') {
         act.push(el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Accept',
           title: 'Put this movie on the wishlist', onClick: () => setStatus('wanted', `"${f.title}" is on the wishlist.`) }));
+        if (f.studio_name) {
+          act.push(window.SRW.iconButton('button', 'faEyeSlash', 'Hide studio', { className: 'srw-btn', title: `Hide “${f.studio_name}” for movies and scenes`,
+            onClick: (e) => hideStudio(f, e.currentTarget) }));
+        }
       }
       // Own query + Grab, the same panel as the scene wishlist (v0.109.0). The prefill is "Title Year" (film release names carry
       // title and year, not studio and date).
@@ -173,7 +205,7 @@
       }
       if (f.status === 'wanted' && f.parts_imported) { // scenes were added with "Accept as one scene" (v0.221.0): done when all parts are in
         act.push(el('span', { className: 'srw-hint', textContent: `${f.parts_imported} part(s) in the group` }));
-        act.push(el('button', { className: 'srw-btn', textContent: 'All parts are in',
+        act.push(window.SRW.iconButton('button', ['faLayerGroup', 'faCheck'], 'All parts are in', { className: 'srw-btn', 
           title: 'Take the movie off the wishlist: the Group built from the parts is the finished movie',
           onClick: async (e) => {
             e.currentTarget.disabled = true;
@@ -182,16 +214,16 @@
             await load();
           } }));
       }
-      if (f.status === 'wanted' || viewKey(f) === 'upgrade') { // the automatic search for this one movie, now (v0.128.0; an owned movie: a better version, v0.222.0): the result is a candidate in Activity > Needs review
+      if (f.status === 'wanted' || viewKey(f) === 'upgrade') { // the automatic search for this one movie, now (v0.128.0; an owned movie: a better version, v0.222.0): the result is a candidate in Queue > Review
         const searchNowBtn = window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search now', {
-          title: viewKey(f) === 'upgrade' ? 'Search now: ask the indexers for a BETTER version of this movie (1-3 requests); a candidate waits in Activity > Needs review'
-            : 'Search now: ask the indexers for this movie (1-3 requests); a plausible release becomes a candidate in Activity > Needs review',
+          title: viewKey(f) === 'upgrade' ? 'Search now: ask the indexers for a BETTER version of this movie (1-3 requests); a candidate waits in Queue > Review'
+            : 'Search now: ask the indexers for this movie (1-3 requests); a plausible release becomes a candidate in Queue > Review',
           onClick: async (e) => {
             e.currentTarget.disabled = true;
             window.SRW.busyIcon(e.currentTarget);
             const res = await window.SRW.runOp('films_search', { id: f.id });
             if (res.error) notify('Movie search', res.error, 'error');
-            else if (res.result === 'needs_review') notify('Movie search', `Candidate found: ${res.candidate.title} -- see Activity > Needs review.`, 'success');
+            else if (res.result === 'needs_review') notify('Movie search', `Candidate found: ${res.candidate.title} -- see Queue > Review.`, 'success');
             else notify('Movie search', res.result === 'no_match' ? `Nothing ${viewKey(f) === 'upgrade' ? 'better' : 'usable'} found (${(res.queries || []).join(' | ')}).`
               : (res.result === 'not_searched' ? res.reason : `Search failed: ${res.error || ''}`), 'info');
             await load();
@@ -220,7 +252,7 @@
             others.length && !(c.scenes || []).length ? el('p', { className: 'srw-hint', textContent: `Other movies of this series on StashDB: ${others.join('; ')}` }) : null,
             c.incomplete ? el('p', { className: 'srw-hint', textContent: 'StashDB has more hits than were read -- the list may be incomplete.' }) : null,
             el('div', {}, [
-              c.offer ? el('button', { className: 'srw-btn srw-btn-primary', textContent: `Use these ${c.scenes.length} scenes`,
+              c.offer ? window.SRW.iconButton('button', 'faCheck', `Use these ${c.scenes.length} scenes`, { className: 'srw-btn srw-btn-primary', 
                 title: 'Put the scenes on the scene wishlist; when all are imported the Group is built',
                 onClick: (e) => confirmInline(e.currentTarget,
                   `Put the ${c.scenes.length} StashDB scenes of "${f.title}" on the scene wishlist and build the Group from them once they are imported?`,
@@ -267,12 +299,12 @@
             panel.run();
           } }));
       }
-      // Dismiss, and "Dismiss & delete group" for a movie of an empty Stash group (shared with Activity > Stuck, v0.214.1).
+      // Dismiss, and "Dismiss & delete group" for a movie of an empty Stash group (shared with Queue > Stuck, v0.214.1).
       act.push(...window.SRW.buildFilmDismissButtons(f, () => load()));
       // Import (v0.110.0): files already in the library but not grouped -- retry, or build the Group although the length did not fit.
       if (['grabbed', 'import_failed'].includes(f.status) && f.pending_import_path) {
         const force = f.status === 'import_failed';
-        act.push(el('button', { className: force ? 'srw-btn' : 'srw-btn', textContent: force ? 'Group anyway' : 'Retry grouping',
+        act.push(window.SRW.iconButton('button', force ? ['faLayerGroup', 'faExclamation'] : ['faLayerGroup', 'faRotateRight'], force ? 'Group anyway' : 'Retry grouping', { className: force ? 'srw-btn' : 'srw-btn', 
           title: force ? 'The files are in the library but their length does not match the ThePornDB movie: build the Group regardless'
             : 'Check again whether Stash has scanned the file(s), then build the Group',
           onClick: (e) => confirmInline(e.currentTarget,
@@ -288,10 +320,10 @@
       }
       if (viewKey(f) === 'upgrade') {
         if (f.imported_group_id) {
-          act.push(window.SRW.iconButton('a', 'faPlay', 'Open group', { href: `/groups/${f.imported_group_id}`, target: '_blank', rel: 'noopener noreferrer',
+          act.push(window.SRW.iconButton('a', 'faLayerGroup', 'Open group', { href: `/groups/${f.imported_group_id}`, target: '_blank', rel: 'noopener noreferrer',
             title: 'Open group: the group in Stash (new tab)' }));
         }
-        act.push(el('button', { className: 'srw-btn', textContent: 'Keep this file',
+        act.push(window.SRW.iconButton('button', 'srwFileCheck', 'Keep this file', { className: 'srw-btn', 
           title: 'The file stays as it is; the movie leaves the Upgrade list',
           onClick: async (e) => {
             e.currentTarget.disabled = true;
@@ -301,7 +333,12 @@
           } }));
       }
       if (f.status === 'dismissed') {
-        act.push(window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn', title: 'Restore: back on the wishlist', onClick: () => setStatus('wanted', `"${f.title}" is back on the wishlist.`) }));
+        act.push(window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn', title: 'Restore: back on the wishlist', onClick: async () => {
+          const res = await window.SRW.runOp('films_restore', { ids: [f.id] });
+          if (res.error) { notify('Restore', res.error, 'error'); return; }
+          notify('Movie', `Restored: ${f.title}`, 'success');
+          await load();
+        } }));
       }
       li = el('li', { className: f.tpdb_id ? 'srw-release-item srw-release-item-theporndb srw-film-row' : 'srw-release-item srw-film-row' }, [
         selectBox, // the tick box of the bulk Dismiss bar (new movies)
@@ -309,26 +346,26 @@
           : el('span', { className: 'srw-film-thumb srw-film-thumb-empty', textContent: '🎬' }),
         el('div', { className: 'srw-row-info' }, [
           el('div', {}, [el('span', { className: 'srw-release-title', textContent: f.title }),
-            clsLabel ? el('span', { className: `srw-film-class srw-film-class-${f.match_class}`, textContent: clsLabel, title: clsTitle }) : null]),
+            clsLabel ? el('span', { className: `srw-film-class srw-film-class-${f.match_class}`, textContent: clsLabel, title: clsTitle }) : null,
+            f.tpdb_id ? window.SRW.providerBadge('theporndb', f.tpdb_url) : null]),
           whisparrBadge(f),
           el('div', { className: 'srw-hint' }, [
-            el('span', { textContent: meta || 'no details yet' }),
-            f.tpdb_url ? el('a', { href: f.tpdb_url, target: '_blank', rel: 'noopener noreferrer', textContent: '  ThePornDB ↗', title: 'Open this movie on ThePornDB' }) : null]),
+            el('span', { textContent: meta || 'no details yet' })]),
           // What we knew before the match, next to what ThePornDB says (v0.116.0); also without a ThePornDB id (v0.167.1), so a movie that still
           // needs "Link movie…" shows which Stash group / shop page it came from
           f.seed ? seedLine(`Seed: ${[f.seed.title, f.seed.year, f.seed.studio,
-            f.seed.minutes ? `${Math.round(f.seed.minutes)} min` : null].filter(Boolean).join(' — ')}${seedHref ? ' ↗' : ''}`) : null,
+            f.seed.minutes ? `${Math.round(f.seed.minutes)} min` : null].filter(Boolean).join(' — ')}`) : null,
           f.note ? el('div', { className: 'srw-hint', textContent: f.note }) : null,
           // The best candidates of the last match with one-click "Use" (no second search)
           f.status === 'suggested' && !f.tpdb_id && (f.candidates || []).length ? el('div', {}, [
-            f.seed ? seedLine(`Seed: ${[f.seed.title, f.seed.year, f.seed.studio, f.seed.minutes ? `${Math.round(f.seed.minutes)} min` : null].filter(Boolean).join(' — ')}${seedHref ? ' ↗' : ''} -- candidates from ThePornDB:`)
+            f.seed ? seedLine(`Seed: ${[f.seed.title, f.seed.year, f.seed.studio, f.seed.minutes ? `${Math.round(f.seed.minutes)} min` : null].filter(Boolean).join(' — ')} -- candidates from ThePornDB:`)
               : el('div', { className: 'srw-hint', textContent: 'Candidates from ThePornDB:' }),
             ...f.candidates.slice(0, 3).map((c) => el('div', { className: 'srw-manual-search-result' }, [
               el('span', { className: 'srw-release-title', textContent: `${c.title}${c.year ? ` (${c.year})` : ''}` }),
               el('span', { className: 'srw-review-candidate-meta', textContent: [c.site, c.minutes ? `${Math.round(c.minutes)} min` : null, c.performers ? `${c.performers} performers` : null,
                 c.length_ok ? 'length fits' : null].filter(Boolean).join(' — ') }),
               c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'ThePornDB ↗' }) : null,
-              el('button', { className: 'srw-btn', textContent: 'Use', title: 'This is the movie',
+              window.SRW.iconButton('button', 'faCheck', 'Use', { className: 'srw-btn', title: 'Use: this is the movie',
                 onClick: async () => {
                   const res = await window.SRW.runOp('films_use_candidate', { id: f.id, tpdb_id: c.id });
                   if (res.error) { notify('Use candidate', res.error, 'error'); return; }
@@ -337,7 +374,7 @@
                 } }),
             ])),
           ]) : null,
-          viewKey(f) === 'upgrade' ? el('div', { className: 'srw-hint', textContent: `The file in the group is ${f.owned_height || '?'}p, below the quality profile -- a better version is searched${f.review_candidate ? ' (a candidate waits in Activity > Needs review)' : (f.last_search_result === 'no_match' ? ' (nothing better found at the last search)' : (f.last_search_result === 'upgrade_manual' ? ' -- not searched: the group holds several scenes or files, replace the file by hand' : ''))}` }) : null,
+          viewKey(f) === 'upgrade' ? el('div', { className: 'srw-hint', textContent: `The file in the group is ${f.owned_height || '?'}p, below the quality profile -- a better version is searched${f.review_candidate ? ' (a candidate waits in Queue > Review)' : (f.last_search_result === 'no_match' ? ' (nothing better found at the last search)' : (f.last_search_result === 'upgrade_manual' ? ' -- not searched: the group holds several scenes or files, replace the file by hand' : ''))}` }) : null,
           f.import_error ? el('div', { className: 'srw-search-status', textContent: f.import_error }) : null,
           f.grabbed_title ? el('div', { className: 'srw-hint', textContent: `Download: ${f.grabbed_title}` }) : null,
           // Whisparr bookkeeping (like the scenes: Whisparr is told about the movie per the Whisparr scope preset)
@@ -348,7 +385,7 @@
             ? 'In the library -- waiting for Stash to scan the file(s), then the Group is built'
             : 'Downloading / waiting for the import' }) : null,
         ]),
-        el('div', { className: 'srw-row-actions' }, act),
+        rowActions(act),
       ]);
       return li;
     }
@@ -388,10 +425,10 @@
       const view = window.SRW.buildFilteredPagedList({
         filters: [], perPage: window.SRW.listViewPageSize || 100,
         emptyText: key === 'suggested' ? 'No new movies to decide on. New movies of your watched studios arrive here.'
-          : (key === 'upgrade' ? 'No movie file below your quality profile.' : 'Nothing here.'),
+          : key === 'late' ? 'Nothing here yet. Open a studio in Stash, tab Releases > Movies, and load years.' : (key === 'upgrade' ? 'No movie file below your quality profile.' : 'Nothing here.'),
         filteredEmptyText: 'Nothing matches the current filter.',
         fetchPage: window.SRW.localPageFetcher(
-          () => films.filter((f) => viewKey(f) === key && passesFilter(f, S)).sort((a, b) => (key === 'suggested' ? classRank(a) - classRank(b) : 0)
+          () => films.filter((f) => viewKey(f) === key && !(key === 'wanted' && inReviewOrStuck(f)) && passesFilter(f, S)).sort((a, b) => (key === 'suggested' ? classRank(a) - classRank(b) : (key === 'late' ? String(b.release_date || '').localeCompare(String(a.release_date || '')) : 0))
             || (a.title || '').localeCompare(b.title || '')),
           {}),
         renderItems: (items) => { shown = items; const ul = el('ul', { className: 'srw-release-list' }, items.map((f) => buildRow(f, bulkRef ? bulkRef.checkbox(f) : null))); if (bulkRef) bulkRef.update(); return ul; },
@@ -401,23 +438,42 @@
         { noun: 'movie', noPresets: !withPresets, noImported: true, typeTitle: BAR_TYPE_TITLE, providerKeys: ['theporndb'] }));
       // "Dismiss N on this page" / "Dismiss all N matching" for the new movies (v0.250.0, as on the scene lists); one Undo puts them back to "new".
       let bulk = null;
-      if (key === 'suggested') {
+      if (key === 'suggested' || key === 'late') {
         const matching = () => films.filter((f) => viewKey(f) === key && passesFilter(f, S));
         bulk = window.SRW.buildBulkDismissBar({
           getPage: () => shown, getTotal: () => matching().length, filterActive: () => filterIsActive(S), loadAll: async () => matching(),
           keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }), noun: 'movies',
           dismissChunk: async (chunk) => {
             const ids = chunk.map((x) => x.id);
-            const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'dismissed' });
+            const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'dismissed', from_status: 'suggested' });
             return res.error ? res : { previous: ids.map((id) => ({ id })) };
           },
-          undo: (rows) => window.SRW.runOp('films_bulk_status', { ids: rows.map((r) => r.id), status: 'suggested' }),
+          undo: (rows) => window.SRW.runOp('films_bulk_status', { ids: rows.map((r) => r.id), status: 'suggested', from_status: 'dismissed' }),
           onDone: async (items, all) => {
             if (all && !items.length) { await load(); return; } // an Undo reads the list
             const gone = new Set(items.map((x) => x.id));
             patchFilm(films.filter((f) => gone.has(f.id)), 'dismissed');
           },
           redraw: () => view.reload(), // local data: no request
+        });
+      }
+      if (key === 'dismissed') { // tick boxes and "Restore n" (v0.281.0)
+        const matching = () => films.filter((f) => viewKey(f) === key && passesFilter(f, S));
+        const chosen = new Map();
+        const selection = { has: (k) => chosen.has(k), add: (k, x) => chosen.set(k, x), delete: (k) => chosen.delete(k), clear: () => chosen.clear(),
+          items: () => [...chosen.values()], get size() { return chosen.size; } };
+        bulk = window.SRW.buildBulkDismissBar({
+          noDismiss: true, selection, getPage: () => shown, getTotal: () => matching().length, filterActive: () => filterIsActive(S), loadAll: async () => matching(),
+          keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }), noun: 'movies', redraw: () => view.reload(), onDone: async () => load(),
+          extraActions: [{ label: (n) => `Restore ${n}`, icon: 'faRotateLeft', title: 'Put the selected movies back where they were before the dismiss',
+            run: (items, btn) => window.SRW.confirmInline(btn, `Restore ${items.length} movie(s)? Each goes back to where it was.`, async () => {
+              const res = await window.SRW.runOp('films_restore', { ids: items.map((x) => x.id) });
+              if (res.error) { notify('Restore', res.error, 'error'); return; }
+              notify('Movies', `${res.restored} movie(s) restored`, 'success');
+              selection.clear();
+              await load();
+              window.dispatchEvent(new CustomEvent('srw:counts-changed'));
+            }) }],
         });
       }
       bulkRef = bulk;
@@ -431,6 +487,9 @@
     });
     const suggestedList = makeList('suggested', true);
     views.suggested = suggestedList.view; barBuilders.push(suggestedList.buildBar);
+    const lateList = makeList('late', false);
+    views.late = lateList.view; barBuilders.push(lateList.buildBar);
+    const latePane = el('div', { hidden: true }, [lateList.node]);
     // ---------- existing Stash groups with more than 3 files (v0.112.0) ----------
     let groups = null; // null = not loaded yet (loaded when the tab is opened)
     const checkCache = {}; // group id -> the StashDB check (one request per group and page load)
@@ -461,11 +520,11 @@
       const scenesBtn = window.SRW.iconButton('button', 'faList', 'Scenes…', { className: 'srw-btn srw-btn-primary',
         title: 'Look at each scene and assign it to a known StashDB scene of this movie, or name it yourself',
         onClick: async () => {
-          if (li.querySelector('.srw-group-panel[data-kind="assign"]')) { closePanels(); return; }
           closePanels();
           const loading = el('div', { className: 'srw-manual-search-panel srw-group-panel', 'data-kind': 'assign' }, [
             el('p', { className: 'srw-hint', textContent: 'Looking the movie up on StashDB (one request)…' })]);
-          li.appendChild(loading);
+          const holder = el('div', {}, [loading]);
+          const modal = window.SRW.openModal(`Scenes: ${g.name}`, holder, { size: 'modal-xl srw-modal-wide' });
           let check = checkCache[g.id];
           if (!check) {
             check = await window.SRW.runOp('films_group_check', { group_id: g.id });
@@ -522,14 +581,15 @@
                     const done = await window.SRW.runOp('films_group_assign', { group_id: g.id, items });
                     if (done.error) { notify('Scenes', done.error, 'error'); return; }
                     if (done.errors && done.errors.length) notify('Scenes', `${done.errors.length} failed: ${done.errors.map((x) => `scene ${x.scene_id}: ${x.error}`).join('; ')}`, 'error');
+                    modal.close();
                     if (done.applied.length) window.SRW.dismissedNotice(`${done.applied.length} scene(s) assigned`, `Backup: ${done.backup}`,
                       () => window.SRW.runOp('films_group_assign_undo', { applied: done.applied }), () => loadGroups());
                     await loadGroups();
                   });
                 } }),
-              el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => panel.remove() })]),
+              el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => modal.close() })]),
           ]);
-          li.appendChild(panel);
+          holder.appendChild(panel);
         } });
       li = el('li', { className: 'srw-release-item srw-film-row' }, [
         el('div', { className: 'srw-row-info' }, [
@@ -540,7 +600,7 @@
             `${Math.round(g.file_minutes)} min${g.group_minutes ? ` (group says ${Math.round(g.group_minutes)})` : ''}`].filter(Boolean).join(' — ') }),
           el('div', { className: 'srw-hint', textContent: g.scene_list.map((x) => `${x.title || '(no title)'} · ${x.file}`).slice(0, 8).join('  |  ') }),
         ]),
-        el('div', { className: 'srw-row-actions' }, [scenesBtn, checkBtn]),
+        rowActions([scenesBtn, checkBtn]),
       ]);
       return li;
     }
@@ -610,9 +670,14 @@
             await load();
           }) }, [iconSpan(window.SRW_Releases.icons.DOWNLOAD)]));
       }
+      if (f.status === 'suggested' && f.studio_name) {
+        acts.push(el('button', { className: 'srw-cal-pill-dismiss', title: `Hide the studio “${f.studio_name}” (movies and scenes)`, 'aria-label': 'Hide studio',
+          onClick: (e) => { e.stopPropagation(); hideStudio(f, e.currentTarget); } },
+        [window.SRW.icon('faEyeSlash', 'srw-cal-pill-hide-icon') || document.createTextNode('⊘')]));
+      }
       if (f.status === 'imported' && f.imported_group_id) {
         acts.push(el('a', { className: 'srw-cal-pill-dismiss srw-cal-pill-open', href: `/groups/${f.imported_group_id}`, target: '_blank', rel: 'noopener noreferrer',
-          title: 'Open the group in Stash (new tab)', 'aria-label': 'Open group' }, [iconSpan(window.SRW_Releases.icons.OPEN)]));
+          title: 'Open the group in Stash (new tab)', 'aria-label': 'Open group' }, [window.SRW.icon('faLayerGroup') || document.createTextNode('≡')]));
       }
       if (['suggested', 'wanted', 'import_failed'].includes(f.status)) {
         acts.push(el('button', { className: 'srw-cal-pill-dismiss', title: 'Dismiss', textContent: '×', onClick: () => setFilmStatus(f, 'dismissed') }));
@@ -632,7 +697,7 @@
       const y = calMonth.getFullYear(); const m = calMonth.getMonth();
       const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
       const key = (d) => `${monthKey}-${String(d).padStart(2, '0')}`;
-      const inMonth = films.filter((f) => f.release_date && f.release_date.slice(0, 7) === monthKey && f.status !== 'dismissed'
+      const inMonth = films.filter((f) => f.release_date && f.release_date.slice(0, 7) === monthKey && f.status !== 'dismissed' && viewKey(f) !== 'late'
         && (calState.showImported || f.status !== 'imported'));
       const shown = inMonth.filter((f) => passesFilter(f, calState));
       const byDay = {};
@@ -644,9 +709,9 @@
         const btn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${targets.length} shown` });
         btn.addEventListener('click', () => confirmInline(btn, `Dismiss all ${targets.length} movies matching the current filter?`, async () => {
           const ids = targets.map((f) => f.id);
-          const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'dismissed' });
+          const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'dismissed', from_status: 'suggested' });
           if (res.error) { notify('Bulk dismiss', `Bulk dismiss failed: ${res.error}`, 'error'); return; }
-          window.SRW.dismissedNotice(`${res.changed} movie(s) dismissed`, '', () => window.SRW.runOp('films_bulk_status', { ids, status: 'suggested' }), () => load());
+          window.SRW.dismissedNotice(`${res.changed} movie(s) dismissed`, '', () => window.SRW.runOp('films_bulk_status', { ids, status: 'suggested', from_status: 'dismissed' }), () => load());
           await load();
         }, { danger: true }));
         return btn;
@@ -687,7 +752,7 @@
     try { newView = localStorage.getItem('srw:films-newview') === 'list' ? 'list' : 'calendar'; } catch (e) { /* ignore */ }
     const listModeBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'List' });
     const calModeBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Calendar' });
-    const suggestBar = el('div', { className: 'srw-toolbar' }); // "Accept all sure" / "Match unclear again" (filled below)
+    const suggestBar = el('div', { className: 'srw-toolbar' }, [status]); // progress of a look-up on ThePornDB
     const listWrap = el('div', {}, [suggestBar, suggestedList.node]);
     const newPane = el('div', { hidden: true });
     function applyNewView() {
@@ -702,47 +767,23 @@
     calModeBtn.addEventListener('click', () => { newView = 'calendar'; applyNewView(); });
     newPane.append(el('div', { className: 'srw-subtabs srw-subtabs-inner' }, [listModeBtn, calModeBtn]), listWrap, calPane);
     applyNewView();
+    if (only) { // Library > Upgrade: movies / Multi-file groups (v0.278.0): this one list, without the tabs
+      const pane = only === 'groups' ? groupsPane : panes[only];
+      pane.hidden = false;
+      root.append(pane, counts);
+      if (only === 'groups') loadGroups();
+    } else {
     const tabs = window.SRW.buildPaneTabs([
       { key: 'new', label: 'New releases', pane: newPane },
+      { key: 'late', label: 'Back catalogue', pane: latePane },
       ...TABS.map(([key, label]) => ({ key, label: () => `${label} (${countOf(key)})`, pane: panes[key], watch: counts })),
       { key: 'groups', label: () => `Multi-file groups${groups ? ` (${groups.length})` : ''}`, pane: groupsPane, watch: counts },
     ], 'srw:films-section', 'new');
     tabs.lastElementChild.addEventListener('click', () => { if (groups === null) loadGroups(); });
     if (!groupsPane.hidden) loadGroups(); // the remembered tab is this one
 
-    // ---------- buttons of the suggestions ----------
-    let acceptAllBtn = null;
-    let rematchBtn = null;
-
-    // The buttons for the suggestions (list view of "New releases"). The one-time look-ups of the deleted / empty groups are on Maintenance > Movies.
-    suggestBar.append(
-      (acceptAllBtn = el('button', { className: 'srw-btn', textContent: 'Accept all sure', title: 'Put every suggestion with a sure ThePornDB match on the wishlist',
-        onClick: (e) => {
-          const ids = films.filter((f) => f.status === 'suggested' && f.match_class === 'sure').map((f) => f.id);
-          if (!ids.length) { notify('Accept all sure', 'No sure suggestion left.', 'info'); return; }
-          confirmInline(e.currentTarget, `Put all ${ids.length} sure matches on the wishlist?`, async () => {
-            const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'wanted' });
-            if (res.error) { notify('Accept all sure', res.error, 'error'); return; }
-            window.SRW.dismissedNotice(`${res.changed} movie(s) put on the wishlist`, 'They are on the On Wishlist tab now.',
-              () => window.SRW.runOp('films_bulk_status', { ids, status: 'suggested' }), () => load());
-            await load();
-          });
-        } })),
-      (rematchBtn = el('button', { className: 'srw-btn', textContent: 'Match unclear again',
-        title: 'Looks the unclear suggestions (likely / unsure / no match) up on ThePornDB again and keeps the best candidates -- one request each',
-        onClick: (e) => {
-          const n = films.filter((f) => f.status === 'suggested' && ['likely', 'unsure', 'none'].includes(f.match_class)).length;
-          if (!n) { notify('Match again', 'No unclear suggestion left.', 'info'); return; }
-          confirmInline(e.currentTarget, `Look the ${n} unclear suggestions up on ThePornDB again? One request each (${n}), in the background.`, async () => {
-            const res = await window.SRW.runOp('films_rematch');
-            if (res.error) { notify('Match again', res.error, 'error'); return; }
-            trackSeed(status, () => load());
-          });
-        } })),
-      status,
-    );
-
-    root.append(tabs, newPane, ...TABS.map(([k]) => panes[k]), groupsPane, counts);
+    root.append(tabs, newPane, latePane, ...TABS.map(([k]) => panes[k]), groupsPane, counts);
+    }
     load(); trackSeed(status, () => load());
     window.SRW.runOp('settings_get_all').then((st) => { if (st && !st.error) window.SRW_Releases.loadFilterPresets(st); }).catch(() => {})
       .finally(() => barBuilders.forEach((build) => build()));
@@ -766,7 +807,7 @@
     }
   }
 
-  // One-time look-ups for Maintenance > Movies (moved here from the movie page, which now looks like the scene page): the movies we only know
+  // One-time look-ups for Library > Movies (moved here from the movie page, which now looks like the scene page): the movies we only know
   // by name -- the groups deleted on 2026-10-04 and the empty groups in Stash -- are looked up on ThePornDB (one request each) and arrive
   // as suggestions on Movies > New releases.
   function buildSeedTools() {
@@ -792,7 +833,7 @@
     return node;
   }
 
-  // Maintenance > Movies & groups: bring the movie wishlist into Whisparr (v0.140.0). (Moved to the Movies page in v0.141.0, back in v0.142.0:
+  // Library > Movies & groups: bring the movie wishlist into Whisparr (v0.140.0). (Moved to the Movies page in v0.141.0, back in v0.142.0:
   // new movies are registered automatically, this is only the catch-up / repair tool.) Whisparr is told about the movies per the Whisparr scope preset like
   // for the scenes (bookkeeping only / Whisparr searches / full Whisparr; nothing under "No Whisparr"). A dry run first, then apply.
   // One block for a Whisparr job of the movies (dry run + apply + result list), used by both the registration sync and the folder report (stage B).
@@ -891,5 +932,255 @@
     });
   }
 
-  window.SRW_Films = { buildPane, buildTpdbSearch, buildSeedTools, buildWhisparrSyncTools, buildWhisparrFileTools, buildWhisparrHistoryTools };
+  // ---------- the studio page: the studio's movies on ThePornDB, by year (v0.279.0) ----------
+  const CATALOG_STATE = { library: ['In library', 'sure'], wishlist: ['On wishlist', 'likely'], dismissed: ['Dismissed', 'none'], missing: ['Missing', 'unsure'] };
+
+  const CATALOG_FOLD_KEY = 'entity:catalog-tools'; // the same choice as for the scenes' "Catalog" line
+
+  // The movie side of a studio's Releases tab (v0.279.0), built like the scenes' "Missing from Catalog" (v0.283.0): a "Catalog" line with the
+  // years and the date window, the filter bar, the selection bar and the list (missing and wishlist; dismissed and owned on request).
+  function buildStudioCatalog(uuid, localId) {
+    const { el, notify, iconButton, buildFilteredPagedList, confirmInline } = window.SRW;
+    const root = el('div', { className: 'srw-movie-catalog' });
+    const counts = () => window.dispatchEvent(new CustomEvent('srw:counts-changed'));
+    let items = [];
+    let loaded = new Set();
+    let allYears = false;
+    let dateWindow = null;
+    let truncated = false;
+    let showLibrary = false;
+    let view = null;
+    let onPage = [];
+    const castOptions = []; // filled before the filter bar is built
+    const summary = el('span', { className: 'srw-hint srw-catalog-summary', textContent: 'Loading…' });
+    const attention = el('span', { className: 'srw-catalog-attention' });
+    const arrow = el('span', { className: 'srw-fb-arrow' });
+    const tools = el('div', { className: 'srw-backlog-picker' });
+    const toggle = el('button', { type: 'button', className: 'srw-btn srw-catalog-toggle', title: 'Date window, years to load, reload' }, [el('span', { textContent: 'Catalog' }), arrow]);
+    const openTools = (on) => {
+      tools.hidden = !on;
+      toggle.classList.toggle('srw-btn-on', on);
+      arrow.replaceChildren(window.SRW.icon(on ? 'faChevronUp' : 'faChevronDown') || document.createTextNode(on ? '▴' : '▾'));
+    };
+    openTools(!!window.SRW.storedOpen(CATALOG_FOLD_KEY));
+    toggle.addEventListener('click', () => { openTools(tools.hidden); window.SRW.storeOpen(CATALOG_FOLD_KEY, !tools.hidden); });
+
+    const fields = {
+      text: (m) => m.title,
+      description: (m) => m.description,
+      tags: (m) => (m.tags || []).join(' '),
+      cast: (m) => (m.performers || []).join('|'),
+      date: (m) => m.date,
+      vr: (m) => /\bvr\b/i.test(`${m.title} ${(m.tags || []).join(' ')}`),
+    };
+    const listed = (dismissed) => items.filter((m) => m.state === 'missing' || m.state === 'wishlist'
+      || (m.state === 'dismissed' && dismissed) || (m.state === 'library' && showLibrary));
+    const selectable = (list) => list.filter((m) => m.state === 'missing' && m.film_id);
+    const matching = () => (view ? window.SRW.filterLocally(listed(view.state.showDismissed), view.state, fields) : []);
+
+    // after every change: the line above and the list
+    function refresh() {
+      const missing = items.filter((m) => m.state === 'missing').length;
+      const years = allYears ? 'All years' : [...loaded].sort((x, y) => y - x).join(', ');
+      summary.textContent = years ? `${years} loaded (${items.length} movies)` : 'No year loaded yet';
+      if (truncated) summary.textContent += ' — the studio has more than could be read at once';
+      attention.textContent = !items.length ? '' : (missing ? `${missing} missing` : 'Nothing missing');
+      view.node.hidden = bulk.node.hidden = !items.length;
+      if (items.length) view.reload(); // local data: no request
+    }
+    async function reread() { show(await window.SRW.runOp('films_studio_catalog', { uuid, local_id: localId })); }
+    function show(res) {
+      if (res.error) { summary.textContent = `error: ${res.error}`; return; }
+      items = res.items || [];
+      loaded = new Set(res.years || []);
+      allYears = !!res.all_years;
+      dateWindow = res.window || null;
+      if (res.truncated !== undefined) truncated = !!res.truncated;
+      castOptions.splice(0, castOptions.length, ...window.SRW.castOptionsFor(items.map((m) => ({ cast_names: fields.cast(m) })), ''));
+      drawTools();
+      refresh();
+    }
+    async function load(years, btn) {
+      btn.disabled = true;
+      summary.textContent = 'Asking ThePornDB…';
+      const res = await window.SRW.runOp('films_studio_catalog_load', { uuid, years, local_id: localId });
+      btn.disabled = false;
+      show(res);
+      counts();
+    }
+
+    // the date window, the years (green = loaded, struck out = outside the window) and the load buttons
+    function drawTools() {
+      const win = dateWindow || {};
+      const fromYear = win.from ? Number(win.from.slice(0, 4)) : null;
+      const untilYear = win.until ? Number(win.until.slice(0, 4)) : null;
+      const newest = new Date().getFullYear() + 1;
+      const oldest = Math.min(newest - 14, fromYear || newest, ...loaded);
+      const boxes = [];
+      for (let y = newest; y >= oldest; y--) {
+        const isLoaded = allYears || loaded.has(y);
+        const outside = (fromYear !== null && y < fromYear) || (untilYear !== null && y > untilYear);
+        const cb = el('input', { type: 'checkbox', className: 'srw-backlog-year-checkbox' });
+        cb.disabled = outside;
+        boxes.push({ y, cb, label: el('label', {
+          className: `srw-backlog-year-label${isLoaded ? ' srw-year-loaded' : ''}${outside ? ' srw-year-outside' : ''}`,
+          title: outside ? 'Outside this studio\'s date window' : (isLoaded ? 'Already loaded -- tick to reload' : ''),
+        }, [cb, ` ${isLoaded ? '✓ ' : ''}${y}`]) });
+      }
+      const loadBtn = el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Load selected years' });
+      loadBtn.addEventListener('click', () => {
+        const chosen = boxes.filter((x) => x.cb.checked).map((x) => x.y);
+        if (!chosen.length) { notify('Movies', 'Tick at least one year.', 'info'); return; }
+        load(chosen, loadBtn);
+      });
+      const allBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'All years', title: 'Every movie of the studio inside the date window' });
+      allBtn.addEventListener('click', () => confirmInline(allBtn,
+        `Load every movie of this studio${win.from || win.until ? ' inside the date window' : ''}? One ThePornDB request per 25 movies.`, () => load([], allBtn)));
+      const controls = [loadBtn, allBtn];
+      if (loaded.size || allYears) {
+        const reloadBtn = iconButton('button', 'faRotate', 'Reload', { className: 'srw-btn srw-btn-sm', title: 'Ask ThePornDB again for the loaded years' });
+        reloadBtn.addEventListener('click', () => load(allYears ? [] : [...loaded], reloadBtn));
+        controls.push(reloadBtn);
+      }
+      const parts = [el('div', { className: 'srw-backlog-years' }, boxes.map((x) => x.label)), el('div', { className: 'srw-backlog-year-controls' }, controls)];
+      if (dateWindow) parts.unshift(windowEditor(dateWindow));
+      tools.replaceChildren(...parts);
+    }
+    function windowEditor(win) {
+      const from = el('input', { type: 'date', className: 'srw-list-date-filter', value: win.own_from || '' });
+      const until = el('input', { type: 'date', className: 'srw-list-date-filter', value: win.until || '' });
+      const save = el('button', { type: 'button', className: 'srw-btn srw-btn-sm', textContent: 'Save' });
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        const res = await window.SRW.runOp('backlog_set_window', { provider: win.provider, entity_type: 'studio', entity_stashdb_id: win.stashdb_id,
+          from_date: from.value, until_date: until.value });
+        if (res.error) { save.disabled = false; notify('Date window', res.error, 'error'); return; }
+        notify('Date window', 'Saved.', 'success');
+        await reread();
+      });
+      return el('div', { className: 'srw-window-editor' }, [
+        el('span', { className: 'srw-list-date-range-label', textContent: 'Date window: from' }), from,
+        el('span', { className: 'srw-list-date-range-label', textContent: 'until' }), until, save,
+        win.from_is_default ? el('span', { className: 'srw-hint', textContent: ` (From: global default ${win.from})` }) : null,
+        el('span', { className: 'srw-hint srw-info', textContent: 'ⓘ', title: 'The same window as for this studio\'s scenes: which years and movies load here.' }),
+      ]);
+    }
+
+    const setState = (movie, status) => {
+      movie.state = status === 'wanted' ? 'wishlist' : (status === 'dismissed' ? 'dismissed' : 'missing');
+      refresh();
+      counts();
+    };
+    // One indexer search of a wishlist movie (1-3 queries); a find waits under Queue > Review, nothing is downloaded by itself.
+    async function search(movie) {
+      const res = await window.SRW.runOp('films_search', { id: movie.film_id });
+      if (res.error) notify('Movie search', `${movie.title}: ${res.error}`, 'error');
+      else if (res.result === 'needs_review') notify('Movie search', `Candidate found: ${res.candidate.title} -- see Queue > Review.`, 'success');
+      else notify('Movie search', res.result === 'no_match' ? `Nothing usable found for ${movie.title}.`
+        : (res.result === 'not_searched' ? `${movie.title}: ${res.reason}` : `${movie.title}: search failed. ${res.error || ''}`), 'info');
+    }
+    const act = async (movie, status, andSearch) => {
+      const res = await window.SRW.runOp('films_set_status', { id: movie.film_id, status });
+      if (res.error) { notify('Movie', res.error, 'error'); return; }
+      setState(movie, status);
+      if (status === 'dismissed') {
+        window.SRW.dismissedNotice(`Dismissed: ${movie.title}`, '',
+          () => window.SRW.runOp('films_set_status', { id: movie.film_id, status: res.previous }), () => setState(movie, res.previous));
+      } else if (andSearch) await search(movie);
+      else notify('Movie', `On the wishlist: ${movie.title}`, 'success');
+    };
+
+    // tick boxes on the missing movies: "select this page" / "Select all", then Add n / Add + search n / Dismiss n (the shared selection bar)
+    const chosen = new Map();
+    const selection = { has: (k) => chosen.has(k), add: (k, x) => chosen.set(k, x), delete: (k) => chosen.delete(k), clear: () => chosen.clear(),
+      items: () => [...chosen.values()], get size() { return chosen.size; } };
+    const setMany = async (ids, status, from) => window.SRW.runOp('films_bulk_status', { ids, status, from_status: from });
+    const addChosen = (andSearch) => (chosenItems, btn) => confirmInline(btn,
+      andSearch ? `Add ${chosenItems.length} movie(s) to your wishlist and search each now (1–3 indexer requests per movie)?`
+        : `Add ${chosenItems.length} movie(s) to your wishlist?`, async () => {
+        const ids = chosenItems.map((x) => x.id);
+        const res = await setMany(ids, 'wanted', 'suggested');
+        if (res.error) { notify('Movies', res.error, 'error'); return; }
+        notify('Movies', `${res.changed} movie(s) on the wishlist`, 'success');
+        selection.clear();
+        await reread();
+        counts();
+        if (andSearch) {
+          for (const movie of items.filter((m) => ids.includes(m.film_id) && m.state === 'wishlist')) await search(movie);
+        }
+      });
+    const bulk = window.SRW.buildBulkDismissBar({
+      getPage: () => selectable(onPage), getTotal: () => selectable(matching()).length,
+      filterActive: () => Boolean(view && window.SRW.isFilterActive(view.state)),
+      loadAll: async () => selectable(matching()), keyOf: (m) => String(m.film_id || m.id), pick: (m) => ({ id: m.film_id || m.id }), noun: 'movies', selection,
+      dismissChunk: async (chunk) => {
+        const res = await setMany(chunk.map((x) => x.id), 'dismissed', 'suggested');
+        return res.error ? res : { previous: chunk };
+      },
+      undo: (rows) => setMany(rows.map((r) => r.id), 'suggested', 'dismissed'),
+      onDone: async () => { await reread(); counts(); },
+      redraw: () => view.reload(), // local data: no request
+      extraActions: [
+        { label: (n) => `Add ${n}`, icon: 'faPlus', title: 'Put the selected movies on the wishlist', run: addChosen(false) },
+        { label: (n) => `Add + search ${n}`, icon: ['faPlus', 'faMagnifyingGlass'], title: 'Put the selected movies on the wishlist and search each now', run: addChosen(true) },
+      ],
+    });
+
+    const row = (m) => {
+      const [label, tone] = CATALOG_STATE[m.state] || [m.state, 'none'];
+      const buttons = [];
+      if (m.state === 'missing' && m.film_id) {
+        buttons.push(iconButton('button', 'faPlus', 'Add', { className: 'srw-btn srw-btn-sm', title: 'Add to the Movies wishlist', onClick: () => act(m, 'wanted') }));
+        buttons.push(iconButton('button', ['faPlus', 'faMagnifyingGlass'], 'Add + search', { className: 'srw-btn srw-btn-sm',
+          title: 'Add + search: put it on the wishlist and search the indexers right now', onClick: () => act(m, 'wanted', true) }));
+        buttons.push(el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Not interested', onClick: () => act(m, 'dismissed') }));
+      }
+      if (m.state === 'wishlist' && m.film_id) {
+        const now = iconButton('button', 'faMagnifyingGlass', 'Search now', { className: 'srw-btn srw-btn-sm' });
+        now.addEventListener('click', async () => { now.disabled = true; window.SRW.busyIcon(now); await search(m); await reread(); });
+        buttons.push(now);
+      }
+      if (m.state === 'dismissed' && m.film_id) buttons.push(iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn srw-btn-sm', title: 'Restore: back to where it was before the dismiss', onClick: async () => {
+        const res = await window.SRW.runOp('films_restore', { ids: [m.film_id], fallback: 'suggested' });
+        if (res.error) { notify('Restore', res.error, 'error'); return; }
+        notify('Movie', `Restored: ${m.title}`, 'success');
+        await reread();
+        counts();
+      } }));
+      if (m.group_id) buttons.push(iconButton('a', 'faLayerGroup', 'Open group', { className: 'srw-btn srw-btn-sm', href: `/groups/${m.group_id}`, target: '_blank', rel: 'noopener noreferrer' }));
+      return el('li', { className: 'srw-release-item srw-film-row' }, [
+        selectable([m]).length ? bulk.checkbox(m) : el('span', { className: 'srw-row-select' }),
+        m.image_url ? el('img', { className: 'srw-film-thumb', src: window.SRW.imageSrc(m.image_url), loading: 'lazy', alt: '' }) : el('span', { className: 'srw-film-thumb srw-film-thumb-empty', textContent: '🎬' }),
+        el('div', { className: 'srw-row-info' }, [
+          el('div', {}, [el('span', { className: 'srw-release-title', textContent: m.title }), el('span', { className: `srw-film-class srw-film-class-${tone}`, textContent: label }),
+            window.SRW.providerBadge('theporndb', m.url)]),
+          el('div', { className: 'srw-hint', textContent: [m.date, m.minutes ? `${Math.round(m.minutes)} min` : null, (m.performers || []).slice(0, 5).join(', ')].filter(Boolean).join(' — ') }),
+        ]),
+        rowActions(buttons),
+      ]);
+    };
+
+    view = buildFilteredPagedList({
+      filters: ['search', 'description', 'vr', 'cast', 'dates', 'dismissed'], perPage: 40, showFilterBarFrom: -1, castOptions,
+      emptyText: 'No movie is missing.',
+      extraFilters: {
+        also: (changed) => {
+          const cb = el('input', { type: 'checkbox' });
+          cb.checked = showLibrary;
+          cb.addEventListener('change', () => { showLibrary = cb.checked; changed(); });
+          return [el('label', { className: 'srw-provider-filter-item', title: 'Also list the movies your library has already' }, [cb, ' In library'])];
+        },
+        describe: (add) => { if (showLibrary) add('In library shown', () => { showLibrary = false; }); },
+        clear: () => { showLibrary = false; },
+      },
+      fetchPage: (f, page, perPage) => window.SRW.localPageFetcher(() => listed(f.showDismissed), fields)(f, page, perPage),
+      renderItems: (page) => { onPage = page; const ul = el('ul', { className: 'srw-release-list' }, page.map(row)); bulk.update(); return ul; },
+    });
+    view.node.hidden = bulk.node.hidden = true;
+    root.append(el('div', { className: 'srw-catalog-row' }, [toggle, summary, attention]), tools, bulk.node, view.node);
+    reread().then(() => { if (!items.length && window.SRW.storedOpen(CATALOG_FOLD_KEY) === null) openTools(true); });
+    return root;
+  }
+
+  window.SRW_Films = { buildPane, buildStudioCatalog, buildTpdbSearch, buildSeedTools, buildWhisparrSyncTools, buildWhisparrFileTools, buildWhisparrHistoryTools };
 })();

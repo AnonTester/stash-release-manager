@@ -92,6 +92,15 @@ def main():
         }
         qs = "&".join(f"{k}={v}" for k, v in params.items() if v is not None)
         result = _get(sidecar_url, f"/releases?{qs}")
+    elif mode == "scene_page_status":
+        result = _get(sidecar_url, f"/scene-page/{int(args.get('scene_id'))}", timeout=20)
+    elif mode == "scene_page_upgrade":
+        result = _post(sidecar_url, f"/scene-page/{int(args.get('scene_id'))}/upgrade" + ("" if args.get("search", True) else "?search=false"), {}, timeout=90)
+    elif mode == "ui_overview":
+        # Home page and navigation badges (UI v2): queue stage counts, newest finds, latest imports, running downloads, last job runs
+        result = _get(sidecar_url, f"/dashboard/overview?recent={int(args.get('recent') or 8)}", timeout=30)
+    elif mode == "home_providers_set":
+        result = _post(sidecar_url, "/dashboard/home-providers", {"hidden": args.get("hidden") or []})
     elif mode == "releases_download_progress":
         # "Activity display" (2026-09-20) -- one batched SABnzbd queue
         # snapshot for every currently-downloading 'sent_to_whisparr'
@@ -180,6 +189,11 @@ def main():
         result = _post(sidecar_url, f"/films/{args.get('id')}/use-scenes", {}, timeout=60)
     elif mode == "films_group_info":
         result = _get(sidecar_url, f"/films/group/{args.get('group_id')}", timeout=60)
+    elif mode == "films_studio_catalog":
+        result = _get(sidecar_url, f"/films/studio-catalog?uuid={quote(str(args.get('uuid') or ''), safe='')}"
+                      + (f"&local_id={int(args['local_id'])}" if args.get("local_id") else ""), timeout=90)
+    elif mode == "films_studio_catalog_load":
+        result = _post(sidecar_url, "/films/studio-catalog", {"uuid": args.get("uuid"), "years": args.get("years") or [], "local_id": args.get("local_id")}, timeout=600)
     elif mode == "films_group_series":
         result = _get(sidecar_url, f"/films/group/{args.get('group_id')}/series", timeout=90)
     elif mode == "films_group_series_add":
@@ -282,6 +296,10 @@ def main():
     elif mode == "releases_undismiss":
         path = f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/undismiss" + ("?previous=true" if args.get("previous") else "")
         result = _post(sidecar_url, path, {})
+    elif mode == "releases_restore_dismissed":
+        result = _post(sidecar_url, "/releases/restore-dismissed", {"scenes": args.get("scenes") or []}, timeout=600)
+    elif mode == "films_restore":
+        result = _post(sidecar_url, "/films/restore", {"ids": args.get("ids") or [], "fallback": args.get("fallback") or "wanted"}, timeout=120)
     elif mode == "releases_retry_failed":
         path = f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/retry-failed"
         result = _post(sidecar_url, path, {}, timeout=30)
@@ -301,7 +319,7 @@ def main():
         # routers/releases.py's query().
         keys = ("statuses", "q", "search_description", "search_tags", "entity_type", "vr", "providers",
                 "date_from", "date_until", "page", "per_page", "ids_only", "light", "entities", "late_addition", "order", "upgrades",
-                "pairing", "with_pairings", "undecided")
+                "pairing", "with_pairings", "undecided", "waiting")
         result = _post(sidecar_url, "/releases/query", {k: args[k] for k in keys if k in args}, timeout=60)
     elif mode == "releases_bulk_status":
         # Calendar/List "Dismiss N shown" + its Undo, see
@@ -606,6 +624,8 @@ def main():
         result = _post(sidecar_url, f"/maintenance/upgrades/library-check/start?force={'true' if args.get('force') else 'false'}", {}, timeout=30)
     elif mode == "upgrades_library_check_status":
         result = _get(sidecar_url, "/maintenance/upgrades/library-check/status", timeout=30)
+    elif mode == "upgrades_finish_replacements":
+        result = _post(sidecar_url, "/maintenance/upgrades/finish-replacements", {}, timeout=120)
     elif mode == "upgrades_search":
         # Real grab only when dry_run is explicitly false (bool or string).
         qs = "?dry_run=false" if str(args.get("dry_run")).lower() in ("false", "0") else "?dry_run=true"
@@ -797,13 +817,17 @@ def main():
         # A real move+scan+verify round trip per completed download,
         # not just a status flip -- same generous-timeout reasoning as
         # releases_fix_mismatch/maintenance_check_apply above.
-        result = _post(sidecar_url, "/file-import/run", {}, timeout=120)
+        result = _post(sidecar_url, "/file-import/run", {}, timeout=30)  # starts the run in the background; file_import_status tells when it is done
     elif mode == "file_import_status":
         result = _get(sidecar_url, "/file-import/status", timeout=15)
     elif mode == "file_import_source_status":
         result = _get(sidecar_url, "/file-import/source-status", timeout=15)
     elif mode == "file_import_sync_source":
         result = _post(sidecar_url, "/file-import/sync-source", {}, timeout=15)
+    elif mode == "recycle_bin_files":
+        result = _get(sidecar_url, "/file-import/recycle-bin/files", timeout=30)
+    elif mode == "recycle_bin_restore":
+        result = _post(sidecar_url, f"/file-import/recycle-bin/restore/{int(args.get('record_id'))}", {}, timeout=700)
     elif mode == "recycle_bin_cleanup_run":
         result = _post(sidecar_url, "/file-import/recycle-bin/cleanup", {}, timeout=60)
     elif mode == "recycle_bin_cleanup_status":

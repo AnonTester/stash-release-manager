@@ -1,5 +1,5 @@
 """Series list for the Group page tab (v0.120.0): every movie of the series a group belongs to ("Breakin' 'Em In #14" -> all "Breakin' 'Em In N"),
-each marked in the library / on the Movies wishlist / available. ONE ThePornDB /movies request per lookup (the series name without its
+each marked in the library / on the Movies wishlist / available. One or two ThePornDB /movies requests per lookup (the series name without its
 number, up to 50 results); "same series" = the title without its trailing number equals the group's."""
 import re
 
@@ -27,12 +27,17 @@ def _local_keys(name):
     return keys
 
 
-def lookup(client, group_name, per_page=50):
+def lookup(client, group_name, per_page=25, pages=2):
     """The raw ThePornDB records of the same series, sorted by number then year. Returns {"text", "records", "more"}."""
     text = film_stashdb.search_text(group_name)
-    resp = client._get("/movies", params={"q": text, "per_page": per_page})
-    resp.raise_for_status()
-    results = resp.json().get("data") or []
+    results = []
+    for page in range(1, pages + 1):  # ThePornDB gives at most 25 a page
+        resp = client._get("/movies", params={"q": text, "per_page": per_page, "page": page})
+        resp.raise_for_status()
+        found = resp.json().get("data") or []
+        results += found
+        if len(found) < per_page:
+            break
     key = film_repo.norm_title(text)
     same = [r for r in results if key and film_repo.norm_title(film_stashdb.search_text(r.get("title"))) == key]
     # ThePornDB often has a second, thinner entry for the same number (no apostrophe in the title, 0 min, few performers, a later date):
@@ -52,7 +57,7 @@ def lookup(client, group_name, per_page=50):
     for r in records:
         n = _number(r.get("title"))
         r["_folded"] = (folded.get(n, 1) - 1) if n is not None else 0
-    return {"text": text, "records": records, "more": len(results) >= per_page}
+    return {"text": text, "records": records, "more": len(results) >= per_page * pages}
 
 
 def describe(db, records, local_groups):

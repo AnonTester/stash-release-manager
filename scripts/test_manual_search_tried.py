@@ -1,5 +1,7 @@
 """Manual search marks only the release's OWN name as tried (not its other resolutions), with the real reason (v0.221.10).
 Run: venv/bin/python scripts/test_manual_search_tried.py"""
+import atexit
+import shutil
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 from db import Database
@@ -17,6 +19,7 @@ class FakeSource:
     def indexer_priorities(self): return {}
 
 d = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, d, True)  # test files can be large, /tmp is a RAM disk
 db = Database(os.path.join(d, "t.sqlite3"))
 with db.connect() as c:
     c.execute("INSERT INTO release (provider, scene_stashdb_id, entity_type, entity_stashdb_id, title, status, scene_created) VALUES ('stashdb','s1','studio','e1','T','new','2026-01-01')")

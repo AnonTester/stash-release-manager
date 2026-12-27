@@ -37,11 +37,12 @@
     { key: 'connections', icon: 'faPlug', label: 'Connections' },
     { key: 'search_quality', icon: 'faRss', label: 'Search & Quality' },
     { key: 'import_naming', icon: 'faFileLines', label: 'Import & Naming' },
-    { key: 'jobs', icon: 'faClock', label: 'Jobs' },
+    { key: 'jobs', icon: 'faClock', label: 'Schedules' },
+    { key: 'data', icon: 'faDatabase', label: 'Data & Backup' },
   ];
   // Hashes of the tab layout before v0.145.0 (bookmarks, browser history).
   // (#watchlist is forwarded to the Watchlist page in render().)
-  const OLD_TAB_KEYS = { metadata_providers: 'connections', indexers: 'search_quality', schedule: 'general', file_naming: 'import_naming' };
+  const OLD_TAB_KEYS = { metadata_providers: 'connections', indexers: 'search_quality', schedule: 'general', file_naming: 'import_naming', backup: 'data', recycle: 'data' };
 
   // Cuts a built section at its sub-headings: the part before the first one stays in `section`, each following part becomes its own
   // .srw-settings-section (heading turned into an h4). Returns them by heading text. Lets one builder feed several tabs.
@@ -147,7 +148,7 @@
     // file for boolean HTML attributes).
     const panels = {};
 
-    // General: what to look after and the overall workflow, plus housekeeping (releases page size, recycle bin, history log).
+    // General: what to look after and the overall workflow, plus the size of the lists on the Discover page.
     const scopeState = createScopeStateRegistry();
     panels.general = el('div');
     panels.general.appendChild(el('div', { className: 'srw-settings-section' }, [
@@ -165,13 +166,13 @@
         el('h4', { textContent: 'Workflow (Whisparr scope)' }),
         buildWhisparrScopeSection(settings, (src, preset) => { importSection.applySource(src); scopeState.apply(preset); }),
       ]);
-      // Stage B of Whisparr for movies (v0.158.0): off until the dry run in Maintenance > Movies & groups > Whisparr has been seen.
+      // Stage B of Whisparr for movies (v0.158.0): off until the dry run in Library > Movies & groups > Whisparr has been seen.
       const fileAuto = el('div', {}, [el('p', { className: 'srw-subsection-heading', textContent: 'Imported movies' })]);
       appendSettingRow(fileAuto, {
         label: 'Tell Whisparr the folder of imported movies', key: 'film_whisparr_file_auto', value: settings.film_whisparr_file_auto === 'true' ? 'true' : 'false',
         options: [['false', 'Off'], ['true', 'On']],
         hint: 'After a movie is imported, Whisparr is told its folder and re-reads it (nothing is moved or deleted), so it shows the movie as having a file. '
-          + 'Keep it off until you have seen the dry run (Maintenance > Movies & groups > Whisparr > “Imported movies”); the movies imported before are caught up there by hand.',
+          + 'Keep it off until you have seen the dry run (Library > Movies & groups > Whisparr > “Imported movies”); the movies imported before are caught up there by hand.',
       });
       workflow.appendChild(fileAuto);
       // Stage D (v0.160.0): wanted movies whose file is already in the library -- the clear cases are used automatically after the Whisparr sync.
@@ -180,7 +181,7 @@
         label: 'Use the existing file automatically', key: 'film_library_auto', value: settings.film_library_auto === 'true' ? 'true' : 'false',
         options: [['false', 'Off'], ['true', 'On']],
         hint: 'A wanted movie whose file Whisparr / Stash already have (length fits, at most one group) is linked to it instead of being downloaded again. '
-          + 'Nothing is downloaded, moved or deleted. Keep it off until you have looked at the list (Maintenance > Movies & groups > Already in the library); movies where the length does not fit always wait for you.',
+          + 'Nothing is downloaded, moved or deleted. Keep it off until you have looked at the list (Library > Movies & groups > Already in the library); movies where the length does not fit always wait for you.',
       });
       workflow.appendChild(libAuto);
       scopeState.add(libAuto, ['no_whisparr'], 'Not used: with “No Whisparr” the movies are not looked up in Whisparr, so this check has nothing to go on.');
@@ -193,9 +194,11 @@
     defaultWindowFrom = settings.default_window_from || '';
     panels.general.appendChild(buildWatchlistSourceSection(settings, () => render(container)));
     panels.general.appendChild(buildReleasesPageSection(settings));
-    if (importParts['Recycle bin']) panels.general.appendChild(importParts['Recycle bin']);
-    if (importParts['History log']) panels.general.appendChild(importParts['History log']);
-    panels.general.appendChild(buildTransferSection());
+    // UI v2: what keeps your data safe and tidy has a tab of its own (it made General a three-screen scroll): recycle bin, history log, backup and move.
+    panels.data = el('div');
+    if (importParts['Recycle bin']) panels.data.appendChild(importParts['Recycle bin']);
+    if (importParts['History log']) panels.data.appendChild(importParts['History log']);
+    panels.data.appendChild(buildTransferSection());
 
     // Connections: every program with its URL/key/check and the settings that exist only because of it.
     panels.connections = await buildConnectionsArea(settings, effective, secretPlaceholder, scopeState);
@@ -1842,7 +1845,7 @@
         textContent: 'Choice: the best resolution is taken when it has plenty of seeders; with only a few, a lower resolution that has several times as many seeders wins. '
           + 'A torrent nobody seeds, or whose size cannot fit the scene\'s length (probably mislabelled), is only a last resort. A name without a resolution is judged from the scene\'s length and the size. '
           + 'Monitor: the running torrents are checked regularly. One that makes no progress for the stall time, with nothing real downloaded, is replaced by another torrent when the search finds one '
-          + '(the old one is removed with its data and never used again); without another torrent it is shown as stuck in Activity > Stuck. One with real progress is only flagged, never given up.',
+          + '(the old one is removed with its data and never used again); without another torrent it is shown as stuck in Queue > Stuck. One with real progress is only flagged, never given up.',
       }));
       [['torrent_min_seeders', 'Fewer seeders than this = last resort', '1', { min: '0', step: '1' }],
         ['torrent_plenty_seeders', 'Plenty of seeders (the best resolution is taken at this many)', '10', { min: '1', step: '1' }],
@@ -1872,7 +1875,7 @@
         className: 'srw-hint',
         textContent: 'When nothing in the profile exists for a scene that is at least this many days old, a 2160p release is taken and scaled down to 1080p HEVC before the import '
           + '(the original is not kept; the file has new hashes, so it is checked by its perceptual hash with a tolerance), and an SD release is taken as it is. 0 = off. '
-          + 'The re-encode uses a quality target (variable bitrate): lower number = better and larger, 24 is a good start. Hardware encoding (Intel/AMD via /dev/dri) is used when it works, else the CPU. CPU speed: "veryfast" is several times quicker than "medium" for slightly larger files. H.264 gives larger files than H.265 but some chips can only encode that in hardware (try it if H.265 says "hardware not available"). "Where to encode" = encode worker hands the work to a faster machine running worker/srm_encode_worker.py (see INSTALL.md); while it is off, the download just waits. "Library on the worker" / "Downloads on the worker" tell the worker where it finds the sidecar\'s /media and /downloads folders on its own machine (sent with every job; the worker needs no --map then). Maintenance > Convert always uses a worker.',
+          + 'The re-encode uses a quality target (variable bitrate): lower number = better and larger, 24 is a good start. Hardware encoding (Intel/AMD via /dev/dri) is used when it works, else the CPU. CPU speed: "veryfast" is several times quicker than "medium" for slightly larger files. H.264 gives larger files than H.265 but some chips can only encode that in hardware (try it if H.265 says "hardware not available"). "Where to encode" = encode worker hands the work to a faster machine running worker/srm_encode_worker.py (see INSTALL.md); while it is off, the download just waits. "Library on the worker" / "Downloads on the worker" tell the worker where it finds the sidecar\'s /media and /downloads folders on its own machine (sent with every job; the worker needs no --map then). Library > Convert always uses a worker.',
       }));
       [['fallback_resolution_days', 'Days after the release date (0 = off)', 'number', '10', { min: '0', max: '365', step: '1' }],
         ['fallback_accept_sd', 'Accept SD as a last resort', 'select', 'true', { options: [['true', 'Yes'], ['false', 'No']] }],
@@ -2392,7 +2395,7 @@
       className: 'srw-hint',
       textContent: `Watchlist entries whose newest scene (by release date) is older than ${settings.inactive_after_months || '18'} months, that have `
         + 'no scenes, or that were deleted/merged on StashDB. Career end and death dates are only shown as '
-        + 'extra information. Nothing is removed automatically. The threshold and the refresh interval are set in Settings > Jobs.',
+        + 'extra information. Nothing is removed automatically. The threshold and the refresh interval are set in Settings > Schedules.',
     }));
     const runBtn = el('button', {
       className: 'srw-btn srw-btn-primary', textContent: 'Check now',
@@ -2418,7 +2421,9 @@
     const selectMore = el('button', { type: 'button', className: 'srw-btn' });
     selectMore.hidden = true;
     const selectLabel = el('span', { className: 'srw-hint' });
-    const bulkKeep = el('button', { className: 'srw-btn', textContent: 'Keep selected', title: 'Keep the selected entries on the watchlist' });
+    const bulkKeep = window.SRW.iconButton('button', 'faCheck', 'Keep selected', { title: 'Keep the selected entries on the watchlist' });
+    const bulkKeepCount = el('span');
+    bulkKeep.append(bulkKeepCount);
     const bulkRemove = el('button', { className: 'srw-btn srw-btn-danger', textContent: 'Remove selected' });
     const bulkStatus = el('span', { className: 'srw-hint' });
     const bulkBar = el('div', { className: 'srw-inactive-bulk' }, [
@@ -2437,6 +2442,7 @@
     function updateBulk() {
       const n = selected.size;
       selectLabel.textContent = ` ${n} selected`;
+      bulkKeepCount.textContent = n ? ` ${n}` : '';
       bulkKeep.disabled = bulkRemove.disabled = n === 0;
       bulkRemove.textContent = `${removeLabel} (selected)`;
       syncSelectAll();
@@ -2490,6 +2496,32 @@
       }
     }
 
+    // Filter by the reason written behind an entry (v0.282.0), behind the funnel like the other filters.
+    let reason = '';
+    let reasonSelect = null;
+    const REASONS = [['no_scenes', 'No scenes at all'], ['no_recent_scene', 'No new scene'], ['deleted_stashdb', 'Deleted on StashDB'],
+      ['deleted_theporndb', 'Deleted on ThePornDB'], ['career_ended', 'Career ended'], ['died', 'Died']];
+    const reasonLabel = (key) => (REASONS.find((r) => r[0] === key) || [key, key])[1];
+    const hasReason = (x) => !reason || x.reasons.some((r) => r.key === reason);
+    function paintReasons() {
+      if (!reasonSelect) return;
+      [...reasonSelect.options].forEach((o) => {
+        const n = o.value ? currentItems.filter((x) => x.reasons.some((r) => r.key === o.value)).length : currentItems.length;
+        o.textContent = `${o.value ? reasonLabel(o.value) : 'All reasons'} (${n})`;
+        o.hidden = !!o.value && !n && o.value !== reason;
+      });
+    }
+    const extraFilters = {
+      nodes: (changed) => {
+        reasonSelect = window.SRW.buildSelect([['', 'All reasons'], ...REASONS].map(([key, label]) => ({ key, label })),
+          () => reason, (v) => { reason = v; changed(); }, 'Why the entry is proposed (the text behind its name)');
+        paintReasons();
+        return [reasonSelect];
+      },
+      describe: (add) => { if (reason) add(reasonLabel(reason), () => { reason = ''; }); },
+      clear: () => { reason = ''; },
+    };
+
     function render(data) {
       if (!data || data.error) { runStatus.textContent = ` error: ${data && data.error}`; return; }
       const running = data.job && data.job.running;
@@ -2504,7 +2536,7 @@
       removeLabel = data.mode === 'tag' ? 'Remove from watchlist' : 'Unfavorite';
       updateBulk();
       if (!view) {
-        baseFetch = window.SRW.localPageFetcher(() => currentItems, {
+        baseFetch = window.SRW.localPageFetcher(() => currentItems.filter(hasReason), {
           text: (x) => x.name, type: (x) => x.entity_type, date: (x) => x.newest_scene_date,
         });
         // Filter + paging (2026-09-26): name, studio/performer, newest-scene date range.
@@ -2512,12 +2544,14 @@
           filters: ['search', 'type', 'dates'],
           perPage: 40,
           emptyText: 'Nothing to review.',
+          extraFilters,
           fetchPage: async (f, page, perPage) => {
             lastFilter = f;
             const shown = await baseFetch(f, page, perPage);
             pageItems = (shown.items || []).filter((x) => x.local_id);
             matchingItemsNow = ((await baseFetch(f, 1, 1000000)).items || []).filter((x) => x.local_id); // local data, no request
             syncSelectAll();
+            paintReasons();
             return shown;
           },
           renderItems: renderInactiveItems,
@@ -2539,8 +2573,7 @@
           ? el('a', { href: `/${item.entity_type}s/${item.local_id}`, textContent: item.name })
           : el('span', { textContent: item.name });
         const reasons = item.reasons.map((r) => r.text).join(' · ');
-        const keepBtn = el('button', {
-          className: 'srw-btn', textContent: 'Keep',
+        const keepBtn = window.SRW.iconButton('button', 'faCheck', 'Keep', {
           title: 'Keep on the watchlist -- only proposed again if a new reason shows up',
           onClick: async () => {
             keepBtn.disabled = true;
@@ -2603,28 +2636,51 @@
       el('h4', { textContent: 'Hidden studios' }),
       el('p', {
         className: 'srw-hint',
-        textContent: 'A studio you hid with “Hide studio” on a release. Its releases that came in through a watched (parent) studio stay out of the '
-          + 'Calendar and List -- new ones too; releases found through a favourite performer are not affected. “Show again” restores them.',
+        textContent: 'A studio you hid with “Hide studio”, for scenes and movies (recognised by its name). Its new movies and the scene releases that came '
+          + 'in through a watched studio stay out of the lists, new ones too; releases found through a favourite performer and movies on the wishlist are '
+          + 'not affected. “Show again” restores them.',
       }),
       list,
     ]);
+    let studios = [];
+    let view = null;
+    function card(s) {
+      const icon = window.SRW.entityIcon('studio');
+      const img = el('img', { className: 'srw-wl-avatar srw-fit-whole', alt: '', loading: 'lazy' });
+      img.addEventListener('error', () => img.replaceWith(icon));
+      // "name:..." = a studio hidden from a movie, known by name only: no id to ask a picture for
+      const byName = String(s.studio_id).startsWith('name:');
+      window.SRW.coverImage(img, { kind: 'studio', provider: s.provider, id: byName ? '' : s.studio_id, onNone: () => img.replaceWith(icon) });
+      const back = window.SRW.iconButton('button', 'faRotateLeft', 'Show again', { className: 'srw-btn srw-btn-sm', title: 'Show again: its hidden releases come back' });
+      back.addEventListener('click', async () => {
+        back.disabled = true;
+        const res = await window.SRW.runOp('muted_studios_unmute', { studio_id: s.studio_id });
+        if (res.error) { window.SRW.notify('Hidden studios', res.error, 'error'); back.disabled = false; return; }
+        window.SRW.notify('Hidden studios', `“${s.name}” is shown again (${res.restored} release(s) restored).`, 'success');
+        studios = studios.filter((x) => x !== s);
+        view.reload();
+      });
+      return el('li', { className: 'srw-wl-card' }, [
+        el('div', { className: 'srw-wl-avatar-wrap' }, [byName ? icon : img]),
+        el('div', { className: 'srw-wl-body' }, [
+          el('div', { className: 'srw-wl-name' }, [el('strong', { textContent: s.name || s.studio_id })]),
+          el('div', { className: 'srw-wl-badges' }, [el('span', { className: `srw-provider-badge srw-provider-badge-${s.provider}`, textContent: window.SRW.providerLabel(s.provider) })]),
+          el('span', { className: 'srw-hint', textContent: `${s.hidden} release(s) hidden` }),
+        ]),
+        back,
+      ]);
+    }
     async function load() {
       const r = await window.SRW.runOp('muted_studios_list');
       if (r.error) { list.textContent = `error: ${r.error}`; return; }
-      if (!(r.studios || []).length) { list.replaceChildren(el('div', { className: 'srw-hint', textContent: 'No hidden studios.' })); return; }
-      list.replaceChildren(...r.studios.map((s) => {
-        const btn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Show again' });
-        btn.addEventListener('click', async () => {
-          btn.disabled = true;
-          const res = await window.SRW.runOp('muted_studios_unmute', { studio_id: s.studio_id });
-          if (res.error) { window.SRW.notify('Hidden studios', res.error, 'error'); btn.disabled = false; return; }
-          window.SRW.notify('Hidden studios', `“${s.name}” is shown again (${res.restored} release(s) restored).`, 'success');
-          load();
-        });
-        return el('div', { className: 'srw-cmp-id' }, [
-          el('div', {}, [el('strong', { textContent: s.name || s.studio_id }), el('span', { className: 'srw-hint', textContent: ` ${s.hidden} release(s) hidden · ${s.provider}` })]),
-          btn]);
-      }));
+      studios = r.studios || [];
+      view = window.SRW.buildFilteredPagedList({
+        filters: ['search'], perPage: 60, emptyText: 'No hidden studios.',
+        fetchPage: window.SRW.localPageFetcher(() => studios, { text: (x) => x.name }),
+        renderItems: (items) => el('ul', { className: 'srw-watchlist srw-wl-grid' }, items.map(card)),
+      });
+      list.replaceChildren(view.node);
+      view.reload();
     }
     load();
     return section;
@@ -2875,12 +2931,12 @@
     if (hint) section.appendChild(el('p', { className: 'srw-hint srw-setting-hint', textContent: hint })); // under the field (v0.254.1)
   }
 
-  // "Upgrade search" (v0.155.0): the automatic search for the candidates of Maintenance > Upgrade wanted -- a job, so its three settings live
+  // "Upgrade search" (v0.155.0): the automatic search for the candidates of Library > Upgrade wanted -- a job, so its three settings live
   // with the other jobs (they used to sit in the Upgrade wanted area). It rides on the indexer-search loop.
   function buildUpgradeSearchSection(settings) {
     const section = window.SRW.el('div', { className: 'srw-settings-section' }, [
       window.SRW.el('h4', { textContent: 'Upgrade search' }),
-      window.SRW.el('p', { className: 'srw-hint', textContent: 'Searches a few of the candidates of Maintenance > Upgrade wanted by itself and grabs only a really better file. '
+      window.SRW.el('p', { className: 'srw-hint', textContent: 'Searches a few of the candidates of Library > Upgrade wanted by itself and grabs only a really better file. '
         + 'Every candidate searched is a request to your search backend, so keep “per run” small.' }),
     ]);
     appendSettingRow(section, {
@@ -3035,7 +3091,7 @@
     }));
     section.appendChild(indexerSearchStatus);
 
-    // v0.128.0: automatic search for the movies on the Movies wishlist (api/film_search.py). It only PROPOSES (Activity > Needs review),
+    // v0.128.0: automatic search for the movies on the Movies wishlist (api/film_search.py). It only PROPOSES (Queue > Review),
     // it never grabs by itself. Every movie is asked for at most every N days, M movies per run.
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Movie search (Movies wishlist)' }));
     const filmEnabled = el('input', { type: 'checkbox' });
@@ -3046,7 +3102,7 @@
     const filmRecentDays = el('input', { type: 'number', min: '1', step: '1', value: settings.film_search_recent_days || '60' });
     const filmRecentMin = el('input', { type: 'number', min: '1', step: '1', value: settings.film_search_recent_min_days || '1' });
     const filmStatus = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('p', { className: 'srw-hint', textContent: 'Searches the indexers for the movies on the Movies wishlist (1-3 requests per movie) and proposes the best plausible release in Activity > Needs review. Nothing is downloaded without your Accept. Where Whisparr searches (Settings > General > Workflow: “Whisparr searches + downloads, this sidecar imports” or “Full Whisparr management”) the movies registered in Whisparr are left to Whisparr; this search then covers only the others.' }));
+    section.appendChild(el('p', { className: 'srw-hint', textContent: 'Searches the indexers for the movies on the Movies wishlist (1-3 requests per movie) and proposes the best plausible release in Queue > Review. Nothing is downloaded without your Accept. Where Whisparr searches (Settings > General > Workflow: “Whisparr searches + downloads, this sidecar imports” or “Full Whisparr management”) the movies registered in Whisparr are left to Whisparr; this search then covers only the others.' }));
     section.appendChild(el('label', {}, [filmEnabled, ' Search automatically']));
     section.appendChild(el('label', {}, ['Run every (hours): ', filmInterval]));
     section.appendChild(el('label', {}, ['Movies per run: ', filmPerRun]));
@@ -3092,7 +3148,7 @@
   // Settings that only concern the part switched off in Settings > Content are hidden (v0.139.1): a section's own default kind, and the kind of each
   // sub-section (the run of controls after a sub-heading). kind: 'scenes' | 'movies' | null (= used by both, always shown).
   const SECTION_KIND = {
-    'Hidden studios': 'scenes', 'Watcher Schedule': 'scenes', Fingerprints: 'scenes', 'Indexer search re-scan': 'scenes', 'Upgrade search': 'scenes',
+    'Watcher Schedule': 'scenes', Fingerprints: 'scenes', 'Indexer search re-scan': 'scenes', 'Upgrade search': 'scenes',
     'Movie search (Movies wishlist)': 'movies', 'New movies of watched studios (Movies wishlist > Suggestions)': 'movies',
   };
   // Whisparr, Quality Profiles, Naming, the Releases page limit and ThePornDB identify (it is what gives the watched studios their ThePornDB id,
@@ -3345,7 +3401,7 @@
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Fingerprints' }));
     section.appendChild(el('p', {
       className: 'srw-hint',
-      textContent: 'When a downloaded file is rejected by the fingerprint check but you looked at it and it IS the scene, Activity > Import failed can '
+      textContent: 'When a downloaded file is rejected by the fingerprint check but you looked at it and it IS the scene, Queue > Import failed can '
         + 'also submit the file\'s fingerprints to StashDB ("Correct + submit to StashDB", with your Stash\'s StashDB account, like the tagger\'s '
         + '"Submit fingerprints"). It is public and cannot be undone, so it is off until you allow it. Without it that button is locked.',
     }));
@@ -3364,21 +3420,44 @@
     section.appendChild(uploadStatus);
 
     const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run file import now' });
-    runBtn.addEventListener('click', async () => {
+    const runStatus = el('span', { className: 'srw-key-status' });
+    // The run happens in the sidecar, in the background (v0.274.0): the button starts it and asks for its state until it is done, so a reload
+    // of the page in between loses nothing -- the page that loads next picks the run up again.
+    let importPoll = null;
+    const showImportDone = (r) => {
+      runBtn.disabled = false;
+      runBtn.textContent = 'Run file import now';
+      if (!r) { runStatus.textContent = ''; return; }
+      if (r.error) { window.SRW.notify('File import', `File import failed: ${r.error}`, 'error'); return; }
+      window.SRW.notify('File import', `Checked ${r.checked ?? 0}: ${(r.imported || []).length} imported, `
+        + `${(r.import_failed || []).length} failed.`, 'info');
+    };
+    const watchImport = () => {
       runBtn.disabled = true;
       runBtn.textContent = 'Importing...';
+      runStatus.textContent = ' running in the background -- you can leave this page';
+      clearInterval(importPoll);
+      importPoll = setInterval(async () => {
+        if (!runBtn.isConnected) { clearInterval(importPoll); return; }
+        try {
+          const st = await window.SRW.runOp('file_import_status');
+          if (st && st.error) return;
+          if (!st.running) { clearInterval(importPoll); runStatus.textContent = ''; showImportDone(st.last_result); }
+        } catch (e) { /* a lost request: asked again */ }
+      }, 2000);
+    };
+    window.SRW.runOp('file_import_status').then((st) => { if (st && st.running) watchImport(); }).catch(() => {});
+    runBtn.addEventListener('click', async () => {
+      runBtn.disabled = true;
       try {
-        const result = await window.SRW.runOp('file_import_run');
-        window.SRW.notify('File import', `Checked ${result.checked ?? 0}: ${(result.imported || []).length} imported, `
-          + `${(result.import_failed || []).length} failed.`, 'info');
+        const started = await window.SRW.runOp('file_import_run');
+        if (started && started.error) throw new Error(started.error);
+        watchImport();
       } catch (e) {
-        window.SRW.notify('File import', `File import failed: ${e.message}`, 'error');
-      } finally {
-        runBtn.disabled = false;
-        runBtn.textContent = 'Run file import now';
+        showImportDone({ error: e.message });
       }
     });
-    section.appendChild(el('div', { className: 'srw-toolbar' }, [runBtn]));
+    section.appendChild(el('div', { className: 'srw-toolbar' }, [runBtn, runStatus]));
 
     // Added 2026-09-19 directly in response to that same day's real
     // data-loss bug (see PROGRESS.md's "Milestone 2 cutover: RESOLVED"
@@ -3448,6 +3527,49 @@
     });
     section.appendChild(el('br'));
     section.appendChild(el('div', { className: 'srw-toolbar' }, [cleanupBtn, cleanupStatus]));
+
+    // What is in the bin, and putting it back (v0.274.0)
+    const binList = el('div', { className: 'srw-result-list' });
+    const binStatus = el('span', { className: 'srw-key-status' });
+    const mb = (n) => (n ? (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`) : '');
+    const loadBin = async () => {
+      binStatus.textContent = ' loading...';
+      binList.textContent = '';
+      try {
+        const r = await window.SRW.runOp('recycle_bin_files');
+        if (r.error) { binStatus.textContent = ` error: ${r.error}`; return; }
+        const files = r.files || [];
+        binStatus.textContent = files.length ? ` ${files.length} file(s)` : ' the recycle bin is empty (or holds files from before the bin kept a record)';
+        files.forEach((f) => {
+          const note = el('span', { className: 'srw-key-status' });
+          const restore = el('button', {
+            className: 'srw-btn srw-btn-sm', textContent: 'Restore',
+            title: 'Puts the file back where it came from and joins it to its Stash scene again (or recreates the scene when it is gone).',
+            onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Put "${f.name}" back into the library?`, async () => {
+              restore.disabled = true;
+              note.textContent = ' restoring (Stash scans the file)...';
+              try {
+                const res = await window.SRW.runOp('recycle_bin_restore', { record_id: f.id });
+                if (res.error) { note.textContent = ` error: ${res.error}`; restore.disabled = false; return; }
+                note.textContent = res.joined ? ' restored and joined to its scene' : (res.note || ' restored');
+                window.SRW.notify('Recycle bin', `"${f.name}" is back in the library${res.joined ? ' (joined to its scene)' : ''}.`, 'success');
+              } catch (err) { note.textContent = ` error: ${err.message}`; restore.disabled = false; }
+            }),
+          });
+          binList.appendChild(el('div', { className: 'srw-manual-search-result srw-result-row' }, [
+            el('div', { className: 'srw-result-main' }, [
+              el('div', { className: 'srw-result-head' }, [el('span', { textContent: f.name })]),
+              el('div', { className: 'srw-result-facts' }, [el('span', { className: 'srw-hint', textContent:
+                [mb(f.size), `recycled ${String(f.recycled_at || '').slice(0, 16)} UTC`, f.scene_title ? `scene: ${f.scene_title}` : null].filter(Boolean).join(' · ') })]),
+            ]),
+            el('div', { className: 'srw-result-actions' }, [restore, note]),
+          ]));
+        });
+      } catch (err) { binStatus.textContent = ` error: ${err.message}`; }
+    };
+    section.appendChild(el('div', { className: 'srw-toolbar' }, [
+      el('button', { className: 'srw-btn', textContent: 'Show the files in the recycle bin', onClick: loadBin }), binStatus]));
+    section.appendChild(binList);
 
     // History/Events log retention (2026-09-28, v0.79.0) -- see the
     // History page; pruned once a day.
@@ -3561,7 +3683,7 @@
     return el('div', { className: 'srw-settings-section' }, [
       el('h4', { textContent: 'Organized hook' }),
       el('p', { className: 'srw-hint', textContent: 'Off by default -- you decide whether to use it. When it is on, marking a scene Organized in Stash moves/renames it: a movie scene (in ONE group of Stash) '
-        + 'goes to the movie template (Naming > Movies/Groups), a scene in an import source folder with a matching provider id goes to the naming scheme -- the same plan as Maintenance > Import folder, '
+        + 'goes to the movie template (Naming > Movies/Groups), a scene in an import source folder with a matching provider id goes to the naming scheme -- the same plan as Library > Import folder, '
         + 'for that one scene, and a scene with a provider id in the library folder scenes/ is brought to the naming scheme the way Organize library does it (fingerprint-checked, title and date from the provider, the studio in its provider spelling). Other scenes are left alone and History says why. Start with Preview. While another plugin that renames files (renamerOnUpdate ...) is enabled in Stash '
         + 'the hook is held back, see the Safety check above. The plugin has to be reloaded once for Stash to know the hook.' }),
       el('label', {}, [sw, ' Move / rename a scene when I mark it Organized in Stash']), state, modeRow,
@@ -3616,7 +3738,7 @@
     section.appendChild(el('p', {
       className: 'srw-hint',
       textContent: 'The same rules as above (optional parts < >, replace words), with these tokens. The movie folder format starts with the library folder for films '
-        + '(default Movies/…); the first folder is also where Maintenance > Movies & groups looks for films. The defaults give Movies/<Title> (<Year>)/<Title> (<Year>)[ - part N] <Quality>.',
+        + '(default Movies/…); the first folder is also where Library > Movies & groups looks for films. The defaults give Movies/<Title> (<Year>)/<Title> (<Year>)[ - part N] <Quality>.',
     }));
     section.appendChild(el('ul', { className: 'srw-naming-token-list' }, MOVIE_NAMING_TOKENS.map((t) => el('li', {}, [
       el('code', { textContent: `{${t.token}}` }), el('span', { textContent: ` — ${t.desc}` })]))));
@@ -3702,7 +3824,7 @@
       title: 'Tag folders', key: 'tag_folders', previewKey: 'tag_folders', addLabel: 'Add a tag',
       hint: 'Which tags get a folder of their own, for the token {Tag Folder} (e.g. folder format scenes/<{Tag Folder}>/{Studio Title}/…). Only the tags listed here count, '
         + 'and when a scene has several of them the one HIGHEST in this list wins -- so tags never compete by accident. Folder name empty = the tag name. '
-        + 'A new format applies to new imports and to Maintenance > Organize library, which then offers the files that would move.',
+        + 'A new format applies to new imports and to Library > Organize library, which then offers the files that would move.',
       fields: [{ name: 'tag', placeholder: 'tag (e.g. VR)', width: '14rem' }, { name: 'folder', placeholder: 'folder name (optional)', width: '14rem' }],
     }));
     refreshPreview();
@@ -3945,7 +4067,18 @@
       className: `srw-provider-badge srw-provider-badge-${p}`,
       textContent: window.SRW.providerLabel(p),
     }));
-    return el('li', {}, [icon, nameNode, ...badges, buildAutoHandoffControls(entity)]);
+    // UI v2: a card with the entity's picture from your Stash (when it is linked), name, which stash-boxes know it, and the per-entity controls.
+    const avatar = entity.local_id
+      ? el('img', { className: entity.entity_type === 'studio' ? 'srw-wl-avatar srw-fit-whole' : 'srw-wl-avatar srw-wl-avatar-portrait', alt: '', loading: 'lazy', src: `/${entity.entity_type}/${entity.local_id}/image`, onerror: (e) => { e.target.replaceWith(icon); } })
+      : icon;
+    return el('li', { className: 'srw-wl-card' }, [
+      el('div', { className: 'srw-wl-avatar-wrap' }, [avatar]),
+      el('div', { className: 'srw-wl-body' }, [
+        el('div', { className: 'srw-wl-name' }, [nameNode, el('span', { className: 'srw-wl-kind', textContent: entity.entity_type === 'studio' ? 'studio' : 'performer' })]),
+        el('div', { className: 'srw-wl-badges' }, badges),
+        buildAutoHandoffControls(entity),
+      ]),
+    ]);
   }
 
   // The Watchlist page (v0.147.0): the list of watched studios/performers plus Probably inactive and Hidden studios as tabs (the Source setting is in Settings > General since v0.148.0).
@@ -3962,16 +4095,16 @@
     const inactivePane = buildInactiveReviewSection(settings);
     inactivePane.open = true; // a tab, not a fold-away section: its heading becomes the tab label (with the count)
     inactivePane.classList.add('srw-panel-flat');
-    const sourceText = watchlistMode === 'tag' ? `Stash tag “${watchlistTagName}”` : 'Stash favorites';
     const panes = [
       { key: 'list', label: 'Watchlist', pane: el('div', {}, [
-        el('p', { className: 'srw-hint' }, ['Source: ', sourceText, ' · ', el('a', { href: '/plugins/stash-release-manager/settings#general', textContent: 'change in Settings' })]),
         el('div', { className: 'srw-watchlist-wrap' }),
       ]) },
       { key: 'inactive', label: () => inactivePane.querySelector('summary').textContent, pane: inactivePane, watch: inactivePane.querySelector('summary') },
     ];
-    // Hidden studios are a scenes-only setting: no tab when only movies are looked after.
-    if (scope !== 'movies') panes.push({ key: 'hidden', label: 'Hidden studios', pane: buildHiddenStudiosSection() });
+    // One hidden list for scenes and movies (v0.274.5).
+    const hiddenPane = buildHiddenStudiosSection();
+    hiddenPane.classList.add('srw-panel-flat');
+    panes.push({ key: 'hidden', label: 'Hidden studios', pane: hiddenPane });
     container.appendChild(window.SRW.buildPaneTabs(panes, 'srw:watchlist-tab'));
     panes.forEach((p) => container.appendChild(p.pane));
     await renderWatchlist(container);
@@ -3985,224 +4118,68 @@
     if (entries.error) { wrap.textContent = `Error: ${entries.error}`; return; }
 
     const allEntities = groupEntries(entries);
-    const PAGE_SIZE = 40; // matches Stash's own default page size (e.g. /studios), 2026-09-13
+    const PAGE_SIZE = 60;
     let typeFilter = 'both'; // 'both' | 'studio' | 'performer' -- per-render UI state, not persisted
-    let searchText = ''; // per-render UI state, not persisted -- same idea as the Calendar's own text filter
-    // Pre-selected on open (2026-09-12) rather than starting empty --
-    // "A" gives an immediate, orientable view instead of a blank list
-    // the user has to click into first. Falls back to the first letter
-    // that still has matches (see renderList()) if "A" doesn't under
-    // the current type/search filter.
-    let activeLetter = 'A';
-    let page = 1; // current page within activeLetter's matches, reset on any filter change
-    let byLetter = {};
-    let letters = [];
+    let searchText = '';
+    let letter = ''; // '' = all letters (UI v2: the A-Z row is a filter you can leave off, no longer one letter at a time)
+    let page = 1;
 
     wrap.innerHTML = '';
-    wrap.appendChild(el('h4', { textContent: `Watchlist (${entries.length})` }));
-    wrap.appendChild(el('p', {
-      className: 'srw-hint',
-      textContent: (watchlistMode === 'tag'
-        ? `Synced automatically from Studios/Performers tagged "${watchlistTagName}" before every scan. `
-          + 'Add or remove the tag in Stash (or use the eye icon on its page) to watch or unwatch it. '
-        : 'Synced automatically from Stash’s Favorite Studios/Performers before every scan. '
-          + 'Star or unstar an entity in Stash itself to watch or unwatch it — nothing to edit here. ')
-        + 'Entries matched against both StashDB and ThePornDB are merged into one row here (they still scan and '
-        + 'appear as separate release rows elsewhere).',
-    }));
-    // Split out from the general hint above (2026-09-13) and made
-    // visually prominent -- this used to also be a window.confirm()
-    // popup on every single enable click, which got in the way when
-    // turning it on for several entities in a row. Said once, clearly,
-    // here instead.
-    wrap.appendChild(el('p', {
-      className: 'srw-callout srw-callout-auto',
-      textContent: '"Auto → Wishlist" sends every new release from that entity straight to the wishlist on its '
-        + 'next scan — no manual confirmation. Off by default. The date window (from/until) limits everything for '
-        + 'that entity: which scenes the scan stores, what "Missing from Catalog" loads, and Auto → Wishlist.',
-    }));
+    const sourceText = watchlistMode === 'tag'
+      ? `Stash tag "${watchlistTagName}": add or remove the tag in Stash (or use the eye on a performer / studio page)`
+      : 'Stash favorites: star or unstar a performer or studio in Stash';
+    // UI v2: what used to be three paragraphs above the list is one line plus a fold-away explanation.
+    wrap.appendChild(el('p', { className: 'srw-hint srw-wl-source' }, [
+      `${allEntities.length} followed (${entries.length} provider entries). Followed through ${sourceText}. `,
+      el('a', { href: '/plugins/stash-release-manager/settings#general', textContent: 'Change the source' }),
+    ]));
+    wrap.appendChild(el('details', { className: 'srw-wl-explain' }, [
+      el('summary', { textContent: 'What do "Auto → Wishlist" and the date window do?' }),
+      el('p', { textContent: '"Auto → Wishlist" sends every new release of that performer or studio straight to the wishlist on the next scan, without asking you. It is off by default and only works for StashDB entries.' }),
+      el('p', { textContent: 'The date window (from / until) limits everything for that entity: which scenes the scan stores, what "Missing from Catalog" on its Stash page loads, and what Auto → Wishlist sends.' }),
+      el('p', { textContent: 'An entity found at StashDB and ThePornDB is one row here; it still scans and appears as separate releases elsewhere.' }),
+    ]));
 
-    // Same filter-bar look as the Calendar view's own text+type filter
-    // (2026-09-13, user asked to reuse it here too) -- a text search is
-    // far more useful than the A-Z nav alone once the watchlist runs
-    // into the thousands, letting you jump straight to one entity by
-    // (partial) name instead of picking a letter and scanning by eye.
-    // Search only re-renders the current page's content (renderPage()),
-    // not the letters themselves -- keeping the A-Z nav's own buttons
-    // stable while typing (2026-09-13: recomputing letters from the
-    // search-filtered set made buttons disappear/reappear on every
-    // keystroke, reported as inconsistent). Search itself still looks
-    // across the whole (type-filtered) watchlist, not just whichever
-    // letter happens to be selected -- applySearchAutoJump() below
-    // moves the highlighted letter to wherever the match actually is,
-    // it never removes or greys out the others.
     const searchInput = el('input', {
-      type: 'search', placeholder: 'Search studio or performer name…', value: searchText,
-      className: 'srw-search-input',
-      oninput: (e) => { searchText = e.target.value; page = 1; applySearchAutoJump(); renderPage(); },
+      type: 'search', placeholder: 'Search a name…', className: 'srw-search-input',
+      oninput: (e) => { searchText = e.target.value; page = 1; draw(); },
     });
-    const FILTERS = [
-      { key: 'both', label: 'All' },
-      { key: 'studio', label: 'Studios' },
-      { key: 'performer', label: 'Performer' },
-    ];
-    const filterButtons = FILTERS.map(({ key, label }) => el('button', {
-      className: 'srw-btn srw-btn-sm', textContent: label,
-      onClick: () => { typeFilter = key; renderList(); },
-    }));
-    // A-Z nav lives inside the same filter-bar box, on its own centered
-    // line below the search/type row (2026-09-13, previously a
-    // separate block below the bar) -- letter is a filter dimension
-    // same as type, just derived from the type filter only (not
-    // search, see above), so its available letters/counts don't shift
-    // while typing.
+    const FILTERS = [['both', 'All'], ['studio', 'Studios'], ['performer', 'Performers']];
+    const filterButtons = FILTERS.map(([key, label]) => el('button', { className: 'srw-btn srw-btn-sm', textContent: label, onClick: () => { typeFilter = key; page = 1; draw(); } }));
     const letterNav = el('div', { className: 'srw-watchlist-nav' });
-    const filterBar = el('div', { className: 'srw-filter-bar' }, [
-      searchInput,
-      el('span', { className: 'srw-view-toggle' }, filterButtons),
-      letterNav,
-    ]);
+    const countLabel = el('span', { className: 'srw-hint srw-wl-count' });
+    wrap.appendChild(el('div', { className: 'srw-filter-bar' }, [searchInput, el('span', { className: 'srw-view-toggle' }, filterButtons), countLabel, letterNav]));
     const contentArea = el('div');
-    wrap.appendChild(filterBar);
     wrap.appendChild(contentArea);
 
-    // Plain <button>, not an <a href="#..."> -- confirmed live
-    // 2026-09-12: Stash's own SPA router intercepts anchor-tag clicks
-    // globally and navigated to its home dashboard instead of just
-    // updating the hash, since "#srw-watchlist-letter-X" isn't one of
-    // its own known routes.
-    function updateNavActiveHighlight() {
-      letterNav.querySelectorAll('.srw-watchlist-nav-link').forEach((btn) => {
-        btn.classList.toggle('srw-watchlist-nav-link-active', btn.textContent === activeLetter);
-      });
-    }
+    const letterOf = (name) => { const c = (name || '').trim().charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : '#'; };
 
-    function letterOf(name) {
-      const first = (name || '').trim().charAt(0).toUpperCase();
-      return /[A-Z]/.test(first) ? first : '#';
-    }
-
-    // Only called when the search text itself changes (2026-09-13) --
-    // a manual letter click (showLetter()) never calls this, so
-    // explicitly picking a letter with zero current search matches
-    // still shows that letter (empty), rather than being immediately
-    // overridden back to wherever the match is.
-    function applySearchAutoJump() {
+    function draw() {
+      filterButtons.forEach((btn, i) => btn.classList.toggle('srw-btn-primary', FILTERS[i].key === typeFilter));
+      const typed = typeFilter === 'both' ? allEntities : allEntities.filter((e) => e.entity_type === typeFilter);
+      const letters = [...new Set(typed.map((e) => letterOf(e.name)))].sort((a, b) => (a === '#' ? 1 : b === '#' ? -1 : a.localeCompare(b)));
+      if (letter && !letters.includes(letter)) letter = '';
+      letterNav.replaceChildren(...['', ...letters].map((l) => el('button', {
+        className: `srw-watchlist-nav-link${l === letter ? ' srw-watchlist-nav-link-active' : ''}`, textContent: l || 'All',
+        onClick: () => { letter = l; page = 1; draw(); },
+      })));
+      letterNav.hidden = typed.length < 40; // a short list needs no jump row
       const q = searchText.trim().toLowerCase();
-      if (!q) return; // nothing to jump to -- leave activeLetter as last set
-      const matches = allEntitiesByType().filter((e) => (e.name || '').toLowerCase().includes(q));
-      if (matches.length === 0) return; // no match anywhere; renderPage() reports it on whatever letter is active
-      if (matches.some((e) => letterOf(e.name) === activeLetter)) return; // current letter already has a match, stay put
-      const matchLetters = new Set(matches.map((e) => letterOf(e.name)));
-      const jumpTo = letters.find((l) => matchLetters.has(l));
-      if (jumpTo) {
-        activeLetter = jumpTo;
-        updateNavActiveHighlight();
-      }
-    }
-
-    function allEntitiesByType() {
-      return typeFilter === 'both' ? allEntities : allEntities.filter((e) => e.entity_type === typeFilter);
-    }
-
-    function showLetter(letter) {
-      activeLetter = letter;
-      page = 1;
-      updateNavActiveHighlight();
-      renderPage();
-    }
-
-    function changePage(newPage) {
-      if (!Number.isFinite(newPage)) return; // never let a bad value blank the list
-      page = Math.max(1, newPage);
-      renderPage();
-    }
-
-    function buildPager(currentPage, totalPages, total) {
-      return window.SRW.buildPager({ page: currentPage, totalPages, total, perPage: PAGE_SIZE, onPage: changePage });
-    }
-
-    // Rebuilds just the active letter's paginated content -- called on
-    // page change, on search text change, and after renderList()
-    // picks/validates the active letter. Search text is applied here
-    // (not in renderList()/byLetter) so it narrows the visible list
-    // without touching which letters the nav shows.
-    function renderPage() {
-      contentArea.innerHTML = '';
-      if (!activeLetter) {
-        contentArea.appendChild(el('p', { className: 'srw-hint', textContent: 'No matches.' }));
-        return;
-      }
-      const q = searchText.trim().toLowerCase();
-      const letterEntities = byLetter[activeLetter] || [];
-      const list = (q ? letterEntities.filter((e) => (e.name || '').toLowerCase().includes(q)) : letterEntities)
-        .slice()
+      const list = typed.filter((e) => (!letter || letterOf(e.name) === letter) && (!q || (e.name || '').toLowerCase().includes(q)))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-      contentArea.appendChild(el('h5', {
-        className: 'srw-watchlist-letter-heading',
-        textContent: `${activeLetter} — ${list.length}`,
-      }));
-      if (list.length === 0) {
-        contentArea.appendChild(el('p', { className: 'srw-hint', textContent: 'No matches on this letter.' }));
-        return;
-      }
+      countLabel.textContent = list.length === typed.length ? `${list.length} shown` : `${list.length} of ${typed.length} shown`;
+      contentArea.innerHTML = '';
+      if (!list.length) { contentArea.appendChild(el('p', { className: 'srw-hint', textContent: 'No matches.' })); return; }
       const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
       page = Math.min(Math.max(page, 1), totalPages);
-      const pageItems = list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-      const ul = el('ul', { className: 'srw-watchlist srw-watchlist-columns' });
-      pageItems.forEach((entity) => ul.appendChild(buildEntityLi(entity)));
-      if (totalPages > 1) contentArea.appendChild(buildPager(page, totalPages, list.length)); // top and bottom, like Stash's own lists
+      const pager = () => window.SRW.buildPager({ page, totalPages, total: list.length, perPage: PAGE_SIZE, onPage: (n) => { if (Number.isFinite(n)) { page = Math.max(1, n); draw(); } } });
+      const ul = el('ul', { className: 'srw-watchlist srw-wl-grid' });
+      list.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).forEach((entity) => ul.appendChild(buildEntityLi(entity)));
+      if (totalPages > 1) contentArea.appendChild(pager());
       contentArea.appendChild(ul);
-      if (totalPages > 1) contentArea.appendChild(buildPager(page, totalPages, list.length));
+      if (totalPages > 1) contentArea.appendChild(pager());
     }
-
-    function renderList() {
-      filterButtons.forEach((btn, i) => btn.classList.toggle('srw-btn-primary', FILTERS[i].key === typeFilter));
-
-      const typeFiltered = typeFilter === 'both'
-        ? allEntities
-        : allEntities.filter((e) => e.entity_type === typeFilter);
-
-      // Grouped by first letter of the name -- added 2026-09-12 once
-      // the watchlist grew past 2000 entries via the StashDB.org/
-      // ThePornDB favorites imports, at which point a single flat list
-      // became unusable. Non-letter-starting names (rare) bucket under
-      // "#", sorted last. Derived from the type filter only, not the
-      // text search (2026-09-13) -- see renderPage().
-      byLetter = {};
-      typeFiltered.forEach((entity) => {
-        const first = (entity.name || '').trim().charAt(0).toUpperCase();
-        const letter = /[A-Z]/.test(first) ? first : '#';
-        (byLetter[letter] = byLetter[letter] || []).push(entity);
-      });
-      letters = Object.keys(byLetter).sort((a, b) => {
-        if (a === '#') return 1;
-        if (b === '#') return -1;
-        return a.localeCompare(b);
-      });
-      // Falls back to the first letter that still has matches (rather
-      // than showing nothing) when the current one doesn't survive the
-      // type filter -- e.g. switching to "Performer" when the active
-      // letter had only studios.
-      if (!letters.includes(activeLetter)) activeLetter = letters[0] || null;
-      page = 1;
-
-      letterNav.innerHTML = '';
-      letters.forEach((letter) => letterNav.appendChild(el('button', {
-        className: `srw-watchlist-nav-link${letter === activeLetter ? ' srw-watchlist-nav-link-active' : ''}`,
-        textContent: letter,
-        onClick: () => showLetter(letter),
-      })));
-
-      // Re-run the search jump too -- switching the type filter while a
-      // search is active (e.g. All -> Performer) can just as easily
-      // leave the active letter without a match as typing does.
-      applySearchAutoJump();
-      renderPage();
-    }
-
-    renderList();
+    draw();
   }
 
   // First-start setup guide (v0.179.0): the same sections as Settings, one step at a time, so there is no second copy of any setting. What is
@@ -4400,7 +4377,7 @@
             go.disabled = false;
           });
           return el('div', {}, [
-            note(status.complete ? 'Everything required is entered. The scheduled jobs (scan, search, import) now run by themselves; their intervals are in Settings > Jobs. '
+            note(status.complete ? 'Everything required is entered. The scheduled jobs (scan, search, import) now run by themselves; their intervals are in Settings > Schedules. '
               + 'You can change every entry later under Settings, and open this guide again from there.'
               : `Still missing: ${status.missing.join(', ')}. The program waits quietly until these are entered.`),
             list, el('div', { className: 'srw-toolbar' }, [go, goStatus]),

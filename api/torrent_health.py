@@ -494,6 +494,11 @@ def abandon(db, client_id, job_id):
         release_repo.add_review_rejected_title(db, row["provider"], row["scene_id"], "hash:" + row["job_id"])
         release_repo.set_download_job_for_scene(db, row["provider"], row["scene_id"], None, None)
         release_repo.set_search_result_for_scene(db, row["provider"], row["scene_id"], "download failed: torrent removed by hand")
+        try:  # an UPGRADE download: its candidate must not stay 'grabbed' (it refused every new "add as upgrade"); back on the upgrade list
+            import upgrades
+            upgrades.return_to_upgrade_list(db, row["provider"], row["scene_id"])
+        except Exception:  # noqa: BLE001 -- the start-up repair catches it later
+            logger.exception("abandon: could not put the upgrade candidate of %s back", row["scene_id"])
     else:
         import film_import
         import film_repo

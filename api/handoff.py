@@ -14,6 +14,7 @@ if the reset fails, the exception propagates so the caller/log surfaces
 it, rather than silently leaving a studio/performer monitored.
 """
 import history
+import owned_check
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
@@ -58,6 +59,17 @@ def hand_off(db, whisparr_client, provider, scene_stashdb_id, entity_type, entit
     if get_stash_client is not None and link_imported_equivalent(db, provider, scene_stashdb_id, get_stash_client):
         return {"already_sent": False, "grabbed": None, "search_result": "already_in_library",
                 "already_in_library": True}
+    if get_stash_client is not None and get_provider_client is not None:
+        found = check_library(db, provider, [release_repo.get_release(db, provider, scene_stashdb_id, entity_type, entity_stashdb_id)],
+                              get_stash_client, get_provider_client).get(scene_stashdb_id)
+        if found and found["match"] == "owned":
+            return {"already_sent": False, "grabbed": None, "search_result": "already_in_library", "already_in_library": True}
+        if found:  # probably there: on the wishlist, but nothing is downloaded by itself
+            release_repo.set_status_for_scene(db, provider, scene_stashdb_id, "sent_to_whisparr")
+            release_repo.set_search_result_for_scene(db, provider, scene_stashdb_id, "maybe_in_library")
+            if on_start is not None:
+                on_start(False)
+            return {"already_sent": False, "grabbed": None, "search_result": "maybe_in_library"}
     if on_start is not None:
         release = release_repo.get_release(db, provider, scene_stashdb_id, entity_type, entity_stashdb_id)
         if release is None:
@@ -99,6 +111,28 @@ def link_imported_equivalent(db, provider, scene_stashdb_id, get_stash_client):
     logger.info("%s scene %s (%r) is already in the library via %s scene %s -- marked imported, not searched",
                 provider, scene_stashdb_id, other["title"], other["provider"], other["scene_stashdb_id"])
     return other
+
+
+def check_library(db, provider, releases, get_stash_client, get_provider_client):
+    """owned_check over these releases of one provider or several (`provider` None = each row's own). A proven one gets the provider's id on its
+    Stash scene and is marked imported; a "maybe" one is only returned. Returns owned_check.check()'s dict."""
+    releases = [r for r in releases if r]
+    if not releases:
+        return {}
+    try:
+        stash_client = get_stash_client()
+        found = owned_check.check(stash_client, get_provider_client, releases)
+        for release in releases:
+            scene_id = release["scene_stashdb_id"]
+            hit = found.get(scene_id)
+            if hit and hit["match"] == "owned" and owned_check.link(stash_client, scene_id, hit):
+                release_repo.set_status_for_scene(db, release["provider"], scene_id, "imported")
+                history.scene("info", "library", "Already in the library (same file fingerprint) -- linked, not searched",
+                              release["provider"], scene_id, details={"stash_scene": hit["local_id"]})
+        return found
+    except Exception:
+        logger.exception("library check by fingerprint failed")
+        return {}
 
 
 # A hand-off search runs in a worker thread and is waited for only this long: a slow indexer must not turn the click into a time-out

@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.273.2';
+  const PLUGIN_VERSION = '0.284.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -57,6 +57,15 @@
     try { window.sessionStorage.setItem(IGNORE_RENAMERS_KEY, on ? '1' : '0'); } catch (e) { /* private mode: the warning just stays */ }
   }
 
+  // A page that is being reloaded / left aborts the requests in flight: the browser reports "NetworkError when attempting to fetch resource", which
+  // every caller would show as a red error box on a page that is going away (v0.274.0). Such a failure is swallowed: the promise never settles,
+  // the page is gone anyway; what the sidecar was doing goes on and is shown by the page that loads next.
+  let pageLeaving = false;
+  const leaving = () => { pageLeaving = true; };
+  window.addEventListener('beforeunload', leaving);
+  window.addEventListener('pagehide', leaving);
+  window.addEventListener('pageshow', () => { pageLeaving = false; }); // back/forward cache: the page is alive again
+
   async function runOp(mode, args = {}) {
     const settings = await getSettings();
     const query = `
@@ -64,26 +73,38 @@
         runPluginOperation(plugin_id: $plugin_id, args: $args)
       }
     `;
-    const response = await fetch('/graphql', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query,
-        variables: {
-          plugin_id: PLUGIN_ID,
-          args: {
-            mode, sidecar_url: settings.sidecarUrl,
-            stash_url_suggested: window.location.origin,
-            ...args,
-            ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
+    let response;
+    try {
+      response = await fetch('/graphql', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query,
+          variables: {
+            plugin_id: PLUGIN_ID,
+            args: {
+              mode, sidecar_url: settings.sidecarUrl,
+              stash_url_suggested: window.location.origin,
+              ...args,
+              ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
+            },
           },
-        },
-      }),
-    });
+        }),
+      });
+    } catch (err) {
+      if (pageLeaving) return new Promise(() => {}); // the page is being reloaded: nothing to report
+      throw new Error('Could not reach Stash (the connection was lost) -- the action may still have run; check and try again.');
+    }
     if (!response.ok) {
       throw new Error(`Plugin operation failed: HTTP ${response.status}`);
     }
-    const result = await response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch (err) {
+      if (pageLeaving) return new Promise(() => {});
+      throw err;
+    }
     if (result.errors) {
       throw new Error(result.errors[0]?.message || 'GraphQL error');
     }
@@ -156,15 +177,14 @@
     const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
     return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : [128, 128, 128];
   }
-  // One <style> with a class set per provider (row tint, badge, calendar pill, legend swatch), generated from the registry colours.
+  // One <style> with a class set per provider (badge, calendar pill, legend swatch), generated from the registry colours.
   function renderProviderStyles() {
     let tag = document.getElementById('srw-provider-styles');
     if (!tag) { tag = document.createElement('style'); tag.id = 'srw-provider-styles'; document.head.appendChild(tag); }
     tag.textContent = providerKeys().map((key) => {
       const [r, g, b] = hexToRgb(providerInfo(key).color);
       const text = `rgb(${Math.round(r + (255 - r) * 0.35)}, ${Math.round(g + (255 - g) * 0.35)}, ${Math.round(b + (255 - b) * 0.35)})`;
-      return `.srw-release-item-${key} { background: rgba(${r}, ${g}, ${b}, 0.14); }\n`
-        + `.srw-provider-badge-${key} { background: rgba(${r}, ${g}, ${b}, 0.25); color: ${text}; }\n`
+      return `.srw-provider-badge-${key} { background: rgba(${r}, ${g}, ${b}, 0.25); color: ${text}; }\n`
         + `.srw-cal-pill-${key} { background: rgba(${r}, ${g}, ${b}, 0.25); color: ${text}; }\n`;
     }).join('');
   }
@@ -229,6 +249,8 @@
     if (provider === 'theporndb') return `https://theporndb.net/scenes/${sceneStashdbId}`;
     if (provider === 'stashdb') return `https://stashdb.org/scenes/${sceneStashdbId}`;
     const base = (metadataProviderUrls && metadataProviderUrls[provider]) || '';
+    // Provider not known (yet): never build "/scenes/<foreign id>" -- that would open a wrong scene in the LOCAL Stash. '#' goes nowhere.
+    if (!base) return '#';
     return `${base.replace(/\/graphql\/?$/, '')}/scenes/${sceneStashdbId}`;
   }
 
@@ -447,6 +469,9 @@
 
     const groupMatch = path.match(/\/groups\/(\d+)/);
     if (groupMatch) return { type: 'group', id: groupMatch[1] };
+
+    const sceneMatch = path.match(/^\/scenes\/(\d+)/);
+    if (sceneMatch) return { type: 'scene', id: sceneMatch[1] };
 
     const studioMatch = path.match(/\/studios\/(\d+)/);
     if (studioMatch) return { type: 'studio', id: studioMatch[1] };
@@ -746,7 +771,8 @@
   const MENU_PATH = `/plugins/${PLUGIN_ID}`;
   function registerInPluginMenu() {
     window.__stashPluginMenuQueue = window.__stashPluginMenuQueue || [];
-    window.__stashPluginMenuQueue.push({ id: PLUGIN_ID, label: PLUGIN_NAME, path: MENU_PATH, order: 0, badge: () => activityCount > 0 });
+    window.__stashPluginMenuQueue.push({ id: PLUGIN_ID, label: PLUGIN_NAME, path: MENU_PATH, order: 0, badge: () => activityCount > 0,
+      pages: () => (window.SRW_Shell && window.SRW_Shell.menuPages ? window.SRW_Shell.menuPages() : []) }); // Plugin Menu 0.7.0+
   }
 
   // Puts `item` right after the Statistics icon (or first): the utility children are ONE fragment holding the icons.
@@ -825,9 +851,16 @@
 
   // Menu icon (v0.113.0): the same Font Awesome icons Stash's own menus use, taken from the library Stash hands to plugins
   // (PluginApi.libraries.FontAwesomeSolid) -- no files of our own. Returns null (no icon) when the library or the name is missing.
+  // Own drawings in the shape of the Font Awesome definitions [width, height, -, -, path]. srwFileCheck (v0.277.2): a filled file with the check
+  // mark cut out -- "keep this file". Font Awesome's file-circle-check was not readable at button size.
+  const OWN_ICONS = {
+    srwFileCheck: { icon: [384, 512, [], '', 'M64 16h156c8 0 16 3 22 9l110 110c6 6 9 13 9 22v291c0 27-21 48-48 48H64c-27 0-48-21-48-48V64c0-27 21-48 48-48z'
+      + 'M72 300L118 254L164 300L274 190L320 236L164 392z'] },
+  };
+
   function icon(name, extraClass = '') {
     try {
-      const def = window.PluginApi.libraries.FontAwesomeSolid[name];
+      const def = OWN_ICONS[name] || window.PluginApi.libraries.FontAwesomeSolid[name];
       if (!def || !def.icon) return null;
       const [width, height, , , path] = def.icon;
       const NS = 'http://www.w3.org/2000/svg';
@@ -837,6 +870,7 @@
       svg.setAttribute('aria-hidden', 'true');
       const p = document.createElementNS(NS, 'path');
       p.setAttribute('fill', 'currentColor');
+      if (OWN_ICONS[name]) p.setAttribute('fill-rule', 'evenodd'); // the second shape is a hole
       p.setAttribute('d', Array.isArray(path) ? path.join(' ') : path);
       svg.appendChild(p);
       return svg;
@@ -869,7 +903,7 @@
   // crowded action columns. Without the icon library the words are shown instead.
   function iconButton(tag, name, label, props = {}) {
     const { className = 'srw-btn', title, ...rest } = props;
-    // `name` may be a pair [main, badge] (v0.238.5): the second icon sits small in the lower right corner of the first (e.g. fingerprint + magnifier).
+    // `name` may be a pair (e.g. fingerprint + magnifier): the two icons stand side by side (v0.277.2; before, the second was a small corner badge).
     const [mainName, badgeName] = Array.isArray(name) ? name : [name, null];
     let glyph = icon(mainName);
     const badge = glyph && badgeName ? icon(badgeName, 'srw-icon-badge') : null;
@@ -879,6 +913,18 @@
     // The zero-width text gives the button the line height of a text button, so a row of them stays level.
     if (glyph) node.append(document.createTextNode('\u200b'), glyph); else node.textContent = label;
     return node;
+  }
+
+  // The "Add + search" button of a row and what it turns into for a scene that is already tracked, "Search now". The words are only tooltip and
+  // accessible name: what the button does is kept in data-action ('add' | 'search'), never read from its text.
+  function setRowAction(btn, mode) {
+    const label = mode === 'add' ? 'Add + search' : 'Search now';
+    const made = iconButton('button', mode === 'add' ? ['faPlus', 'faMagnifyingGlass'] : 'faMagnifyingGlass', label);
+    btn.classList.toggle('srw-btn-icon', made.classList.contains('srw-btn-icon'));
+    btn.replaceChildren(...made.childNodes);
+    btn.setAttribute('aria-label', label);
+    btn.title = mode === 'add' ? 'Add + search: put it on the wishlist and search the indexers right now' : 'Search now';
+    btn.dataset.action = mode;
   }
 
   // While an icon button's action runs: its icon becomes the spinner (the button is disabled by the caller).
@@ -1166,7 +1212,13 @@
   // (Activity, Releases, the Releases tab on Performer/Studio pages). `items`: [{key, label (string | () => string),
   // pane (element), watch? (element whose text changes when the label's numbers do)}]. Panes not selected get `hidden`.
   // The choice is remembered in the browser under `storeKey`. Returns the tab row.
+  // UI v2: the navigation shell (stash-release-manager-shell.js) can take over the tab strips of a page: `window.SRW.paneControl` =
+  // {force: {storeKey: paneKey}, hide: Set(storeKey)}. A forced pane is selected whatever this browser remembered, and a hidden strip is not
+  // shown (the shell draws the choice in its own navigation). Every strip also registers itself in `window.SRW.panes` so the shell can read
+  // the live labels / counts and switch the pane without leaving the page.
   function buildPaneTabs(items, storeKey, preferredKey = null) {
+    const control = window.SRW && window.SRW.paneControl;
+    const forced = control && control.force && control.force[storeKey];
     const btns = items.map((it) => {
       const b = el('button', { type: 'button', className: 'srw-btn' });
       const set = () => { b.textContent = typeof it.label === 'function' ? it.label() : it.label; };
@@ -1185,8 +1237,23 @@
     }
     let remembered = null;
     try { remembered = store && store.getItem(storeKey); } catch (e) { /* ignore */ }
-    select([remembered, preferredKey, items[0].key].find((k) => k && items.some((it) => it.key === k)));
-    return el('div', { className: 'srw-subtabs srw-section-tabs' }, btns);
+    const strip = el('div', { className: 'srw-subtabs srw-section-tabs' }, btns);
+    strip.dataset.srwStore = storeKey;
+    if (control && control.hide && control.hide.has(storeKey)) strip.hidden = true;
+    if (forced && items.some((it) => it.key === forced)) {
+      // not remembered: the address chooses, the browser's last choice stays what the user picked on a page that has its own strip
+      items.forEach((it, i) => { it.pane.hidden = it.key !== forced; btns[i].classList.toggle('srw-btn-primary', it.key === forced); });
+      const shown = items.find((it) => it.key === forced);
+      if (shown && shown.onShow) shown.onShow();
+    } else {
+      select([remembered, preferredKey, items[0].key].find((k) => k && items.some((it) => it.key === k)));
+    }
+    if (window.SRW) {
+      window.SRW.panes = window.SRW.panes || {};
+      window.SRW.panes[storeKey] = { items, buttons: btns, select, strip };
+      window.dispatchEvent(new CustomEvent('srw:panes-changed', { detail: { storeKey } }));
+    }
+    return strip;
   }
 
   // Label for a fold-away section turned tab: `short` name plus the number of its live heading ("Stuck (searched…) — 30" -> "Stuck (30)").
@@ -1246,12 +1313,14 @@
     no_candidates: 'no indexer results',
     title_mismatch_only: 'results found, none matched the title',
     no_quality_match: 'results found, none matched quality/VR',
+    not_better: 'results found, none passes the upgrade rule of the file in the library (see the log: Grab takes one anyway)',
     all_blocklisted: 'results found, but all of them are on this scene\'s blocklist (or belong to another scene)',
     // 2026-09-28: one download per scene; same scene imported via another provider.
     already_downloading: 'a download for this scene is already running',
     duplicate_download: 'the same release was already sent to SABnzbd (queue or history) -- not fetched again',
     daily_grab_cap: 'the daily grab limit is reached (setting max_grabs_per_day)',
     already_in_library: 'already in the library (via another provider)',
+    maybe_in_library: 'probably in the library already (same title, date and studio): not downloaded by itself, Search > Grab takes one anyway',
     needs_review: 'possible match — needs review',
     no_download_client: 'no download client configured',
     client_not_implemented: 'download client type not supported yet',
@@ -1375,10 +1444,10 @@
     catch (e) { return { error: e.message || String(e) }; }
   }
 
-  // "Dismiss" for a release on the wishlist that nothing was grabbed for (Activity > Stuck, Releases > On Wishlist; v0.213.5): the scene is not
+  // "Dismiss" for a release on the wishlist that nothing was grabbed for (Queue > Stuck, Queue > Wanted; v0.213.5): the scene is not
   // wanted after all. Same Undo card as everywhere; a Whisparr entry that is monitored is unmonitored by the sidecar.
   // Dismiss (and, for a movie that came from an empty Stash group, "Dismiss & delete group") for a wanted/suggested movie -- one function for the
-  // Movies page and Activity > Stuck (v0.214.1). The group delete asks first (a look into the group now); a group that holds files after all gets a
+  // Movies page and Queue > Stuck (v0.214.1). The group delete asks first (a look into the group now); a group that holds files after all gets a
   // stronger question. Only the group goes, never scenes or files; Undo brings the movie back, not the group. `onChanged()` redraws the list.
   function buildFilmDismissButtons(f, onChanged) {
     const out = [];
@@ -1482,7 +1551,7 @@
 
   // Standard notification for an "Add to Wishlist" result (the handoff
   // endpoints' {already_sent, grabbed, search_result} shape).
-  // "Re-add" of a scene Stash already has (Search page, Maintenance > Duration mismatch): the answer of readd_library_scene().
+  // "Re-add" of a scene Stash already has (Search page, Library > Duration mismatch): the answer of readd_library_scene().
   function notifyReadd(sceneTitle, result) {
     const name = sceneTitle || 'Scene';
     if (result.search_error) {
@@ -1494,7 +1563,7 @@
     } else if (result.search_result) {
       notify(`Re-added: ${name}`, `Nothing taken yet (${searchStatusLabel(null, result.search_result)}). It stays on the upgrade list and is searched again by the schedule.`, 'info');
     } else {
-      notify(`Re-added: ${name}`, 'On the upgrade list; the scheduled search looks for it (Maintenance > Upgrade wanted).', 'success');
+      notify(`Re-added: ${name}`, 'On the upgrade list; the scheduled search looks for it (Library > Upgrade wanted).', 'success');
     }
   }
 
@@ -1524,8 +1593,8 @@
   // later. One shared button for the list views; `onDone()` redraws the list. (The status annotation removes it again for releases that are
   // already tracked, together with the "Add + search" button's change to "Search now".)
   function buildAddOnlyButton(release, onDone) {
-    const btn = el('button', {
-      className: 'srw-btn srw-whisparr-add-only', textContent: 'Add',
+    const btn = iconButton('button', 'faPlus', 'Add', {
+      className: 'srw-btn srw-whisparr-add-only', 
       title: 'Put it on the wishlist without searching now -- the scheduled search finds it later',
     });
     btn.addEventListener('click', () => confirmInline(btn,
@@ -1824,6 +1893,10 @@
     review: 'needs review',
     lower_rank: 'OK, but another ranked higher',
     quality_not_allowed: 'quality not in profile',
+    // The upgrade rule of the library file refused it (v0.273.3), see upgrades._better_filter(); "Grab" still takes it.
+    archive_part: 'one part of a split archive, useless without the others',
+    length_mismatch: 'size does not fit the scene\'s length (upgrade rule of the file)',
+    not_better: 'not better than the file in the library',
     not_vr: 'not VR',
     // Stricter VR rules (2026-09-26), see indexer_search.vr_candidate_problem().
     vr_2d: '2D version of a VR scene',
@@ -1981,7 +2054,8 @@
   function buildStashLink(kind, id, label) {
     const words = label || (kind === 'group' ? 'Open group' : 'Play in Stash');
     const part = /^Play part (\d+)$/.exec(words);
-    const a = iconButton('a', 'faPlay', words, {
+    // a movie's group has its own icon: with the play icon twice in a row the two targets could not be told apart (v0.276.1)
+    const a = iconButton('a', kind === 'group' ? 'faLayerGroup' : 'faPlay', words, {
       className: 'srw-btn srw-play-link', href: `/${kind === 'group' ? 'groups' : 'scenes'}/${id}`, target: '_blank', rel: 'noopener noreferrer',
       title: kind === 'group' ? 'Open the movie\'s group in Stash (new tab)' : 'Open the scene in Stash and play it (new tab)',
     });
@@ -2001,6 +2075,9 @@
       });
     } catch (e) { /* no link then */ }
   }
+
+  const providerBadge = (key, href) => el(href ? 'a' : 'span', { className: `srw-provider-badge srw-provider-badge-${key}`, textContent: providerLabel(key),
+    ...(href ? { href, target: '_blank', rel: 'noopener noreferrer', title: `Open on ${providerLabel(key)} (new tab)` } : {}) });
 
   function arrangeReleaseRow(li, r) {
     const has = (c, ...names) => names.some((n) => c.classList.contains(n));
@@ -2028,6 +2105,8 @@
         title: r.import_error_detail || 'Imported although the file matches none of the provider\'s fingerprints -- you confirmed it' }));
     }
     if (sceneDate) metaClean.unshift(el('span', { className: 'srw-release-date srw-release-scene-date', title: 'Release date', textContent: sceneDate }));
+    // Which provider the row comes from: a pill in the provider's colour (v0.276.2; before, the whole row was tinted).
+    if (r && r.provider) metaClean.splice(sceneDate ? 1 : 0, 0, providerBadge(r.provider));
     li.replaceChildren();
     li.classList.add('srw-release-row');
     if (!thumb.length) li.classList.add('srw-release-row-nothumb');
@@ -2040,7 +2119,11 @@
       el('div', { className: 'srw-rr-meta' }, metaClean),
       el('div', { className: 'srw-rr-status' }, statuses),
     ]));
-    li.appendChild(el('div', { className: 'srw-rr-actions' }, actions));
+    const box = el('div', { className: 'srw-rr-actions' }, actions);
+    // "⋯" (only shown on a narrow screen, see shell.css): the row's other actions fold out
+    box.appendChild(el('button', { type: 'button', className: 'srw-btn srw-more', textContent: '⋯', title: 'More actions', 'aria-label': 'More actions',
+      onClick: () => box.classList.toggle('srw-open') }));
+    li.appendChild(box);
     wide.forEach((c) => li.appendChild(c));
     return li;
   }
@@ -2211,8 +2294,8 @@
         const quality = c.vr ? 'VR' : (c.resolution ? resolutionText(c.resolution, c.named_height) : (c.est_resolution ? `~${c.est_resolution}p (estimated)` : 'unknown quality'));
         const rowStatus = el('span', { className: 'srw-key-status' });
         // Grab = this result instead of what is running (a running torrent is removed with its data), same as the Manual search's Grab
-        const grab = el('button', {
-          className: 'srw-btn srw-btn-primary', textContent: 'Grab',
+        const grab = iconButton('button', 'faDownload', 'Grab', {
+          className: 'srw-btn srw-btn-primary', 
           title: 'Download this result now. A torrent that is running for this scene is removed with its data and not used again.',
           onClick: (e) => confirmInline(e.currentTarget, `Download "${cleanReleaseTitle(c.title)}" instead? A running torrent of this scene is removed with its data.`, async () => {
             setBusy(rowStatus, 'searching the indexers again and grabbing...');
@@ -2257,7 +2340,7 @@
   }
 
   // `opts` (v0.106.0): {grab: async (candidate) => result -- replaces the default grab, host: () => element the result panel goes into}
-  // -- Maintenance > Upgrade wanted uses it for an upgrade grab (records upgrade_of) in its own row layout.
+  // -- Library > Upgrade wanted uses it for an upgrade grab (records upgrade_of) in its own row layout.
   function buildManualSearch(r, sources, backend, onGrabbed, opts = null) {
     const wrap = el('span', { className: 'srw-prowlarr-search' });
     // A pencil with a magnifier (v0.241.3): your own query. The words are the tooltip and the aria-label.
@@ -2454,8 +2537,13 @@
             + `${formatBytes(p.bytes_total)}${speed}${left})`,
         };
       }
-      case 'verifying':
-        return { pct: 100, text: 'In the library — Stash scan & verification pending' };
+      case 'verifying': {
+        const base = 'In the library — Stash scan & verification pending';
+        if (!p.since) return { pct: 100, text: base };
+        const late = Date.now() / 1000 - p.since > 3600; // normally minutes: after an hour it needs a look (v0.274.1)
+        const why = late && p.reason ? `: ${p.reason}` : '';
+        return { pct: 100, warn: late, text: `${late ? '⚠ ' : ''}${base} — waiting ${formatWaited(p.since)}${why}` };
+      }
       case 'torrent_problem': // the torrent monitor (v0.231.0): in error / gone from the download client
         return { pct: 0, text: `Torrent problem — ${p.health_detail || p.health || ''}` };
       default: {
@@ -2534,6 +2622,12 @@
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({ name, count }));
   }
 
+  // A library scene that is probably this one but not proven (library_status' maybe_scene_id, v0.274.1): badge with a link to look at it.
+  function maybeOwnedBadge(localId) {
+    return el('a', { className: 'srw-late-badge', href: `/scenes/${localId}`, target: '_blank', textContent: 'Probably in your library — check',
+      title: 'Same title, date and studio as a scene in Stash, but no file fingerprint proves it. It is not downloaded by itself.' });
+  }
+
   function buildPairingBadge(r) {
     if (!r || !r.cast_pairing) return null;
     return el('span', { className: 'srw-late-badge', title: `Scene pairing by the cast's genders (B male, G female, T trans/non-binary, ? unknown)${r.cast_names ? ` -- with ${r.cast_names.split('|').filter(Boolean).join(', ')}` : ''}`, textContent: r.cast_pairing });
@@ -2543,7 +2637,7 @@
     return {
       search: '', description: false, tags: false, type: 'both', vr: 'all', kind: 'all', dateFrom: '', dateUntil: '',
       providers: { stashdb: true, theporndb: true }, late: 'all', upgrades: 'all', showDismissed: false, pairing: '', pairingOptions: [], cast: '', castOptions: [],
-      reason: '', reasonOptions: [], age: '', ageOptions: [], // Activity > Stuck: why a scene is stuck / how old it is (v0.264.0)
+      reason: '', reasonOptions: [], age: '', ageOptions: [], // Queue > Stuck: why a scene is stuck / how old it is (v0.264.0)
     };
   }
 
@@ -2823,14 +2917,16 @@
         add(`Source: ${providerKeys().filter((k) => providerOn(state.providers, k)).map(providerLabel).join(', ') || 'none'}`, () => { providerKeys().forEach((k) => { state.providers[k] = true; }); });
       }
       if (state.showDismissed && filters.includes('dismissed')) add('Dismissed shown', () => { state.showDismissed = false; });
+      if (opts.extra) opts.extra.describe(add);
       return out;
     };
     shell = buildFilterShell({
       key: state, storeKey: `filters:${filters.join('+')}`, search, toggles,
-      clusters: [{ label: 'What', nodes: what }, { label: 'When', nodes: when }, { label: 'Source', nodes: source }, { label: 'Also show', nodes: also }],
+      clusters: [{ label: 'What', nodes: opts.extra && opts.extra.nodes ? [...opts.extra.nodes(change), ...what] : what }, { label: 'When', nodes: when }, { label: 'Source', nodes: source }, { label: 'Also show', nodes: opts.extra && opts.extra.also ? [...also, ...opts.extra.also(change)] : also }],
       describe, hasText: () => Boolean((state.search || '').trim()) || state.description || state.tags,
       onClear: () => {
         Object.assign(state, { ...defaultFilterState(), pairingOptions: state.pairingOptions, castOptions: state.castOptions, reasonOptions: state.reasonOptions, ageOptions: state.ageOptions });
+        if (opts.extra) opts.extra.clear();
         rebuild();
       },
     });
@@ -2989,8 +3085,8 @@
       rowMeta(li).appendChild(window.SRW.el('span', { className: 'srw-release-on-wishlist', textContent: 'On wishlist', title: 'This scene is on your wishlist -- it is searched by the schedule (or with Search now)' }));
     }
     const btn = actionBtn || li.querySelector('.srw-whisparr-action');
-    if (btn && /^Add/.test(btn.textContent || '')) {
-      btn.textContent = 'Search now';
+    if (btn && btn.dataset.action === 'add') {
+      setRowAction(btn, 'search');
       btn.classList.remove('srw-btn-primary');
       btn.classList.add('srw-btn-whisparr');
     }
@@ -2999,6 +3095,8 @@
   function markInWhisparr(btn) {
     if (!btn) return;
     btn.textContent = '';
+    btn.dataset.action = 'search';
+    btn.setAttribute('aria-label', 'Search now');
     btn.append(el('span', { className: 'srw-sr-only', textContent: 'Search now' }), el('img', { className: 'srw-whisparr-logo', src: WHISPARR_ICON_DATA_URI, alt: '' }));
     btn.classList.remove('srw-btn-primary', 'srw-btn-whisparr'); // the plain button look: the blue logo is hard to see on the teal of "Search now"
     btn.classList.add('srw-btn-icon');
@@ -3018,8 +3116,9 @@
       const mine = items.filter((it) => (x.accepts ? x.accepts(it) : true));
       if (!mine.length) return null;
       const skipped = items.length - mine.length;
-      const btn = el('button', { type: 'button', className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}`, textContent: x.label(mine.length),
+      const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}`,
         title: `${x.title || ''}${skipped ? ` (${mine.length} of ${items.length} selected; the other ${skipped} are on the wishlist already or have a file)` : ''}` });
+      if (x.icon && btn.classList.contains('srw-btn-icon')) btn.append(document.createTextNode(` ${mine.length}`));
       btn.addEventListener('click', () => x.run(mine, btn, items.length));
       return btn;
     }).filter(Boolean);
@@ -3059,13 +3158,13 @@
         await onDone();
       });
     return [
-      { label: (n) => `Add ${n}`, title: 'Put the selected scenes on the wishlist without searching now -- the scheduled search finds them later', accepts, run: run(false) },
-      { label: (n) => `Add + search ${n}`, title: 'Put the selected scenes on the wishlist and search the indexers right now', primary: true, accepts, run: run(true) },
+      { label: (n) => `Add ${n}`, icon: 'faPlus', title: 'Put the selected scenes on the wishlist without searching now -- the scheduled search finds them later', accepts, run: run(false) },
+      { label: (n) => `Add + search ${n}`, icon: ['faPlus', 'faMagnifyingGlass'], title: 'Put the selected scenes on the wishlist and search the indexers right now', primary: true, accepts, run: run(true) },
     ];
   }
 
   function buildBulkDismissBar(opts) {
-    if (opts.selectUi === false || bulkBarStyle() === 'classic') {
+    if (!opts.noDismiss && (opts.selectUi === false || bulkBarStyle() === 'classic')) {
       const bar = buildBulkDismissBarClassic(opts);
       if (!opts.extraActions) return bar;
       const base = bar.update;
@@ -3082,7 +3181,7 @@
     pick = (r) => ({ provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id, status: r.status }),
     dismissChunk = (chunk) => runOp('releases_bulk_dismiss', { scenes: chunk }),
     undo = (rows) => runOp('releases_restore', { rows }),
-    redraw = () => {}, selection = null, extraActions = null, extraSelect = null,
+    redraw = () => {}, selection = null, extraActions = null, extraSelect = null, noDismiss = false,
   }) {
     const node = el('div', { className: 'srw-bulk-dismiss srw-bulk-menu-bar' });
     let last = null; // { rows, count } -- the Undo
@@ -3184,10 +3283,10 @@
           count.append(' · ', el('a', { href: '#', className: 'srw-bulk-all', textContent: `Select all ${total}`, onClick: (e) => { e.preventDefault(); selectAllMatching(); } }));
         }
         node.appendChild(count);
-        const btn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${n}` });
-        btn.addEventListener('click', () => confirmInline(btn, `Dismiss the ${n} selected ${noun}?`, () => dismiss(sel.items().map(pick)), { danger: true }));
+        const btn = noDismiss ? null : el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${n}` });
+        if (btn) btn.addEventListener('click', () => confirmInline(btn, `Dismiss the ${n} selected ${noun}?`, () => dismiss(sel.items().map(pick)), { danger: true }));
         extraBtns.forEach((b) => node.appendChild(b));
-        node.appendChild(btn);
+        if (btn) node.appendChild(btn);
         node.appendChild(iconButton('button', 'faXmark', 'Clear selection', { className: 'srw-btn srw-btn-sm', title: 'Clear the selection', onClick: clearAll }));
       }
     }
@@ -3203,6 +3302,8 @@
     // for again (back to a page, a filter seen before) and re-read quietly behind it (drawn again only when it differs); patchItems() changes the
     // page that is shown without any request. itemSig(item) = what decides how a row looks.
     keep = false, itemSig = null, bulkBar = null,
+    // filters of this list alone, behind the funnel with chips like the others: { nodes(changed) -> [control], also(changed) -> [control], describe(add), clear() } (the log, v0.281.2)
+    extraFilters = null,
   }) {
     const state = defaultFilterState();
     state.pairingOptions = pairingOptions;
@@ -3219,7 +3320,7 @@
     let barNode = null;
     let bulkNode = bulkBar; // the "select this page / Dismiss" bar (see draw())
     function mountBar() {
-      const fresh = buildPagedFilterBar(state, filters, () => load(1), { rebuild: () => { mountBar(); load(1); } });
+      const fresh = buildPagedFilterBar(state, filters, () => load(1), { rebuild: () => { mountBar(); load(1); }, extra: extraFilters });
       if (barNode && barNode.parentNode) barNode.replaceWith(fresh); else (barTarget || barSlot).appendChild(fresh);
       barNode = fresh;
     }
@@ -3545,21 +3646,24 @@
   }
   function resetContentScope() { contentScopePromise = null; }
   async function scopeAllows(kind) { const scope = await getContentScope(); return scope === 'both' || scope === kind; }
+  // Discover and Queue show one kind at a time (v0.279.0, the Scenes | Movies switch): the page's kind, else the setting.
+  async function pageScope() { return window.SRW.viewKind || getContentScope(); }
+  async function pageAllows(kind) { const scope = await pageScope(); return scope === 'both' || scope === kind; }
 
   window.SRW = {
-    PLUGIN_ID, PLUGIN_NAME,
-    getContentScope, resetContentScope, scopeAllows,
+    PLUGIN_ID, PLUGIN_NAME, PLUGIN_VERSION, ICON_BASE, GITHUB_URL, installPageIcons, applyActivityCount,
+    getContentScope, resetContentScope, scopeAllows, pageScope, pageAllows, viewKind: null,
     getSettings, runOp, sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
     getRoute, onNavigate, initNavigationWatcher,
     el, waitForElement, entityIcon, buildPageHeader,
     watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
-    buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
+    buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
-    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, rowMeta, addOpenSceneLink, resolveSceneLinks,
+    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
   };
   startActivityWatch();
   loadProviders();

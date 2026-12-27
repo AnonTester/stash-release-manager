@@ -1,3 +1,4 @@
+import datetime
 import json
 import logging
 import threading
@@ -17,6 +18,7 @@ import torrent_health
 from handoff import hand_off, fix_mismatched_download, fallback_to_whisparr, uses_whisparr
 import dismiss_streak
 import indexer_search
+import owned_check
 import qbittorrent_client
 from qbittorrent_client import QbittorrentClient
 from indexer_search import grab_candidate, safe_info_url, RESULT_TITLE_MISMATCH_ONLY
@@ -127,6 +129,7 @@ def query(body: dict):
     providers = body.get("providers")
     result = _add_studio_local_ids(release_repo.query_releases(
         _db, statuses=tuple(body.get("statuses") or ["new"]), q=body.get("q") or "",
+        waiting_since=(datetime.date.today() - datetime.timedelta(days=1)).isoformat() if body.get("waiting") else None,  # STUCK_GRACE_DAYS
         search_description=bool(body.get("search_description")), search_tags=bool(body.get("search_tags")), entity_type=body.get("entity_type"),
         vr=body.get("vr"), providers=list(providers) if providers is not None else None,
         date_from=body.get("date_from") or None, date_until=body.get("date_until") or None,
@@ -279,7 +282,8 @@ def download_progress():
     # Moved into the library, Stash scan + verification still pending
     # (2026-09-26) -- from the database, so it survives a restart.
     for release in release_repo.list_pending_sidecar_verifications(_db):
-        result.setdefault(release["scene_stashdb_id"], {"phase": "verifying"})
+        result.setdefault(release["scene_stashdb_id"], {"phase": "verifying", "since": release.get("pending_import_at"),
+                                                        "reason": verification.wait_reasons.get(release["pending_import_path"])})
     # Import phases of releases the queries above don't cover.
     for scene_id, entry in live.items():
         if entry.get("phase") == "waiting_import" and scene_id not in result:
@@ -918,11 +922,25 @@ class RestoreRowsRequest(BaseModel):
     rows: list[RestoreRow]
 
 
+def _heal_upgrades(scenes):
+    """After a restore: a scene that was an UPGRADE download goes back to the upgrade list (its candidate was left 'grabbed' by the dismiss, and the
+    restored row is not a watchlist release), instead of sitting on no list at all."""
+    import upgrades
+    for provider, pid in scenes:
+        try:
+            if upgrades.heal_stale_grab(_db, provider, pid):
+                history.scene("info", "upgrade", "Upgrade is wanted again (restored from Dismissed)", provider, pid)
+        except Exception:
+            logger.exception("restore: upgrade candidate of %s not put back", pid)
+
+
 @router.post("/restore")
 def restore_dismissed(body: RestoreRowsRequest):
     """The Undo of every release Dismiss (v0.104.0): puts each row back to the status it had BEFORE the dismiss (new / backlog /
     import_failed ...), unlike undismiss() which sets 'new'."""
     restored = release_repo.restore_rows(_db, [r.model_dump() for r in body.rows])
+    if restored:
+        _heal_upgrades({(r.provider, r.scene_stashdb_id) for r in body.rows})
     if restored:
         try:
             dismiss_streak.on_restore(_db, [r.model_dump() for r in body.rows])
@@ -933,6 +951,20 @@ def restore_dismissed(body: RestoreRowsRequest):
     return {"ok": True, "restored": restored}
 
 
+@router.post("/restore-dismissed")
+def restore_dismissed_scenes(body: dict):
+    """Queue > Dismissed, "Restore n": each scene goes back to where it was before the dismiss (as the single Restore does)."""
+    scenes = {(str(x.get("provider") or ""), str(x.get("scene_stashdb_id") or "")) for x in body.get("scenes") or []}
+    restored = []
+    for provider, scene in scenes:
+        if provider and scene and release_repo.restore_previous_for_scene(_db, provider, scene):
+            restored.append((provider, scene))
+    if restored:
+        _heal_upgrades(set(restored))
+        history.event("info", "dismiss", f"{len(restored)} dismissed scene(s) restored")
+    return {"ok": True, "restored": len(restored)}
+
+
 @router.post("/{provider}/{scene_stashdb_id}/undismiss")
 def undismiss(provider: str, scene_stashdb_id: str, previous: bool = False):
     """Undo a dismiss -- moves the release back to 'new' so it reappears
@@ -941,9 +973,11 @@ def undismiss(provider: str, scene_stashdb_id: str, previous: bool = False):
     actually does and found there was no way back once clicked."""
     if previous:  # v0.253.8: back where it came from (Missing from Catalog, New releases, wishlist ...)
         n = release_repo.restore_previous_for_scene(_db, provider, scene_stashdb_id)
+        _heal_upgrades({(provider, scene_stashdb_id)})
         history.scene("info", "dismiss", "Dismiss undone (back to where it was)", provider, scene_stashdb_id)
         return {"ok": True, "restored": n}
     release_repo.set_status_for_scene(_db, provider, scene_stashdb_id, "new")
+    _heal_upgrades({(provider, scene_stashdb_id)})
     history.scene("info", "dismiss", "Dismiss undone (back to new)", provider, scene_stashdb_id)
     return {"ok": True}
 
@@ -1017,6 +1051,8 @@ def bulk_status(body: BulkStatusRequest):
         raise HTTPException(400, "action must be 'dismiss' or 'undismiss'")
     scenes = [(s.provider, s.scene_stashdb_id) for s in body.scenes]
     changed = release_repo.bulk_set_status_for_scenes(_db, scenes, from_status, to_status)
+    if changed and body.action == "undismiss":
+        _heal_upgrades(set(scenes))
     if changed:
         history.event("info", "dismiss", f"Bulk {body.action}: {len(scenes)} scene(s)")
     return {"ok": True, "changed": changed}
@@ -1090,6 +1126,25 @@ def _whisparr_file_is_gone(remote_path):
     return not os.path.exists(local)
 
 
+def _owned_by_fingerprint(stash_client, scene_ids, height_by_id):
+    """Adds the proven ones to `height_by_id` (after giving them the id); returns {scene id: Stash scene id} of the probable ones."""
+    if not scene_ids:
+        return {}
+    try:
+        with _db.connect() as conn:
+            rows = conn.execute(
+                "SELECT provider, scene_stashdb_id, title, scene_date, studio_name FROM release WHERE provider = 'stashdb' AND scene_stashdb_id IN "
+                f"({','.join('?' * len(scene_ids))}) GROUP BY scene_stashdb_id", scene_ids).fetchall()
+        found = owned_check.check(stash_client, _get_provider_client, [dict(r) for r in rows])
+        linked = [i for i, hit in found.items() if hit["match"] == "owned" and owned_check.link(stash_client, i, hit)]
+        if linked:
+            height_by_id.update(stash_client.library_heights_by_stash_ids(linked))
+        return {i: hit["local_id"] for i, hit in found.items() if hit["match"] == "maybe"}
+    except Exception:
+        logger.exception("library_status: the check by fingerprint failed")
+        return {}
+
+
 @router.post("/library-status")
 def library_status(body: LibraryStatusRequest):
     """For a list of StashDB scenes, reports whether each is already in
@@ -1153,6 +1208,8 @@ def library_status(body: LibraryStatusRequest):
 
     stash_client = _get_stash_client()
     height_by_id = stash_client.library_heights_by_stash_ids(scene_ids)
+    # (v0.274.1) Not there by id: the same file tagged only at another provider counts too, and gets the StashDB id.
+    probable = _owned_by_fingerprint(stash_client, [i for i in scene_ids if i not in height_by_id], height_by_id)
     if height_by_id:
         release_repo.clear_image_urls_for_scenes(_db, "stashdb", list(height_by_id.keys()))
 
@@ -1242,5 +1299,6 @@ def library_status(body: LibraryStatusRequest):
             "whisparr_file_mismatch": whisparr_file_mismatch,
             "mismatch_title": mismatch_title,
             "mismatch_scene_id": mismatch_scene_id,
+            "maybe_scene_id": probable.get(scene_id),
         }
     return result

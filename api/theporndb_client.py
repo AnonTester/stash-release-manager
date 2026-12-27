@@ -83,6 +83,8 @@ class ThePornDBClient:
         why that alone isn't a reliable cap (confirmed live 2026-09-12
         as the likely cause of a scan thread hanging indefinitely, see
         PROGRESS.md's "Scan appeared to hang permanently" section)."""
+        if path in ("/scenes", "/movies") and params and params.get("per_page", 0) > MAX_PER_PAGE:
+            params = {**params, "per_page": MAX_PER_PAGE}  # more is refused with "422 Unprocessable Entity" (v0.278.1)
         return call_with_deadline(
             self.session.get, f"{self.base}{path}", params=params, timeout=self.timeout,
             deadline=self.timeout + 15,

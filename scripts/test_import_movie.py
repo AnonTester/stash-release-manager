@@ -1,5 +1,7 @@
 """Tests (v0.190.0): Import folder -- a scene in exactly one Stash group goes to Movies/<Title> (<Year>)/... Fake Stash, no network.
 Run:  venv/bin/python scripts/test_import_movie.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -38,6 +40,7 @@ def grp(name, date, urls, count=1, idx=None):  # noqa: E302
 TPDB = ["https://theporndb.net/movies/some-film"]
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 imp = object.__new__(Importer)
 imp.db = imp.stashdb = imp.theporndb = imp.get_whisparr = None
 imp._root = lambda: "/data"

@@ -1,4 +1,5 @@
 """Tests (v0.246.15): the check of a finished encode reports its progress, and still finds a damaged file. Needs ffmpeg. Run:  venv/bin/python scripts/test_decode_progress.py"""
+import atexit
 import os
 import shutil
 import subprocess
@@ -17,6 +18,7 @@ if not shutil.which("ffmpeg"):
     print("skip (no ffmpeg)")
     sys.exit(0)
 d = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, d, True)  # test files can be large, /tmp is a RAM disk
 good = os.path.join(d, "good.mp4")
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25", "-t", "10", "-pix_fmt", "yuv420p", good], check=True)
 seen = []

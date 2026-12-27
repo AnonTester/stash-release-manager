@@ -1,5 +1,7 @@
 """Tests of the readability check of the scene import (v0.165.1): file_importer._reject_unreadable against a THROWAWAY database and throwaway files
 (a real 1 s test video made with ffmpeg and a junk file of random bytes). Run:  venv/bin/python scripts/test_scene_import_unreadable.py"""
+import atexit
+import shutil
 import os
 import subprocess
 import sys
@@ -19,6 +21,7 @@ def check(name, cond):  # noqa: E302
 
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 dl = os.path.join(root, "dl", "job")
 os.makedirs(dl)
 good, junk = os.path.join(dl, "good.mp4"), os.path.join(dl, "junk.wmv")

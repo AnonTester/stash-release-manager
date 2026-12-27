@@ -1,5 +1,7 @@
 """Tests of "Dismiss & delete group" (v0.168.0): film_groups.delete_check/delete_group and the router endpoint against a THROWAWAY database, a
 throwaway data dir and a faked Stash (nothing real is touched). Run:  venv/bin/python scripts/test_film_group_delete.py"""
+import atexit
+import shutil
 import json
 import os
 import sys
@@ -41,6 +43,7 @@ nofile = {"id": "2", "name": "Scene Without File", "scenes": [{"id": "9", "title
 full = {"id": "3", "name": "Has Files", "scenes": [{"id": "8", "title": "t", "files": [{"path": "/data/x/a.mp4"}]}]}
 stash = Stash({"1": empty, "2": nofile, "3": full})
 out = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, out, True)  # test files can be large, /tmp is a RAM disk
 
 c = film_groups.delete_check(stash, 3)
 check("check: files counted with a path", c["exists"] and c["files"] == 1 and c["file_list"] == ["/data/x/a.mp4"])

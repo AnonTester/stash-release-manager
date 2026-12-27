@@ -354,8 +354,7 @@
   text-decoration: underline;
 }
 
-.srw-release-date,
-.srw-release-source {
+.srw-release-date {
   opacity: 0.7;
   font-size: 0.93em;
 }
@@ -1572,6 +1571,7 @@
 .srw-verdict-grabbed .srw-verdict { background: rgba(60, 170, 90, 0.45); }
 .srw-verdict-review .srw-verdict { background: rgba(220, 160, 40, 0.45); }
 .srw-verdict-lower_rank .srw-verdict { background: rgba(70, 130, 200, 0.4); }
+.srw-verdict-length_mismatch .srw-verdict, .srw-verdict-not_better .srw-verdict { background: rgba(70, 130, 200, 0.4); }
 
 /* Imported without fingerprint verification yet (2026-09-25). */
 .srw-unverified-badge {
@@ -1658,13 +1658,12 @@
 /* Back-catalogue additions (2026-09-26): scenes the scan routed to the
    backlog because they were added to StashDB/ThePornDB long after their
    release date. "New" (first 30 days after discovery) gets a green
-   badge + row accent; older ones a muted "Added late" badge. */
+   badge; older ones a muted "Added late" badge. */
 .srw-late-badge {
   display: inline-block; font-size: 0.86rem; padding: 0.05rem 0.4rem; border-radius: 0.6rem;
   border: 1px solid rgba(191, 204, 214, 0.4); color: rgba(191, 204, 214, 0.8); white-space: nowrap;
 }
 .srw-late-badge-new { background: #2ea043; border-color: #2ea043; color: #fff; font-weight: 600; }
-.srw-release-item.srw-late-new { box-shadow: inset 3px 0 0 #2ea043; background: rgba(46, 160, 67, 0.08); }
 
 /* Calendar pill "search options" jump (2026-09-26): SVG magnifier at the
    same 21px visible size as the other pill icons, same blue as the
@@ -2014,6 +2013,9 @@
 
 /* Menu icons (v0.113.0): Font Awesome icons from Stash's own library, same size as the label */
 .srw-icon { width: 1em; height: 1em; margin-right: 0.45rem; vertical-align: -0.125em; flex: 0 0 auto; }
+/* Our icons carry Stash's class .fa-icon, and Stash gives that `margin: 0 0.4rem`: the left part pushed every icon out of the middle (v0.279.4). */
+.srw-icon.fa-icon { margin-left: 0; }
+.srw-btn-icon .srw-icon.fa-icon, .srw-cal-pill-dismiss .srw-icon.fa-icon, .srw-fb-arrow .srw-icon.fa-icon { margin-right: 0; }
 .srw-main-tabs .nav-link, .srw-sidenav .nav-link { display: inline-flex; align-items: center; }
 .srw-sidenav .nav-link { display: flex; }
 
@@ -2275,9 +2277,8 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 .srw-perf-watch-badge { color: var(--srw-accent, #e83e8c); display: inline-flex; }
 
 /* An icon with a small second icon in its lower right corner (iconButton with a [main, badge] pair, v0.238.5). */
-.srw-icon-combo { position: relative; display: inline-flex; }
-.srw-icon-combo .srw-icon-badge { position: absolute; right: -0.45em; bottom: -0.3em; width: 0.65em; height: 0.65em; margin: 0; }
-.srw-btn-icon .srw-icon-combo { margin-right: 0.3em; }
+.srw-icon-combo { display: inline-flex; align-items: center; }
+.srw-icon-combo .srw-icon-badge { margin: 0 0 0 0.35em; } /* side by side, both full size (v0.277.2) */
 
 /* Theme colors for fields (v0.240.3): applyThemeColors() in core.js measures Stash's own `.form-control` and sets --srw-field-bg / -fg / -border and
    --srw-color-scheme on <body>; the hard-coded dark values above stay as the fallback when it could not. The modals sit outside #srw-plugin-root, so

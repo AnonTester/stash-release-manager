@@ -16,6 +16,7 @@ from datetime import date
 import film_repo
 import search_progress
 import film_whisparr
+from indexer_search import is_archive_part
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,12 @@ def _join_contractions(tokens):
     return out
 
 
+def _waiting(film):
+    """A candidate waits for the user. One part of an archive is none (offered before v0.274.4): the movie is searched again, which replaces it."""
+    cand = film.get("review_candidate")
+    return bool(cand) and not is_archive_part(cand.get("title"))
+
+
 def judge(film, candidate):
     """(ok, score, reason) for one indexer result against a movie. A result is plausible when
     - every significant word of the title is a word of the release name (dots/underscores/dashes count as spaces),
@@ -91,6 +98,8 @@ def judge(film, candidate):
     - a year in the name is the movie's year (+-1),
     - it is no sample/trailer, no single "Scene N" clip, and its size fits the movie's length (3 .. 450 MB per minute, >= 0.2 GB)."""
     name = candidate.get("title") or ""
+    if is_archive_part(name):
+        return False, 0, "one part of a split archive, useless without the others"
     flat = " ".join(_join_contractions(_words(name)))
     tokens = set(flat.split())
     words, nums = title_words(film["title"])
@@ -232,7 +241,7 @@ def _release_hash(r):
 def search_film(db, film, source, upgrade=None):
     """One movie, up to three queries. Returns {"result": 'needs_review' | 'no_match' | 'error', "candidate", "queries", "judged"}. Writes
     the outcome to the movie row (candidate / result / time). `upgrade` = {"min_res", "owned_height"}: a movie that is owned below the quality
-    profile (Movies > Upgrade); only releases that are better than the owned file count."""
+    profile (Library > Upgrade: movies); only releases that are better than the owned file count."""
     rejected = {_norm(t) for t in (film.get("rejected_titles") or [])}
     # "hash:<info hash>" entries (v0.231.0): a torrent given up as dead; another torrent of the same name stays eligible
     dead_hashes = {str(t)[5:].strip().lower() for t in (film.get("rejected_titles") or []) if str(t).startswith("hash:")}
@@ -291,7 +300,7 @@ def due_films(db, per_run=5, min_days=7, only_ids=None, recent_days=0, recent_mi
         # (stage C, v0.159.0); a manual "search now" (only_ids) is always allowed.
         if only_ids is None and film_whisparr.searched_by_whisparr(db, scope, f):
             continue
-        if (f.get("mode") or "file") != "file" or f.get("review_candidate"):
+        if (f.get("mode") or "file") != "file" or _waiting(f):
             continue
         last = f.get("last_search_at")
         if last and only_ids is None:
@@ -306,12 +315,12 @@ def due_films(db, per_run=5, min_days=7, only_ids=None, recent_days=0, recent_mi
 
 
 def due_upgrades(db, per_run=5, min_days=7, only_ids=None):
-    """Owned movies below the quality profile (Movies > Upgrade) to search now: no candidate waiting, no download running, never searched
+    """Owned movies below the quality profile (Library > Upgrade: movies) to search now: no candidate waiting, no download running, never searched
     or searched more than `min_days` ago. Same pacing as the wishlist."""
     now_s = film_repo.now()
     out = []
     for f in film_repo.list_films(db, ["imported"], per_page=0)["rows"]:
-        if not f.get("upgrade_wanted") or f.get("review_candidate") or f.get("upgrading") or not f.get("imported_group_id"):
+        if not f.get("upgrade_wanted") or _waiting(f) or f.get("upgrading") or not f.get("imported_group_id"):
             continue
         if only_ids is not None and f["id"] not in only_ids:
             continue
@@ -368,7 +377,7 @@ def run(db, get_source, per_run=5, min_days=7, recent_days=0, recent_min_days=No
 def stuck_films(db):
     """The movies Activity > Stuck lists: on the wishlist, one-file mode, no candidate waiting, searched before with no usable result."""
     rows = [f for f in film_repo.list_films(db, ["wanted"], per_page=0)["rows"]
-            if (f.get("mode") or "file") == "file" and not f.get("review_candidate")
+            if (f.get("mode") or "file") == "file" and not _waiting(f)
             and f.get("last_search_result") in ("no_match", "rejected", "error")]
     rows.sort(key=lambda f: (f.get("last_search_at") or ""))
     return rows

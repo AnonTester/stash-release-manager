@@ -58,5 +58,21 @@ cand("H", "/h"); row("H", "upgrade:H", "/h")
 check("repairs exactly the stranded one", upgrades.repair_stranded_grabs(db) == 1 and candidate("D")["status"] == "wanted")
 check("downloading, failed, waiting for its file, nothing blocked: untouched", all(candidate(p)["status"] == "grabbed" for p in "EFGH"))
 check("a second run changes nothing", upgrades.repair_stranded_grabs(db) == 0)
+
+# v0.275.2: a dismissed-and-restored row (status 'new') or a dismissed one, no job: the candidate is not 'grabbed' any more
+cand("I", "/i"); row("I", "upgrade:I", "/i", status="new", blocked=["hash:1"])
+check("restored row (new): healed", upgrades.heal_stale_grab(db, "stashdb", "I") is True and candidate("I")["status"] == "wanted" and rows("I") == [])
+cand("J", "/j"); row("J", "upgrade:J", "/j", status="dismissed")
+check("dismissed row: healed", upgrades.heal_stale_grab(db, "stashdb", "J") is True and candidate("J")["status"] == "wanted")
+cand("K", "/k"); row("K", "upgrade:K", "/k", status="new", job="live-job")
+check("a row with a download job is left alone", upgrades.heal_stale_grab(db, "stashdb", "K") is False and candidate("K")["status"] == "grabbed")
+cand("L", "/l"); row("L", "upgrade:L", "/l")
+with db.connect() as c:
+    c.execute("UPDATE release SET grabbed_at = datetime('now') WHERE scene_stashdb_id = 'L'")
+check("idle wishlist row: only when asked for again, and not right after the grab",
+      upgrades.heal_stale_grab(db, "stashdb", "L") is False and upgrades.heal_stale_grab(db, "stashdb", "L", liberal=True) is False)
+with db.connect() as c:
+    c.execute("UPDATE release SET grabbed_at = '2020-01-01 00:00:00' WHERE scene_stashdb_id = 'L'")
+check("idle wishlist row, grabbed long ago, asked for again: healed", upgrades.heal_stale_grab(db, "stashdb", "L", liberal=True) is True)
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

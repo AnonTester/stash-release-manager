@@ -152,10 +152,11 @@ def insert_release(db, conn, scene, provider, entity_type, entity_stashdb_id, st
     muted, prev_status = 0, None
     # A hidden studio (muted_studio) stays out of the Calendar: stored as 'dismissed' + muted, so un-hiding can bring it back.
     # Only releases that came in through the STUDIO; upgrade rows and performer hits are never hidden this way.
-    if (studio_id and entity_type == "studio" and not str(entity_stashdb_id).startswith(("upgrade:", "film:"))
-            and status in ("new", "backlog")
-            and conn.execute("SELECT 1 FROM muted_studio WHERE studio_id = ?", (studio_id,)).fetchone()):
-        muted, prev_status, status = 1, status, "dismissed"
+    hidden_by = None
+    if entity_type == "studio" and not str(entity_stashdb_id).startswith(("upgrade:", "film:")) and status in ("new", "backlog"):
+        hidden_by = _hidden_entry(conn, studio_id, (scene.get("studio") or {}).get("name"))
+    if hidden_by:
+        muted, prev_status, status, studio_id = 1, status, "dismissed", hidden_by  # the entry's id: "Show again" finds the row by it
     # A scene the user already dismissed stays dismissed when another watched entity reports it later (v0.211.2): Dismiss covers the rows
     # that exist at that moment, and this new entity key would otherwise bring the scene back as 'new'.
     elif status == "new" and not str(entity_stashdb_id).startswith(("upgrade:", "film:")) and _scene_fully_dismissed(conn, provider, scene["id"]):
@@ -306,7 +307,7 @@ _DAY_EXPR = "COALESCE(release.scene_date, substr(release.scene_created, 1, 10))"
 
 def query_releases(db, statuses=("new",), q="", search_description=False, entity_type=None, vr=None,
                    providers=None, date_from=None, date_until=None, page=1, per_page=100, ids_only=False, light=False,
-                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None, pairing=None, undecided=False):
+                   entities=None, late_addition=None, order="day", search_tags=False, upgrades=None, pairing=None, undecided=False, waiting_since=None):
     """Server-side filtered + paged release listing (2026-09-26, List view
     paging -- replaces loading up to list_view_limit rows and filtering
     in the browser). Filters apply per release ROW, exactly like the old
@@ -389,6 +390,12 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
                             MIN(release.entity_type || '|' || release.entity_stashdb_id) AS ent
                      FROM release WHERE {where_sql}
                      GROUP BY release.provider, release.scene_stashdb_id"""
+    where_params = list(params)  # for the rows query below, which repeats the WHERE but not the HAVING
+    if waiting_since:  # v0.280.0, Queue > Wanted: only what still waits -- not downloading, not missing its file, not in Review, not Stuck (the rule of /dashboard/overview)
+        scenes_sql += (" HAVING COALESCE(MAX(release.download_job_id), '') = '' AND COALESCE(MAX(release.import_error_code), '') != 'source_missing'"
+                       " AND (COALESCE(MAX(release.last_search_result), '') = ''"
+                       " OR (MAX(release.last_search_result) != 'needs_review' AND COALESCE(MAX(release.scene_date), '') >= ?))")
+        params.append(waiting_since)
     with db.connect() as conn:
         total = conn.execute(f"SELECT COUNT(*) AS n FROM ({scenes_sql})", params).fetchone()["n"]
         if ids_only:
@@ -419,7 +426,7 @@ def query_releases(db, statuses=("new",), q="", search_description=False, entity
                  AND page_scene.scene_stashdb_id = release.scene_stashdb_id
                 WHERE {where_sql}
                 ORDER BY release.scene_created DESC""",
-            page_params + params,
+            page_params + where_params,
         ).fetchall()
     if light:  # v0.249.8: only what decides how a Calendar card looks -- the page compares this with what it shows before it asks for the full rows
         return {"total": total, "rows": [{k: r[k] for k in LIGHT_KEYS if k in r.keys()} for r in rows]}
@@ -1026,8 +1033,9 @@ def set_pending_import_path_for_scene(db, provider, scene_stashdb_id, path):
     Scene-scoped like set_search_result_for_scene() above."""
     with db.connect() as conn:
         conn.execute(
-            "UPDATE release SET pending_import_path = ? WHERE provider = ? AND scene_stashdb_id = ?",
-            (path, provider, scene_stashdb_id),
+            "UPDATE release SET pending_import_path = ?, pending_import_at = CASE WHEN ? IS NULL THEN NULL "
+            "ELSE COALESCE(pending_import_at, CAST(strftime('%s', 'now') AS INTEGER)) END WHERE provider = ? AND scene_stashdb_id = ?",
+            (path, path, provider, scene_stashdb_id),
         )
     _changed(provider, scene_stashdb_id, "pending_import")
 
@@ -1162,6 +1170,45 @@ def list_rows_for_scene(db, provider, scene_stashdb_id):
 
 
 # ---------- hidden studios (v0.91.0) ----------
+# One list for scenes and movies (v0.274.5). Scenes carry StashDB's studio ids, movies ThePornDB's names: a studio is also recognised by its
+# name, ignoring case, spaces and punctuation ("Blacked Raw" = "BlackedRaw").
+
+def studio_key(name):
+    return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
+
+
+def _hidden_entry(conn, studio_id, name):
+    """The studio_id of the muted_studio entry that hides this studio (by id, else by name), or None."""
+    key = studio_key(name)
+    by_name = None
+    for r in conn.execute("SELECT studio_id, name FROM muted_studio"):
+        if studio_id and r["studio_id"] == studio_id:
+            return r["studio_id"]
+        if key and studio_key(r["name"]) == key:
+            by_name = r["studio_id"]
+    return by_name
+
+
+def hidden_studio_keys(conn):
+    return {k for k in (studio_key(r["name"]) for r in conn.execute("SELECT name FROM muted_studio")) if k}
+
+
+def _hide_releases(conn, studio_id, name):
+    """Hides the 'new'/'backlog' releases that came in through this studio (old status remembered). Returns how many."""
+    conn.create_function("srw_studio_key", 1, studio_key)
+    key = studio_key(name)
+    return conn.execute(
+        """UPDATE release SET muted_prev_status = status, status = 'dismissed', muted = 1, studio_id = ?
+           WHERE entity_type = 'studio' AND entity_stashdb_id NOT LIKE 'upgrade:%' AND entity_stashdb_id NOT LIKE 'film:%' AND muted = 0
+             AND status IN ('new', 'backlog')
+             AND (studio_id = ? OR (? != '' AND srw_studio_key(studio_name) = ?))""",
+        (studio_id, studio_id, key, key)).rowcount
+
+
+def apply_muted_studios(db):
+    """Start-up: releases stored before the name counted (another provider's rows of a hidden studio) are hidden too."""
+    with db.connect() as conn:
+        return sum(_hide_releases(conn, r["studio_id"], r["name"]) for r in conn.execute("SELECT studio_id, name FROM muted_studio").fetchall())
 
 def list_muted_studios(db):
     with db.connect() as conn:
@@ -1179,13 +1226,7 @@ def mute_studio(db, studio_id, name, provider="stashdb", parent_id=None):
         conn.execute("INSERT OR REPLACE INTO muted_studio (studio_id, provider, name, parent_id) VALUES (?, ?, ?, ?)",
                      (studio_id, provider, name or "", parent_id))
         conn.execute("DELETE FROM studio_dismiss_streak WHERE studio_id = ?", (studio_id,))
-        cur = conn.execute(
-            """UPDATE release SET muted_prev_status = status, status = 'dismissed', muted = 1, studio_id = ?
-               WHERE entity_type = 'studio' AND entity_stashdb_id NOT LIKE 'upgrade:%' AND entity_stashdb_id NOT LIKE 'film:%' AND muted = 0
-                 AND status IN ('new', 'backlog')
-                 AND (studio_id = ? OR (studio_id IS NULL AND ? != '' AND studio_name = ?))""",
-            (studio_id, studio_id, name or "", name or ""))
-        return cur.rowcount
+        return _hide_releases(conn, studio_id, name)
 
 
 def unmute_studio(db, studio_id):

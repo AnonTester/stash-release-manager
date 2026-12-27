@@ -73,7 +73,7 @@ from stashdb_favorites import import_stashdb_favorites
 from whisparr_blocklist_sync import sync_whisparr_blocklist
 from theporndb_identify import identify_favorites_against_theporndb
 from import_check import check_import_status
-from handoff import hand_off, uses_whisparr, attempt_sidecar_search, link_imported_equivalent, feed_has_lead, refresh_scene_from_provider
+from handoff import hand_off, uses_whisparr, attempt_sidecar_search, link_imported_equivalent, check_library, feed_has_lead, refresh_scene_from_provider
 import indexer_search
 import download_failures
 import other_scene_check
@@ -85,6 +85,7 @@ import release_repo
 from download_sources import WhisparrQueueSource, SabnzbdSource
 from file_importer import run_file_import as _run_file_import_pipeline, verify_created_scene
 from recycle_bin import cleanup_recycle_bin
+import recycle_bin as recycle_bin_module
 
 from routers.watchlist import router as watchlist_router, init_watchlist_router
 from routers.history import router as history_router
@@ -109,6 +110,7 @@ from routers.encode_worker import router as encode_worker_router, init_encode_wo
 from routers.convert_api import router as convert_router, init_convert_router, resume as convert_resume
 from routers.releases import router as releases_router, init_releases_router, download_progress as compute_download_progress, sweep_scene_covers, reviews as compute_reviews
 from routers.dashboard import router as dashboard_router, init_dashboard_router
+from routers.scene_page import router as scene_page_router, init_scene_page_router
 from routers.scan import router as scan_router, init_scan_router, set_progress as set_scan_progress
 from routers.settings import (
     router as settings_router, init_settings_router, DEFAULTS, get_setting_value,
@@ -792,10 +794,35 @@ except Exception:
     logger.exception("VR studio reclassification failed")
 
 
-def _recycle_library_file(local_path):
-    _file_importer_module._recycle_existing_target(
+def _recycle_library_file(local_path, info=None):
+    return _file_importer_module._recycle_existing_target(
         local_path, get_setting_value(db, "local_media_mount", settings.local_media_mount),
-        get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]))
+        get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]), info)
+
+
+def _local_to_stash_path(path):
+    """This sidecar's library path -> the path Stash/Whisparr know (the inverse of _stash_path_to_local())."""
+    remote_root = get_setting_value(db, "whisparr_root_folder_path", settings.whisparr_root_folder_path).rstrip("/")
+    local_mount = get_setting_value(db, "local_media_mount", settings.local_media_mount).rstrip("/")
+    return remote_root + path[len(local_mount):] if remote_root and local_mount and path.startswith(local_mount + "/") else path
+
+
+_file_importer_module.recycle_record_hook = lambda original, recycled, info: recycle_bin_module.record(db, original, recycled, info)
+
+
+def restore_recycled_file(record_id):
+    """Settings > Import & Naming > Recycle bin > Restore (recycle_bin.restore())."""
+    def tag(path, provider_scene_id, provider):
+        endpoint = None
+        client = get_stash_client()
+        if provider == "theporndb":
+            endpoint = client.theporndb_endpoint
+        return _file_importer_module._tag_imported_scene(client, provider_scene_id, path, endpoint)
+    result = recycle_bin_module.restore(db, get_stash_client(), record_id, _local_to_stash_path, tag=tag)
+    if result.get("ok"):
+        history.add("info", "history", "recycle_bin", f"Restored from the recycle bin: {result.get('path')}"
+                    + (" (joined to its scene)" if result.get("joined") else ""), details=result)
+    return result
 
 
 def _after_import(scene_id, new_path=None):
@@ -861,6 +888,8 @@ def readd_library_scene(stash_scene_id, reason, provider_duration=None, search=T
         return res
     cand_id = res["id"]
     cand = upgrades.get_candidate(db, cand_id)
+    if cand["status"] == "grabbed" and upgrades.heal_stale_grab(db, cand["provider"], cand["provider_scene_id"], liberal=True):
+        cand = upgrades.get_candidate(db, cand_id)  # it only said "grabbed": the torrent is gone (removed, or the row was dismissed)
     if cand["status"] == "grabbed":
         return {"error": "a download for this file is already running", "candidate_id": cand_id}
     if cand["status"] != "wanted":
@@ -1535,6 +1564,8 @@ def run_indexer_search(only_stuck=False):
             except Exception:
                 logger.exception("run_indexer_search: library pre-check failed, searching without it")
         already_in_library = []
+        # (v0.274.1) The same scene tagged only at another provider: found by date and file fingerprint, see owned_check.py.
+        by_fingerprint = check_library(db, None, [r for r in pending if not r.get("upgrade_of")], get_stash_client, get_provider_client)
         if only_stuck:
             search_progress.start("stuck_scenes", len(pending))
         for position, release in enumerate(pending):
@@ -1548,6 +1579,13 @@ def run_indexer_search(only_stuck=False):
             upgrading = bool(release.get("upgrade_of"))
             if not upgrading and link_imported_equivalent(db, release["provider"], scene_stashdb_id, get_stash_client):
                 already_in_library.append(scene_stashdb_id)
+                continue
+            found = None if upgrading else by_fingerprint.get(scene_stashdb_id)
+            if found:
+                if found["match"] == "owned":
+                    already_in_library.append(scene_stashdb_id)
+                else:
+                    release_repo.set_search_result_for_scene(db, release["provider"], scene_stashdb_id, "maybe_in_library")
                 continue
             if not upgrading and release["provider"] == "stashdb" and scene_stashdb_id in in_library:
                 if scene_stashdb_id not in already_in_library:
@@ -1670,6 +1708,7 @@ def run_recycle_bin_cleanup():
             get_setting_value(db, "local_media_mount", settings.local_media_mount),
             get_setting_value(db, "recycle_bin_path", DEFAULTS["recycle_bin_path"]),
             float(get_setting_value(db, "recycle_bin_cleanup_days", DEFAULTS["recycle_bin_cleanup_days"])),
+            db=db,
         ))
     finally:
         _recycle_bin_cleanup_lock.release()
@@ -1701,7 +1740,8 @@ init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job, _fix_w
                         upgrade_search=run_upgrade_search, cutoff_resolution=_cutoff_resolution,
                         get_provider_client=get_provider_client, to_local=_stash_path_to_local,
                         organizer_factory=_organizer, importer_factory=_importer, movies_factory=_movies,
-                        duration_job=duration_job, readd=readd_library_scene, library_check_job=upgrade_library_check_job)
+                        duration_job=duration_job, readd=readd_library_scene, library_check_job=upgrade_library_check_job,
+                        recycle=_recycle_library_file)
 init_compare_router(db, lambda: scene_compare.SceneCompare(db, get_stash_client, get_provider_client, settings.data_dir,
                                                               get_importer=_importer, to_local=_stash_path_to_local))
 init_file_import_router(
@@ -1710,6 +1750,7 @@ init_file_import_router(
     run_recycle_bin_cleanup,
     on_scene_created=on_scene_created,
     on_download_complete=on_download_complete,
+    is_running=_file_import_lock.locked, restore_recycled=restore_recycled_file, db=db,
 )
 init_covers_router(db, get_stash_client, get_provider_client)
 init_search_router(db, get_stashdb_client, get_theporndb_client, get_stash_client, get_whisparr_client,
@@ -2342,6 +2383,8 @@ app.include_router(userscript_router)
 app.include_router(releases_router)
 app.include_router(dashboard_router)
 init_dashboard_router(db, compute_download_progress, compute_reviews)
+app.include_router(scene_page_router)
+init_scene_page_router(db, compute_download_progress, get_stash_client, readd_library_scene)
 app.include_router(covers_router)
 app.include_router(encode_worker_router)
 app.include_router(convert_router)

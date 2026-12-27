@@ -1,4 +1,6 @@
 """The saved cover of a deleted group is also served as a data: URL (v0.255.1), so the plugin never loads it from the sidecar's own address."""
+import atexit
+import shutil
 import base64
 import os
 import sys
@@ -14,6 +16,7 @@ def check(name, cond):
     if not cond: fails.append(name)
 
 tmp = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, tmp, True)  # test files can be large, /tmp is a RAM disk
 os.makedirs(os.path.join(tmp, films._SEED_IMAGES))
 png = b"\x89PNG\r\n\x1a\n" + b"x" * 20
 with open(os.path.join(tmp, films._SEED_IMAGES, "g1_front.img"), "wb") as fh:

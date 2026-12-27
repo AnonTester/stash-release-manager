@@ -1,5 +1,7 @@
 """Tests of Organize library for existing films (v0.202.0): movies_plan / movies_apply against throwaway files and a fake Stash.
 Run:  venv/bin/python scripts/test_organize_movies.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -17,6 +19,7 @@ def check(name, cond):  # noqa: E302
 
 
 mount = tempfile.mkdtemp()  # plays the container's /media; Stash's /data maps to it
+atexit.register(shutil.rmtree, mount, True)  # test files can be large, /tmp is a RAM disk
 def local(p): return mount + p[len("/data"):]  # noqa: E302
 def touch(path):  # noqa: E302
     os.makedirs(os.path.dirname(local(path)), exist_ok=True)

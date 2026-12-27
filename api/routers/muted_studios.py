@@ -15,6 +15,7 @@ _get_provider_client = None
 def init_muted_studios_router(db, get_provider_client):
     global _db, _get_provider_client
     _db, _get_provider_client = db, get_provider_client
+    release_repo.apply_muted_studios(db)
 
 
 _children_cache = {}  # studio id -> (fetched at, children); sub-studio lists change rarely
@@ -57,6 +58,10 @@ def mute(body: dict):
             detail = client.get_scene_detail(scene_id) if client else None
             studio = (detail or {}).get("studio") or {}
             studio_id, name = studio.get("id"), studio.get("name") or name
+    if not studio_id and name and not scene_id and release_repo.studio_key(name):
+        # From the Movies page (v0.274.5): a movie knows its studio by name only. An entry of the same name is used again.
+        key = release_repo.studio_key(name)
+        studio_id = next((m["studio_id"] for m in release_repo.list_muted_studios(_db) if release_repo.studio_key(m["name"]) == key), f"name:{key}")
     if not studio_id:
         raise HTTPException(400, "the scene's studio could not be determined")
     hidden = release_repo.mute_studio(_db, studio_id, name, provider, body.get("parent_id"))

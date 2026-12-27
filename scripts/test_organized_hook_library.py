@@ -1,5 +1,7 @@
 """Tests of the Organized hook for a scene with a provider id in the Whisparr library folder scenes/ (v0.203.0): preview / on / guards, against throwaway
 files and fakes. Run:  venv/bin/python scripts/test_organized_hook_library.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -17,6 +19,7 @@ def check(name, cond):  # noqa: E302
 
 
 mount = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, mount, True)  # test files can be large, /tmp is a RAM disk
 def local(p): return mount + p[len("/data"):]  # noqa: E302
 OLD = "/data/scenes/Wrong Folder/old name.mp4"
 os.makedirs(os.path.dirname(local(OLD)))

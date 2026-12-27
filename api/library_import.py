@@ -294,9 +294,9 @@ class Importer(Organizer):
                 conn.execute("DELETE FROM import_rejected WHERE scene_id = ?", (str(scene_id),))
         return {"ok": True}
 
-    def _identify(self, scenes, exact_only=False):
+    def _identify(self, scenes, exact_only=False, stashdb_only=False):
         """{file_id: {"provider", "matches"}} -- StashDB's reverse lookup, then the user-added stash-boxes', then ThePornDB's for what none of them knows. `exact_only` leaves out
-        ThePornDB's PHASH lookup (similarity-based): a bulk assignment must rest on exact hashes (v0.243.2)."""
+        ThePornDB's PHASH lookup (similarity-based): a bulk assignment must rest on exact hashes (v0.243.2). `stashdb_only` asks nobody else (v0.274.2)."""
         pairs = []
         for s in scenes:
             f = s["files"][0]
@@ -312,6 +312,8 @@ class Importer(Organizer):
             return [x for x in matches or [] if (scene_of[fid], provider, str(x["id"])) not in rejected]
 
         for box, client in self.boxes():  # StashDB first (when set up), then the user-added stash-boxes, each only for what is still unknown
+            if stashdb_only and box != "stashdb":
+                continue
             todo = [p for p in pairs if not found.get(p[0], {}).get("matches")]
             for i in range(0, len(todo), _FP_BATCH):
                 chunk = todo[i:i + _FP_BATCH]
@@ -326,7 +328,7 @@ class Importer(Organizer):
                         found[fid] = {"provider": box, "matches": m or []}
                 time.sleep(0.5)
         # ThePornDB for everything StashDB doesn't know (oshash first, then phash)
-        if self.theporndb is not None:
+        if self.theporndb is not None and not stashdb_only:
             for s in scenes:
                 f = s["files"][0]
                 if found.get(f["id"], {}).get("matches"):

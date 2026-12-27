@@ -3,7 +3,7 @@
 StashReleaseManager has two parts that work together:
 
 * the **sidecar**, a small Docker container (this folder) that keeps the database, talks to StashDB / ThePornDB / your indexers / your download client and does the work in the background;
-* the **plugin** for Stash (the `plugin/` folder), which gives you the pages (Releases, Activity, Maintenance, Settings ...) inside Stash.
+* the **plugin** for Stash (the `plugin/` folder), which gives you the pages (Home, Discover, Queue, Following, Library, Settings) inside Stash.
 
 Nothing else is needed: no Whisparr (optional), no extra database.
 

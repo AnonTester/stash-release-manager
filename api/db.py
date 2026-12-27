@@ -628,6 +628,7 @@ class Database:
         self._migrate_film_want_scenes(conn)
         self._migrate_film_want_candidates(conn)
         self._migrate_film_want_parts(conn)
+        self._migrate_film_want_dismissed_prev(conn)
         self._migrate_film_want_upgrade(conn)
         self._migrate_scene_alias_duplicates(conn)
         self._migrate_film_want_search(conn)
@@ -640,6 +641,7 @@ class Database:
         self._migrate_film_want_dups(conn)
         self._migrate_duration_check(conn)
         self._migrate_organize_plan(conn)
+        self._migrate_recycled_file(conn)
         self._migrate_group_match_ignore(conn)
         self._migrate_downloaded_release(conn)
         self._migrate_studio_dismiss_streak(conn)
@@ -758,6 +760,7 @@ class Database:
                 review_candidate        TEXT,
                 review_rejected_titles  TEXT,
                 pending_import_path     TEXT,
+                pending_import_at       INTEGER,
                 PRIMARY KEY (provider, scene_stashdb_id, entity_type, entity_stashdb_id)
             );
             INSERT INTO release SELECT * FROM release_old;
@@ -823,6 +826,11 @@ class Database:
         for name in ("whisparr_note", "library_choice"):
             if cols and name not in cols:
                 conn.execute(f"ALTER TABLE film_want ADD COLUMN {name} TEXT")
+
+    def _migrate_film_want_dismissed_prev(self, conn):
+        """v0.281.0: the status a movie had before it was dismissed, so Restore puts it back there."""
+        if "dismissed_prev_status" not in {r[1] for r in conn.execute("PRAGMA table_info(film_want)")}:
+            conn.execute("ALTER TABLE film_want ADD COLUMN dismissed_prev_status TEXT")
 
     def _migrate_film_want_parts(self, conn):
         """film_want.as_scene (the grabbed file is ONE scene of the movie, not the whole movie) and parts_imported (scenes added to its Group that
@@ -979,6 +987,26 @@ class Database:
         conn.execute("CREATE TABLE IF NOT EXISTS maintenance_state (key TEXT PRIMARY KEY, value TEXT)")
         # v0.249.15: scenes whose tags got the "Virtual Reality" tag after they were found carry the flag now (see release_repo.set_tags_for_scene)
         conn.execute("UPDATE release SET is_vr = 1 WHERE is_vr = 0 AND tags LIKE '%|Virtual Reality|%'")
+
+    def _migrate_recycled_file(self, conn):
+        """v0.274.0: one row per file that went to the recycle bin (recycle_bin.record()): where it came from and which Stash scene / file it was,
+        so Settings > Import & Naming > Recycle bin can put it back (recycle_bin.restore())."""
+        conn.execute("""CREATE TABLE IF NOT EXISTS recycled_file (
+            id                INTEGER PRIMARY KEY AUTOINCREMENT,
+            recycled_path     TEXT NOT NULL,
+            original_path     TEXT NOT NULL,
+            stash_path        TEXT,
+            stash_scene_id    TEXT,
+            stash_file_id     TEXT,
+            provider          TEXT,
+            provider_scene_id TEXT,
+            size              INTEGER,
+            oshash            TEXT,
+            phash             TEXT,
+            recycled_at       TEXT NOT NULL DEFAULT (datetime('now')),
+            restored_at       TEXT
+        )""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_recycled_file_path ON recycled_file (recycled_path)")
 
     def _migrate_duration_check(self, conn):
         """v0.209.0: the "Duration mismatch" check (duration_check.py). One row per local scene: the primary file's length against the
@@ -1284,6 +1312,8 @@ class Database:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(release)").fetchall()}
         if "pending_import_path" not in cols:
             conn.execute("ALTER TABLE release ADD COLUMN pending_import_path TEXT")
+        if "pending_import_at" not in cols:  # since when the file waits for its verification (epoch seconds, v0.274.1)
+            conn.execute("ALTER TABLE release ADD COLUMN pending_import_at INTEGER")
 
     def _migrate_seed_download_client_from_legacy_sabnzbd(self, conn):
         """Milestone 3: `download_client` is now the sole source of

@@ -38,5 +38,13 @@ try:
     dashboard.calendar("2026-01-01", "2028-01-01"); check("range limit", False)
 except Exception:
     check("range limit", True)
+add("h", "new", "2026-11-23")
+with db.connect() as conn:
+    conn.execute("UPDATE release SET provider = 'theporndb' WHERE scene_stashdb_id = 'h'")
+check("home: every provider by default", [r["scene_stashdb_id"] for r in dashboard.overview()["newest"]] == ["h", "e"])
+dashboard.set_home_providers(dashboard.HomeProvidersRequest(hidden=["theporndb"]))
+o = dashboard.overview()
+check("home: a left-out provider is not shown", [r["scene_stashdb_id"] for r in o["newest"]] == ["e"] and o["hidden_providers"] == ["theporndb"])
+check("home: Discover's count stays", o["scenes"]["new"] == 2)
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

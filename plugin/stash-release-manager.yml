@@ -1,6 +1,6 @@
 name: StashReleaseManager
 description: Tracking, acquisition, sorting and housekeeping for your Stash library -- watches StashDB/ThePornDB for new releases of what you follow, searches your indexers, imports, organizes and identifies, with a Maintenance page for duplicates and reviews (formerly "Stash Release Watcher").
-version: 0.273.2
+version: 0.284.0
 url: https://github.com/northwindlab/stash-release-manager
 
 ui:
@@ -8,18 +8,22 @@ ui:
     /icons: icons
   javascript:
     - stash-release-manager-core.js
+    - stash-release-manager-shell.js
+    - stash-release-manager-home.js
     - stash-release-manager-releases.js
     - stash-release-manager-films.js
     - stash-release-manager-activity.js
     - stash-release-manager-history.js
     - stash-release-manager-entity-panel.js
     - stash-release-manager-group-panel.js
+    - stash-release-manager-scene-panel.js
     - stash-release-manager-settings.js
     - stash-release-manager-maintenance.js
     - stash-release-manager-search.js
     - stash-release-manager.js
   css:
     - stash-release-manager.css
+    - stash-release-manager-shell.css
 
 settings:
   sidecarUrl:

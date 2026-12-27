@@ -1,4 +1,6 @@
 """A restart while the sidecar checks a worker's finished encode: the check is resumed, the encode is NOT queued a second time (v0.260.13)."""
+import atexit
+import shutil
 import os, sys, tempfile, time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "api"))
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
@@ -14,6 +16,7 @@ def check(name, ok):
 db = Database(os.path.join(os.environ["DATA_DIR"], "t.sqlite3"))
 fi._ensure_encode_thread = lambda: None  # no real encode thread in the test
 d = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, d, True)  # test files can be large, /tmp is a RAM disk
 src = os.path.join(d, "dl", "x.mp4"); os.makedirs(os.path.dirname(src)); open(src, "wb").write(b"a" * 10)
 INFO = {"width": 3840, "height": 2160, "duration": 100.0}
 dst = fi.remote_output_path(src, "S1", INFO); open(dst, "wb").write(b"b" * 5)

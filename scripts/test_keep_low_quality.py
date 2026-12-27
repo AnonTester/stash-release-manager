@@ -1,5 +1,7 @@
 """A download without a resolution in its name that turns out below the profile (480p) is KEPT when the scene has no file in Stash yet (v0.260.6);
 only a duplicate of a scene already in the library is thrown away."""
+import atexit
+import shutil
 import os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "api"))
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
@@ -25,6 +27,7 @@ with db.connect() as conn:
     conn.execute("INSERT OR REPLACE INTO setting (key, value) VALUES ('quality_profile_id', '7')")
     conn.execute("INSERT OR REPLACE INTO setting (key, value) VALUES ('fallback_accept_sd', 'false')")
 d = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, d, True)  # test files can be large, /tmp is a RAM disk
 f = os.path.join(d, "a.mp4"); open(f, "wb").write(b"x")
 quality_detect.probe_size = lambda p: (854, 480)
 

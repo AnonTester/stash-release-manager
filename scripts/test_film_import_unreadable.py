@@ -1,5 +1,7 @@
 """Tests of the readability check of the film import (v0.164.0): film_import.unreadable / import_downloaded / finalize against a THROWAWAY database and
 throwaway files (a real 1 s test video made with ffmpeg and a junk file of random bytes). Run:  venv/bin/python scripts/test_film_import_unreadable.py"""
+import atexit
+import shutil
 import json
 import os
 import subprocess
@@ -20,6 +22,7 @@ def check(name, cond):  # noqa: E302
 
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 good, junk = os.path.join(root, "good.mp4"), os.path.join(root, "junk.wmv")
 subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=10", "-pix_fmt", "yuv420p", good], check=True)
 with open(junk, "wb") as f:

@@ -1,8 +1,11 @@
 """Tests (v0.218.0): the last-resort 2160p/SD rule and the re-encode to 1080p. Needs ffmpeg/ffprobe. Run: venv/bin/python scripts/test_transcode.py"""
+import atexit
+import shutil
 import os, subprocess, sys, tempfile
 from datetime import date, timedelta
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)  # test files can be large, /tmp is a RAM disk
 os.environ["DATA_DIR"] = TMP
 import transcode as tc
 import indexer_search as ix

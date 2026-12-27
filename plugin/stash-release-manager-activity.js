@@ -62,6 +62,8 @@
     return strip(a) === strip(b);
   };
 
+  let shownKinds = { scenes: true, movies: true }; // what the page lists (the Scenes | Movies switch)
+
   let uploadEnabled = false; // Settings > fingerprint_upload_enabled, set by render(), read by buildSection()'s Import failed rows
 
   async function render(container, quiet = false) {
@@ -108,7 +110,9 @@
     // per_page 0 = unpaged; each section below pages + filters itself.
     uploadEnabled = false; // read from the settings just below, used by the Import failed rows (module-level: buildSection() reads it)
     // Settings > Content = movies only: no scene queries at all (same as the Releases page).
-    const scenesOn = await window.SRW.scopeAllows('scenes');
+    const scenesOn = await window.SRW.pageAllows('scenes');
+    const moviesOn = await window.SRW.pageAllows('movies');
+    shownKinds = { scenes: scenesOn, movies: moviesOn };
     const fetchAll = (status) => (scenesOn ? window.SRW.runOp('releases_query', { statuses: [status], per_page: 0 }) : { rows: [] });
     // "Imported" moved to the History page (2026-09-28): Activity shows
     // only what's running or needs attention, like the *arrs.
@@ -116,7 +120,7 @@
       Promise.all([fetchAll('sent_to_whisparr'), fetchAll('import_failed')]),
       scenesOn ? window.SRW.runOp('releases_reviews') : {},
       window.SRW.runOp('settings_get_all').catch(() => ({})),
-      (await window.SRW.scopeAllows('movies')) ? window.SRW.runOp('films_activity').catch(() => ({ rows: [] })) : { rows: [] }, // Movies wishlist: downloading / importing / import failed (v0.126.0; not with Settings > Content = scenes)
+      moviesOn ? window.SRW.runOp('films_activity').catch(() => ({ rows: [] })) : { rows: [] }, // Movies wishlist: downloading / importing / import failed (v0.126.0; not with Settings > Content = scenes)
     ]);
     const films = (filmsData && filmsData.rows) || [];
     // Movies sit in the same sections as scenes (v0.126.1): downloading / importing, source file missing (the download left no file to
@@ -168,7 +172,8 @@
     // sidecar's "Search all stuck" (main.py too_new_to_be_stuck); it stays on the Releases page's wishlist and is searched as usual.
     const day = (offset) => new Date(Date.now() - offset * 86400000).toISOString().slice(0, 10);
     const tooNew = (r) => !!r.scene_date && String(r.scene_date).slice(0, 10) >= day(1);
-    const searchedNoJob = sentGrouped.filter((r) => !r.download_job_id && r.last_search_result);
+    // A scene that waits for a yes / no (needs_review) has its own tab, and one whose downloaded file is missing too: neither is listed twice (UI v2).
+    const searchedNoJob = sentGrouped.filter((r) => !r.download_job_id && r.last_search_result && r.last_search_result !== 'needs_review' && r.import_error_code !== 'source_missing');
     const stuck = searchedNoJob.filter((r) => !tooNew(r));
     const stuckTooNew = searchedNoJob.length - stuck.length;
     // "Source file missing" (2026-09-23, see file_importer.py's own
@@ -207,7 +212,7 @@
         movieRows: movieRows(filmsStuck, progressElements, container), stuckReasons: stuckReasons || (filmsStuck.length ? { groups: STUCK_MOVIE_GROUPS } : null),
       }), scenesPreview, moviesPreview), container, torrents, sentGrouped);
       if (stuckTooNew) {
-        const note = window.SRW.el('p', { className: 'srw-hint', textContent: `${stuckTooNew} scene${stuckTooNew === 1 ? '' : 's'} dated today or yesterday ${stuckTooNew === 1 ? 'is' : 'are'} not listed here yet: indexers often post a release hours after its date. ${stuckTooNew === 1 ? 'It is' : 'They are'} searched as usual and stay on the Releases page's wishlist.` });
+        const note = window.SRW.el('p', { className: 'srw-hint', textContent: `${stuckTooNew} scene${stuckTooNew === 1 ? '' : 's'} dated today or yesterday ${stuckTooNew === 1 ? 'is' : 'are'} not listed here yet: indexers often post a release hours after its date. ${stuckTooNew === 1 ? 'It is' : 'They are'} searched as usual and are listed under Wanted.` });
         const summary = stuckGroup.querySelector(':scope > summary');
         if (summary) summary.after(note); else stuckGroup.prepend(note);
       }
@@ -220,16 +225,24 @@
         showProgress: true, progressElements, movieRows: movieRows(filmsDownloading, progressElements, container),
       })],
       ['stuck', 'Stuck', stuckSection],
-      ['missing', 'Source file missing', buildSection('Source file missing (still retrying automatically)', sourceMissing, {
-        emptyText: 'Nothing missing right now.',
-        showImportError: true, showSearchActions: true, sortBy: 'discovered_at', onChanged: () => render(container),
-        movieRows: movieRows(filmsMissing, progressElements, container),
-      })],
-      ['failed', 'Import failed', buildSection('Import failed', window.SRW.groupByScene(failed), {
-        emptyText: 'No failed imports.',
-        showImportError: true, showFixWrongDownload: true, sortBy: 'discovered_at', onChanged: () => render(container),
-        movieRows: movieRows(filmsFailed, progressElements, container),
-      })],
+      // Import failed, and below it the downloads whose file cannot be found (one tab since v0.280.0)
+      ['failed', 'Import failed', (async () => {
+        const group = await buildSection('Import failed', window.SRW.groupByScene(failed), {
+          emptyText: 'No failed imports.',
+          showImportError: true, showFixWrongDownload: true, sortBy: 'discovered_at', onChanged: () => render(container),
+          movieRows: movieRows(filmsFailed, progressElements, container),
+        });
+        if (sourceMissing.length || filmsMissing.length) {
+          const missing = await buildSection('Source file missing (still retrying automatically)', sourceMissing, {
+            emptyText: 'Nothing missing right now.',
+            showImportError: true, showSearchActions: true, sortBy: 'discovered_at', onChanged: () => render(container),
+            movieRows: movieRows(filmsMissing, progressElements, container),
+          });
+          missing.open = true;
+          group.appendChild(missing);
+        }
+        return group;
+      })()],
     ];
     const sections = await Promise.all(sectionPromises.map(async ([key, short, group]) => [key, short, await group]));
     // The sections are tabs (v0.102.2), like on the Releases page: [Needs review (4)] [Downloading & importing (0)] ...
@@ -279,8 +292,8 @@
     const progress = el('div', { className: 'srw-stuck-progress' });
     const buttons = [];
     if (nScenes) {
-      const btn = el('button', {
-        type: 'button', className: 'srw-btn', textContent: `Search all stuck scenes (${nScenes})`,
+      const btn = window.SRW.iconButton('button', 'faMagnifyingGlass', `Search all stuck scenes (${nScenes})`, {
+        type: 'button', className: 'srw-btn', 
         title: 'One targeted indexer query per stuck scene release, right now. Releases already found to be duplicates are left out.',
       });
       btn.addEventListener('click', () => confirmInline(btn, `Send ${nScenes} indexer queries now, one per stuck scene release?`, async () => {
@@ -295,8 +308,8 @@
       buttons.push(btn);
     }
     if (nMovies) {
-      const btn = el('button', {
-        type: 'button', className: 'srw-btn', textContent: `Search all stuck movies (${nMovies})`,
+      const btn = window.SRW.iconButton('button', 'faMagnifyingGlass', `Search all stuck movies (${nMovies})`, {
+        type: 'button', className: 'srw-btn', 
         title: 'The movie search (title + year, title, studio + title) for every stuck movie, right now. A plausible release becomes a candidate in Needs review; nothing is downloaded.',
       });
       btn.addEventListener('click', () => confirmInline(btn, `Send up to ${movies.max_queries} indexer queries now (the movie search, ${nMovies} movies)?`, async () => {
@@ -399,7 +412,7 @@
       const scene = row.kind === 'scene';
       const buttons = [];
       if (scene) {
-        buttons.push(act(el('button', { type: 'button', className: 'srw-btn', textContent: 'Find another', title: 'Search for another torrent now; the old one is removed once a replacement is running' }),
+        buttons.push(act(window.SRW.iconButton('button', 'faShuffle', 'Find another', { className: 'srw-btn', title: 'Search for another torrent now; the old one is removed once a replacement is running' }),
           'torrents_switch', row, `Look for another torrent for "${row.title}" and, when one is found, remove this one with its data?`));
         if (sources.length) {
           const scn = { provider: row.provider, scene_stashdb_id: row.scene_id, title: row.title };
@@ -411,9 +424,9 @@
         }
       }
       if (row.state === 'missing' || row.state === 'error') {
-        buttons.push(act(el('button', { type: 'button', className: 'srw-btn', textContent: 'Re-add', title: 'Put the same torrent into the download client again' }), 'torrents_readd', row));
+        buttons.push(act(window.SRW.iconButton('button', 'faRotateRight', 'Re-add', { className: 'srw-btn', title: 'Put the same torrent into the download client again' }), 'torrents_readd', row));
       }
-      if (row.state !== 'stalled') buttons.push(act(el('button', { type: 'button', className: 'srw-btn', textContent: 'Keep waiting', title: 'No automatic switching for a day' }), 'torrents_keep', row));
+      if (row.state !== 'stalled') buttons.push(act(window.SRW.iconButton('button', 'faHourglass', 'Keep waiting', { className: 'srw-btn', title: 'No automatic switching for a day' }), 'torrents_keep', row));
       buttons.push(act(el('button', { type: 'button', className: 'srw-btn', textContent: 'Dismiss', title: 'Drop this entry: the torrent goes (if the client still has it), nothing is searched again' }),
         'torrents_dismiss', row, `Dismiss this entry? The torrent is removed from the download client (with its data) if it is still there, and ${scene ? 'the scene is not searched again' : 'the movie is dismissed'}.`));
       buttons.push(act(el('button', { type: 'button', className: 'srw-btn srw-btn-danger', textContent: 'Remove', title: 'Remove the torrent with its data, never use it again, and search again' }),
@@ -430,7 +443,7 @@
         scene
           ? el('a', { className: 'srw-release-title', href: window.SRW.sceneUrl(row.provider, row.scene_id), target: '_blank', rel: 'noopener noreferrer', textContent: row.title || '(untitled)' })
           : el('span', { className: 'srw-release-title', textContent: row.title || '(untitled)' }),
-        el('span', { className: `srw-film-class ${scene ? 'srw-film-class-likely' : 'srw-film-class-sure'}`, textContent: scene ? 'Scene' : 'Movie' }),
+        el('span', { className: `srw-film-class srw-kind-pill ${scene ? 'srw-film-class-likely' : 'srw-film-class-sure'}`, textContent: scene ? 'Scene' : 'Movie' }),
         ...buttons,
       ].filter(Boolean);
       const li = window.SRW.arrangeReleaseRow(el('li', { className: `srw-release-item srw-torrent-problem srw-torrent-${row.state}` }, children),
@@ -449,7 +462,7 @@
     });
     const bar = el('div', { className: 'srw-toolbar' }, [
       el('strong', { textContent: `Torrents needing a look (${rows.length})` }),
-      act(el('button', { type: 'button', className: 'srw-btn', textContent: 'Check now', title: 'Run the torrent check right now (normally every 30 minutes)' }), 'torrents_check_now', {}),
+      act(window.SRW.iconButton('button', 'faClipboardCheck', 'Check now', { className: 'srw-btn', title: 'Run the torrent check right now (normally every 30 minutes)' }), 'torrents_check_now', {}),
       status,
     ]);
     const anchor = group.querySelector(':scope > .srw-toolbar') || summary;
@@ -514,7 +527,7 @@
           className: 'srw-release-title', href: sceneUrl(r.provider, r.scene_stashdb_id),
           target: '_blank', rel: 'noopener noreferrer', textContent: r.title || '(untitled)',
         }),
-        el('span', { className: 'srw-film-class srw-film-class-likely', textContent: 'Scene' }), // like the Movie pill
+        el('span', { className: 'srw-film-class srw-kind-pill srw-film-class-likely', textContent: 'Scene' }), // like the Movie pill
       ].filter(Boolean);
       if (openScene) { // the scene in Stash: the link is set once the page's local scene ids are known (resolveOpenScenes)
         li.push(window.SRW.iconButton('a', 'faPlay', 'Open scene', { className: 'srw-btn srw-open-scene', target: '_blank', rel: 'noopener noreferrer', hidden: true,
@@ -576,8 +589,8 @@
         ]);
         li.push(wrap);
         // A download waiting for the encode worker can be sent to the NAS instead (shown by applyProgress() only in that phase).
-        const localBtn = el('button', {
-          className: 'srw-btn', textContent: 'Encode on the NAS now', style: 'display:none',
+        const localBtn = window.SRW.iconButton('button', 'faServer', 'Encode on the NAS now', {
+          className: 'srw-btn',  style: 'display:none',
           title: 'Do not wait for the encode worker: let the sidecar re-encode this download itself',
           onClick: async (e) => {
             e.currentTarget.disabled = true;
@@ -773,7 +786,7 @@
             fixStatus.textContent = ` error: ${err.message}`;
           }
         };
-        const confirmBtn = window.SRW.iconButton('button', 'faCheck', 'File is correct', {
+        const confirmBtn = window.SRW.iconButton('button', 'srwFileCheck', 'File is correct', {
           title: 'The video IS this scene (e.g. a re-cut nobody registered a fingerprint for): keep the file and count it as imported',
           onClick: (e) => askConfirm(e.currentTarget,
             `Keep the file for "${r.title}" although it doesn't match the fingerprints? The scene gets this release's metadata and counts as imported.`,
@@ -844,7 +857,7 @@
                   const bad = (org.failed || []).length;
                   const notOrg = (org.not_organized || [])[0];
                   window.SRW.notify('Use for that scene', `The file now belongs to "${result.title}" (marked as imported, tagged, "${r.title}" is back on the wishlist). ` +
-                    ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : notOrg ? `It was NOT renamed: ${notOrg.reason || 'see Maintenance > Organize library'}.` : 'It already had the right name.'), bad ? 'error' : 'success');
+                    ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : notOrg ? `It was NOT renamed: ${notOrg.reason || 'see Library > Organize library'}.` : 'It already had the right name.'), bad ? 'error' : 'success');
                   if (onChanged) onChanged();
                 } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
               }),
@@ -914,7 +927,7 @@
       reason: (r) => (r._filmLi ? movieReason(r._filmLi._film) : (r._why || {}).group),
       age: (r) => ageBucket(r.scene_date || r.scene_created),
     };
-    // Activity > Stuck (v0.264.0): the drop-downs "Reason" (from the sidecar's reading of each last search) and "Age" (how long ago the scene was released).
+    // Queue > Stuck (v0.264.0): the drop-downs "Reason" (from the sidecar's reading of each last search) and "Age" (how long ago the scene was released).
     const choice = (accessor, labels) => {
       const counts = new Map();
       sorted.forEach((r) => { const k = accessor(r); if (k) counts.set(k, (counts.get(k) || 0) + 1); });
@@ -938,7 +951,8 @@
     // Filter bar + paging (2026-09-26, user principle), same component as
     // everywhere else; the bar shows once a section has >10 entries.
     view = window.SRW.buildFilteredPagedList({
-      filters: ['search', 'kind', ...(stuckReasons ? ['reason', 'age'] : []), 'description', 'type', 'vr', 'dates', 'providers', 'upgrades'],
+      filters: ['search', ...(window.SRW.viewKind ? [] : ['kind']), ...(stuckReasons ? ['age'] : []), // the reason is chosen with the buttons above the list
+         'description', 'type', 'vr', 'dates', 'providers', 'upgrades'],
       reasonOptions, ageOptions,
       perPage: 40,
       showFilterBarFrom: 10,
@@ -986,7 +1000,7 @@
       const children = [
         thumb ? movieThumb(f) : null,
         el('span', { className: 'srw-release-title', textContent: `${f.title}${f.year ? ` (${f.year})` : ''}` }),
-        el('span', { className: 'srw-film-class srw-film-class-sure', textContent: 'Movie' }),
+        el('span', { className: 'srw-film-class srw-kind-pill srw-film-class-sure', textContent: 'Movie' }),
       ].filter(Boolean);
       if (f.status === 'grabbed' && f.mode === 'file' && !/^Downloaded file not found/.test(f.import_error || '')) {
         const fill = el('div', { className: 'srw-download-progress-fill' });
@@ -1043,7 +1057,7 @@
         children.push(scenesBtn);
       }
       if (f.stash_group_id) {
-        children.push(window.SRW.iconButton('a', 'faPlay', 'Open group', { href: `/groups/${f.stash_group_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open group: the movie\'s group in Stash (new tab)' }));
+        children.push(window.SRW.iconButton('a', 'faLayerGroup', 'Open group', { href: `/groups/${f.stash_group_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open group: the movie\'s group in Stash (new tab)' }));
       }
       if (f.status === 'wanted') children.push(...window.SRW.buildFilmDismissButtons(f, () => render(container))); // Stuck: get rid of a movie / group nobody wants
       if (f.status === 'import_failed') {
@@ -1143,7 +1157,8 @@
     // (rememberOpen).
     // Compared against ALL listed downloads, not just the rendered page of
     // them (the section is paged) -- otherwise page 2 would re-render forever.
-    const active = new Set(Object.keys(data).filter((k) => data[k]));
+    // A download of the kind this page does not list is not "new": it would reload the page for ever (v0.279.0).
+    const active = new Set(Object.keys(data).filter((k) => data[k] && (k.startsWith('film:') ? shownKinds.movies : shownKinds.scenes)));
     const shown = listedDownloadIds;
     const appeared = [...active].some((k) => !shown.has(k));
     const finished = [...shown].some((k) => !active.has(k));

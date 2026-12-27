@@ -1,6 +1,8 @@
 """film_import.discard ("Delete + search" / "Delete + dismiss" on Activity > Import failed): files to the recycle bin, scenes removed, the movie goes back to
 'wanted' or 'dismissed' (v0.243.15: an undefined variable made it fail with HTTP 500 AFTER the files were gone). Throwaway database, fake Stash. Run:
 venv/bin/python scripts/test_film_discard.py"""
+import atexit
+import shutil
 import json
 import os
 import sys
@@ -28,6 +30,7 @@ class Stash:
 
 
 root = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, root, True)  # test files can be large, /tmp is a RAM disk
 folder = os.path.join(root, "Movies", "Film (2011)")
 os.makedirs(folder)
 open(os.path.join(folder, "film.mp4"), "w").write("x")

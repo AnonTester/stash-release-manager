@@ -31,7 +31,7 @@ SCENES = {  # id -> (path, stash_ids, fingerprint seed, tags)
     "7": ("/data/movies/Film/seven.mp4", [], "h7", []),       # film folder: left out
     "8": ("/data/import/eight.mp4", [], "h8", []),            # import folder: left out
     "9": ("/data/scenes/A/nine.mp4", [], "h9", [{"id": "T"}]),  # review tag: left out
-    "10": ("/data/scenes/A/ten.mp4", [{"endpoint": "x"}], "h10", []),  # has an id: not listed by the Stash filter (faked below)
+    "10": ("/data/scenes/A/ten.mp4", [{"endpoint": "https://stashdb.org/graphql"}], "h10", []),  # has a StashDB id: not listed (faked below)
 }
 MATCH = {"h1": [{"id": "S1", "title": "One"}], "h2": [{"id": "S2a", "title": "Two A"}, {"id": "S2b", "title": "Two B"}], "h3": [],
          "h4": [{"id": "S4", "title": "Four"}], "h5": [{"id": "S5", "title": "Five"}], "h9": [{"id": "S9", "title": "Nine"}]}
@@ -44,6 +44,8 @@ class Stash:
     def find_tag_id(self, name): return "T"
     def find_scene_by_stashdb_id(self, pid, endpoint): return {"id": "99", "title": "held"} if pid == "S4" else None
     def _graphql(self, q, v):
+        if "IS_NULL" in q:
+            return {"findScenes": {"scenes": []}}
         if "stash_id_count" in q:
             return {"findScenes": {"scenes": [{"id": i, "title": "", "tags": t, "files": [{"path": p, "width": 1, "height": 1, "duration": 60, "size": 1000}]}
                                               for i, (p, ids, h, t) in SCENES.items() if not ids]}}
@@ -93,7 +95,7 @@ check("check: two scenes wanting the same match = shared, neither unique (even a
 comp2 = scene_compare.SceneCompare(DB, lambda: Stash(), lambda p: None, comp.data_dir, get_importer=lambda: importer(StashDB()))  # a "new request" / a reload
 checks = comp2.unidentified_list()["checks"]
 check("list: the stored results come back with the list (reload / restart)", checks["1"]["state"] == "unique" and checks["5"]["state"] == "shared" and checks["2"]["state"] == "ambiguous")
-check("check: a scene that has an id meanwhile is not looked up", "10" not in r)
+check("check: a scene that has a StashDB id meanwhile is not looked up", "10" not in r)
 check("check: batched (one lookup call for the first 5 scenes, one for the later one)", CALLS["lookup"] == 2)
 check("check: nothing was written", CALLS["adopted"] == [])
 
@@ -104,6 +106,38 @@ check("apply: the backup file was written", os.path.exists(os.path.join(comp.dat
 b = comp.unidentified_apply(["1"])
 check("apply: the stored result is gone after the assignment", "1" not in comp2.unidentified_list()["checks"])
 check("apply: a second call for the same scene is refused (result consumed)", "error" in b["1"] and len(CALLS["adopted"]) == 1)
+
+# Identified elsewhere, no StashDB id (v0.274.2): listed, only StashDB asked, and only the id is added
+class Partial(Stash):
+    added = []
+    def add_scene_stash_id(self, *a): Partial.added.append(a)
+    def _graphql(self, q, v):
+        ids = [{"endpoint": self.theporndb_endpoint, "stash_id": "t"}]
+        if "IS_NULL" in q:
+            return {"findScenes": {"scenes": [{"id": "30", "title": "Kept", "tags": [], "stash_ids": ids,
+                                              "files": [{"path": "/data/scenes/A/p.mp4", "width": 1, "height": 1, "duration": 60, "size": 1}]}]}}
+        if "stash_id_count" in q:
+            return {"findScenes": {"scenes": []}}
+        return {"findScene": {"id": "30", "stash_ids": ids, "files": [{"id": "f30", "fingerprints": FP("h1")}]}}
+class NotAsked:
+    def find_scenes_by_hash(self, h, t): raise AssertionError("ThePornDB must not be asked")
+def partial_importer():
+    imp = importer(StashDB(), NotAsked())
+    imp.provider_of_endpoint = lambda e: "theporndb" if "porndb" in e else None
+    imp.name_of = lambda k: {"theporndb": "ThePornDB"}.get(k, k)
+    imp.endpoint_of = lambda k: None
+    return imp
+comp4 = scene_compare.SceneCompare(Database(os.path.join(tempfile.mkdtemp(), "t4.sqlite3")), lambda: Partial(), lambda p: None, tempfile.mkdtemp(),
+                                   get_importer=partial_importer)
+comp4.scene = lambda sid, with_provider=False: {"id": sid, "title": "Kept", "date": "2011-01-28", "stash_ids": [{"endpoint": Stash.theporndb_endpoint}]}
+comp4._backup = lambda *a, **k: "/tmp/x.jsonl"
+rows = comp4.unidentified_list()["scenes"]
+check("partial: listed with the provider it has", [(x["id"], x["has"]) for x in rows] == [("30", ["ThePornDB"])])
+CALLS["adopted"].clear()
+check("partial: StashDB's exact match is a clear one", comp4.unidentified_check(["30"])["30"]["state"] == "unique")
+done = comp4.unidentified_apply(["30"])
+check("partial: only the StashDB id is added, no adopt", done["30"].get("ok") and Partial.added == [("30", Stash.stashdb_endpoint, "S1")] and CALLS["adopted"] == [])
+
 
 # Review adopt (pair 0): the scene leaves the Review list (tag removed) -- faked tag handling
 TAG = {"removed": []}

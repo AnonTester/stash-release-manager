@@ -2,6 +2,7 @@
 import json
 import re
 import unicodedata
+from release_repo import studio_key
 
 _COLS = ("title", "year", "release_date", "studio_name", "duration_min", "performers", "image_url", "tpdb_id", "tpdb_json", "source",
          "source_ref", "match_class", "stash_group_id", "status", "note", "candidates_json", "seed_json")
@@ -126,6 +127,8 @@ def update(db, film_id, **fields):
     if isinstance(values.get("tpdb_json"), (dict, list)):
         values["tpdb_json"] = json.dumps(values["tpdb_json"], ensure_ascii=False)
     sets = ", ".join(f"{k} = ?" for k in values) + ", updated_at = datetime('now')"
+    if values.get("status") == "dismissed":  # (the right-hand side reads the row as it was)
+        sets += ", dismissed_prev_status = CASE WHEN status != 'dismissed' THEN status ELSE dismissed_prev_status END"
     with db.connect() as conn:
         conn.execute(f"UPDATE film_want SET {sets} WHERE id = ?", (*values.values(), int(film_id)))
 
@@ -138,9 +141,12 @@ def list_films(db, statuses=None, q=None, page=1, per_page=40, order="recent"):
     if q:
         where.append("(title LIKE ? OR studio_name LIKE ?)")
         params += [f"%{q}%", f"%{q}%"]
-    clause = ("WHERE " + " AND ".join(where)) if where else ""
+    # New movies of a hidden studio are not shown (v0.274.5); nothing is changed, so "Show again" brings them back. Wanted movies stay.
+    where.append("NOT (status = 'suggested' AND srw_studio_key(studio_name) IN (SELECT srw_studio_key(name) FROM muted_studio WHERE srw_studio_key(name) != ''))")
+    clause = "WHERE " + " AND ".join(where)
     sql_order = {"recent": "updated_at DESC, id DESC", "title": "title COLLATE NOCASE", "year": "year DESC, title"}.get(order, "id DESC")
     with db.connect() as conn:
+        conn.create_function("srw_studio_key", 1, studio_key)
         total = conn.execute(f"SELECT COUNT(*) FROM film_want {clause}", params).fetchone()[0]
         limit = f"LIMIT {int(per_page)} OFFSET {(max(int(page), 1) - 1) * int(per_page)}" if per_page else ""
         rows = [_row(r) for r in conn.execute(f"SELECT * FROM film_want {clause} ORDER BY {sql_order} {limit}", params)]

@@ -4,6 +4,7 @@ import os
 from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
+import film_catalog
 import film_feed
 import film_match
 import film_search
@@ -139,6 +140,37 @@ def _film_scenes(pending):
     return out
 
 
+class StudioCatalogBody(BaseModel):
+    uuid: str
+    years: list[int] = []  # empty: every year
+    local_id: int | None = None  # the Stash studio, for its date window
+
+
+def _studio_catalog(uuid, local_id=None):
+    out = film_catalog.view(_db, uuid, _local_groups() if film_catalog.stored(_db, uuid).get("movies") else [])
+    return {**out, "window": film_catalog.window(_db, local_id)}
+
+
+@router.get("/studio-catalog")
+def studio_catalog(uuid: str, local_id: int | None = None):
+    """The movies of a studio loaded earlier, with their state now (no ThePornDB request)."""
+    return _studio_catalog(uuid, local_id)
+
+
+@router.post("/studio-catalog")
+def studio_catalog_load(body: StudioCatalogBody):
+    """Loads the studio's movies of the chosen years from ThePornDB (one request per 25 movies)."""
+    client = _get_provider_client("theporndb")
+    if client is None:
+        raise HTTPException(503, "ThePornDB is not configured")
+    try:
+        loaded = film_catalog.load(_db, client, body.uuid, body.years, _local_groups(), film_catalog.window(_db, body.local_id))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"ThePornDB lookup failed: {e}")
+    history.event("info", "movies", f"Movie back catalogue loaded: {loaded['added']} new, {loaded['requests']} ThePornDB request(s)")
+    return {**loaded, **_studio_catalog(body.uuid, body.local_id)}
+
+
 @router.get("/search-tpdb")
 def search_tpdb(q: str, limit: int = 12):
     """ThePornDB movie search (ONE request) for 'Add to film wishlist' / 'Link movie'."""
@@ -201,6 +233,34 @@ def set_status(film_id: int, body: StatusBody):
     if body.status == "wanted":
         _kick_whisparr([film_id])
     return {"ok": True, "previous": film["status"]}
+
+
+class RestoreBody(BaseModel):
+    ids: list[int]
+    fallback: str = "wanted"  # for a movie dismissed before v0.281.0: what it was is not known
+
+
+@router.post("/restore")
+def restore(body: RestoreBody):
+    """Dismissed movies go back to where they were: suggestion (New releases / Back catalogue), wishlist or library."""
+    if body.fallback not in ("wanted", "suggested"):
+        raise HTTPException(400, "fallback must be wanted or suggested")
+    restored, wanted = 0, []
+    for fid in body.ids:
+        film = film_repo.get(_db, fid)
+        if not film or film["status"] != "dismissed":
+            continue
+        previous = film.get("dismissed_prev_status")
+        status = previous if previous in ("suggested", "wanted", "imported") else ("wanted" if previous else body.fallback)
+        film_repo.update(_db, fid, status=status)
+        restored += 1
+        if status == "wanted":
+            wanted.append(fid)
+    if wanted:
+        _kick_whisparr(wanted)
+    if restored:
+        history.event("info", "movies", f"{restored} dismissed movie(s) restored")
+    return {"ok": True, "restored": restored}
 
 
 class DismissDeleteBody(BaseModel):

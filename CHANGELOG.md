@@ -6,6 +6,38 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.284.0
+- **Plugin Menu 0.7.0:** the Release Manager lists its pages there, folded out under its entry. Without Plugin Menu nothing changes.
+
+## 0.283.0
+- **Studio page > Releases > Movies works like the scenes:** a "Catalog" line with the studio's date window and coloured years, the filter bar (description, tags, performer, date, VR, dismissed, in library), "Add + search" and "Search now". The Missing / Dismissed / All buttons are gone. Rebuild the sidecar container and reload the plugin.
+
+## 0.279.0 - 0.282.1
+- **Discover and Queue: choose Scenes or Movies first.**
+- **Movie back catalogue per studio** (ThePornDB): load years on the studio page; missing movies also appear under Discover > Movies > Back catalogue. Tick boxes, select all, Add / Dismiss a selection.
+- **Queue:** Wanted lists only what still waits; "File missing" is part of Import failed. Dismissed has tick boxes and "Restore", and Restore puts a scene or movie back where it was. The Log's filters are behind the funnel.
+- **Following:** "Find & add" moved to Discover. Probably inactive can be filtered by reason; Hidden studios shows pictures, with search and pager.
+- Fixes: pages shown twice after a quick page change; bulk dismiss of new movie suggestions changed nothing; icons off-centre.
+- Rebuild the sidecar container and reload the plugin.
+
+## 0.277.0 - 0.278.1
+- Icons reviewed page by page: "Keep this file" has its own file-and-check icon, groups the layer stack. Home has a button to choose the providers shown.
+- Library has "Upgrade: movies" and "Multi-file groups"; movie rows are tidied up.
+- **Fix: ThePornDB refused requests for more than 25 results** ("Load the series", ThePornDB scene search).
+- **Fix:** the check "is this scene in the library under another provider only?" never ran.
+- Includes parts of AnonTester's 0.275.2. Thank you!
+
+## 0.276.0 - 0.276.5 (the new user interface, by AnonTester)
+- **Six places: Home, Discover, Queue, Following, Library (was Maintenance), Settings.** Old addresses lead to the new ones. "Jump to" (Ctrl+K), one status pill and one "Run scan" in the header.
+- SRM status and an Upgrade button on Stash's scene page.
+- Icon buttons for the harmless row actions; provider pills; better use on narrow screens.
+- Thank you, AnonTester! Rebuild the sidecar container and reload the plugin.
+
+## 0.274.0 - 0.274.6
+- **Fix: an upgrade left the old file behind when a rename plugin moved it during the scan**; the recycle bin records its files and can restore them (from AnonTester's 0.273.3 and 0.274.0).
+- **Fix: a scene already in the library with only the other provider's id was downloaded again.** Fixes for downloads stuck at "verification pending", for upgrades stuck as downloading, for split archive parts and for review offering unrelated releases.
+- Hidden studios are one list for scenes and movies.
+
 ## 0.273.2
 - **Fix: Missing from Catalog -- after "Add" the row offered "Add" again (and no "Search now")** as soon as the list was drawn again (filter, page, Dismiss of another row). Reload the plugin.
 - **Maintenance > Import folder:** the rows use the layout of the other lists (text left, one button column right), and the folder choice of "Analyse" is a tree of all subfolders. Rebuild the sidecar container and reload the plugin.

@@ -34,6 +34,7 @@ _HANDLED = {
     "already_downloading": "a download for this scene is already running",
     "duplicate_download": "the same release was already sent to the download client",
     "already_in_library": "already in the library (via another provider)",
+    "maybe_in_library": "a scene with the same title, date and studio is in the library; not downloaded by itself (Search > Grab takes one anyway)",
 }
 _VERDICT_TEXT = {
     "title_mismatch": "other title / cast", "other_scene": "another scene with the same names", "too_old": "released before the scene",
@@ -103,6 +104,13 @@ def classify(result, details, scene_date, fallback_days, today=None, limits=None
             counts[c.get("verdict")] = counts.get(c.get("verdict"), 0) + 1
         parts = [f"{n} {_VERDICT_TEXT.get(v, v)}" for v, n in sorted(counts.items(), key=lambda i: -i[1]) if v]
         return "other_scenes", (f"{len(candidates)} results, none is this scene: " + ", ".join(parts[:3]) if parts else "results found, none is this scene") + tnote, torrents
+    if result == "not_better":
+        counts = {}
+        for c in candidates:
+            counts[c.get("verdict")] = counts.get(c.get("verdict"), 0) + 1
+        fits = counts.get("length_mismatch", 0) + counts.get("not_better", 0)
+        what = "its size does not fit the scene's length" if counts.get("length_mismatch") else "it is not better than the file in the library"
+        return "quality", f"{_plural(fits, 'result')} fit the scene, but {what} (open the search log and use Grab to take one anyway)" + tnote, torrents
     if result == "no_quality_match":
         counts = {}
         for c in candidates:

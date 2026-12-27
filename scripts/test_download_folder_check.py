@@ -1,5 +1,7 @@
 """Tests (v0.252.0): the completed-downloads folder check of a download client (can the sidecar see the folder the client reports?).
 Run:  venv/bin/python scripts/test_download_folder_check.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -17,6 +19,7 @@ def check(name, cond):  # noqa: E302
     if not cond: FAILS.append(name)
 
 mount = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, mount, True)  # test files can be large, /tmp is a RAM disk
 os.makedirs(os.path.join(mount, "srm"))
 
 r = dfc.check_folder("/downloads/complete", "/downloads/complete", mount)

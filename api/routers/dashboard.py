@@ -1,11 +1,14 @@
 """Read-only endpoints for a homelab dashboard (v0.261.0): what Activity shows in a few numbers + short lists, and the release calendar in the
 shape of the Radarr / Sonarr calendar. Nothing here changes anything, and nothing carries a download URL or an API key."""
 import datetime
+import json
 
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
 
 import film_repo
 import release_repo
+import torrent_health
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -100,6 +103,144 @@ def activity():
         "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "counts": {"downloading": len(downloading), "importing": len(importing), "needs_review": len(needs_review), "failed": len(failed)},
         "downloading": downloading, "importing": importing, "needs_review": needs_review, "failed": failed,
+    }
+
+
+STUCK_GRACE_DAYS = 1  # same rule as main.too_new_to_be_stuck and the plugin's Stuck tab: a scene of today / yesterday is not stuck yet
+
+
+def _too_new(scene_date):
+    try:
+        released = datetime.date.fromisoformat(str(scene_date or "")[:10])
+    except ValueError:
+        return False
+    return released >= datetime.date.today() - datetime.timedelta(days=STUCK_GRACE_DAYS)
+
+
+HIDDEN_PROVIDERS_KEY = "home_hidden_providers"  # stored as what is left OUT, so a provider added later shows up by itself
+
+
+def _hidden_providers():
+    with _db.connect() as conn:
+        row = conn.execute("SELECT value FROM setting WHERE key = ?", (HIDDEN_PROVIDERS_KEY,)).fetchone()
+    try:
+        return [str(x) for x in json.loads(row["value"])] if row else []
+    except (ValueError, TypeError):
+        return []
+
+
+class HomeProvidersRequest(BaseModel):
+    hidden: list[str] = []
+
+
+@router.post("/home-providers")
+def set_home_providers(req: HomeProvidersRequest):
+    """Which providers' finds the Home page leaves out of "New from what you follow". Nothing else changes: scans and Discover keep all of them."""
+    with _db.connect() as conn:
+        conn.execute("INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                     (HIDDEN_PROVIDERS_KEY, json.dumps(sorted(set(req.hidden)))))
+    return {"hidden": _hidden_providers()}
+
+
+@router.get("/overview")
+def overview(recent: int = 8):
+    """Everything the plugin's Home page and the badges of its navigation need in ONE call (UI v2): how many things wait in each stage of the
+    pipeline (the Queue), the newest finds on the watchlist, the latest imports, the running downloads and when the background jobs last ran.
+    Scenes are counted once per scene (a scene found through several entities has several rows); movies are counted separately and added up
+    in `queue`. The stage definitions are the ones the Activity tabs use (needs review / downloading / stuck / source missing / import failed),
+    so the numbers on the Home page, in the navigation and on the pages agree."""
+    recent = max(1, min(int(recent or 8), 30))
+    hidden = _hidden_providers()
+    not_hidden = f" AND r.provider NOT IN ({','.join('?' * len(hidden))})" if hidden else ""
+    with _db.connect() as conn:
+        per_status = {r["status"]: r["n"] for r in conn.execute(
+            "SELECT status, COUNT(DISTINCT provider || ':' || scene_stashdb_id) AS n FROM release GROUP BY status")}
+        wishlist = conn.execute(
+            "SELECT provider, scene_stashdb_id, MAX(scene_date) AS scene_date, MAX(download_job_id) AS job, MAX(last_search_result) AS result, "
+            "MAX(import_error_code) AS error_code FROM release WHERE status = 'sent_to_whisparr' GROUP BY provider, scene_stashdb_id").fetchall()
+        late = conn.execute("SELECT COUNT(DISTINCT provider || ':' || scene_stashdb_id) AS n FROM release WHERE status = 'backlog'").fetchone()["n"]
+        jobs = {r["key"][len("last_run:"):]: r["value"] for r in conn.execute("SELECT key, value FROM setting WHERE key LIKE 'last_run:%'")}
+        watch = conn.execute("SELECT entity_type, COUNT(DISTINCT COALESCE(CAST(native_id AS TEXT), name)) AS n FROM watchlist GROUP BY entity_type").fetchall()
+        newest = conn.execute(
+            "SELECT provider, scene_stashdb_id, MIN(entity_type) AS entity_type, MIN(entity_stashdb_id) AS entity_stashdb_id, MAX(title) AS title, "
+            "MAX(studio_name) AS studio_name, MAX(scene_date) AS scene_date, MAX(image_url) AS image_url, MAX(is_vr) AS is_vr, MAX(entity_name) AS entity_name "
+            "FROM (SELECT r.*, (SELECT w.name FROM watchlist w WHERE w.provider = r.provider AND w.entity_type = r.entity_type "
+            f"AND w.stashdb_id = r.entity_stashdb_id) AS entity_name FROM release r WHERE r.status = 'new'{not_hidden}) "
+            "GROUP BY provider, scene_stashdb_id ORDER BY MAX(scene_date) DESC LIMIT ?", (*hidden, recent)).fetchall()
+        done = conn.execute(
+            "SELECT provider, scene_stashdb_id, MAX(title) AS title, MAX(studio_name) AS studio_name, MAX(scene_date) AS scene_date, "
+            "MAX(image_url) AS image_url, MAX(imported_at) AS imported_at FROM release WHERE status = 'imported' "
+            "GROUP BY provider, scene_stashdb_id ORDER BY MAX(imported_at) DESC LIMIT ?", (recent,)).fetchall()
+    stage = {"wanted": 0, "downloading": 0, "stuck": 0, "source_missing": 0, "review": 0, "failed": per_status.get("import_failed", 0)}
+    for w in wishlist:
+        if w["job"]:
+            stage["downloading"] += 1
+        elif w["error_code"] == "source_missing":
+            stage["source_missing"] += 1
+        elif w["result"] == "needs_review":
+            stage["review"] += 1
+        elif w["result"] and not _too_new(w["scene_date"]):
+            stage["stuck"] += 1
+        else:
+            stage["wanted"] += 1
+    films = {"wanted": 0, "downloading": 0, "stuck": 0, "source_missing": 0, "review": 0, "failed": 0, "imported": 0, "suggested": 0, "late": 0, "dismissed": 0}
+    try:
+        for f in film_repo.list_films(_db, per_page=0)["rows"]:
+            st = f["status"]
+            if st == "grabbed":
+                films["source_missing" if (f.get("import_error") or "").startswith("Downloaded file not found") else "downloading"] += 1
+            elif st == "import_failed":
+                films["failed"] += 1
+            elif st == "wanted":
+                if f.get("review_candidate"):
+                    films["review"] += 1
+                elif f.get("last_search_result") in ("no_match", "rejected", "error"):
+                    films["stuck"] += 1
+                else:
+                    films["wanted"] += 1
+            elif st == "imported":
+                films["imported"] += 1
+                if f.get("upgrade_wanted") and f.get("review_candidate"):
+                    films["review"] += 1
+            elif st == "suggested" and f.get("source") == "catalog":  # loaded from a studio's back catalogue: not a new release
+                films["late"] += 1
+            elif st in ("suggested", "dismissed"):
+                films[st] += 1
+    except Exception:  # noqa: BLE001 -- movies are optional (Settings > Content)
+        pass
+    progress = _download_progress() or {}
+    running = []
+    for key, p in progress.items():
+        if key.startswith("film:"):
+            running.append({"kind": "movie", "id": key, "phase": p.get("phase"), "percentage": _num(p.get("percentage"))})
+        else:
+            info = _scene_info(key)
+            running.append({"kind": "scene", "id": key, "provider": info.get("provider"), "title": info.get("title") or key, "studio": info.get("studio_name"),
+                            "phase": p.get("phase"), "percentage": _num(p.get("percentage")), "time_left": p.get("timeleft")})
+    try:  # the torrent monitor's flagged torrents: the same ones Activity > Stuck lists under "Torrents needing a look"
+        torrent_problems = len(torrent_health.list_rows(_db, [torrent_health.STALLED, torrent_health.STUCK, torrent_health.ERROR, torrent_health.MISSING]))
+    except Exception:  # noqa: BLE001
+        torrent_problems = sum(1 for x in running if x.get("phase") == "torrent_problem")
+    # `running` keeps the torrent_problem entries: they are downloads (Queue > Downloading lists them and the live count includes them)
+    try:  # an upgrade candidate with a possible match waits for a yes / no too (Activity > Needs review lists it with the wishlist scenes)
+        stage["review"] += len((_reviews() or {}).get("upgrades") or [])
+    except Exception:  # noqa: BLE001
+        pass
+    needs_you = torrent_problems + stage["review"] + stage["stuck"] + stage["source_missing"] + stage["failed"] + films["review"] + films["stuck"] + films["source_missing"] + films["failed"]
+    return {
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "scenes": {**stage, "new": per_status.get("new", 0), "late": late, "imported": per_status.get("imported", 0), "dismissed": per_status.get("dismissed", 0)},
+        "movies": films,
+        "queue": {"wanted": stage["wanted"] + films["wanted"], "downloading": stage["downloading"] + films["downloading"],
+                  "review": stage["review"] + films["review"], "stuck": stage["stuck"] + films["stuck"],
+                  "source_missing": stage["source_missing"] + films["source_missing"], "failed": stage["failed"] + films["failed"],
+                  "torrent_problems": torrent_problems, "needs_you": needs_you, "running": len(running)},
+        "running": running,
+        "newest": [dict(r) for r in newest],
+        "hidden_providers": hidden,
+        "recently_imported": [dict(r) for r in done],
+        "watchlist": {r["entity_type"]: r["n"] for r in watch},
+        "jobs": jobs,
     }
 
 

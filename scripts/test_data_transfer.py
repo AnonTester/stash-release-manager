@@ -1,5 +1,7 @@
 """Tests of export / import (v0.173.0): data_transfer.py against THROWAWAY databases filled from a copy of the real data (the newest verified backup in
 data/); nothing real is touched and no secret value is printed. Run:  venv/bin/python scripts/test_data_transfer.py"""
+import atexit
+import shutil
 import glob
 import io
 import json
@@ -11,6 +13,7 @@ import zipfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 tmp = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, tmp, True)  # test files can be large, /tmp is a RAM disk
 os.environ["DATA_DIR"] = tmp
 
 import data_transfer as dt  # noqa: E402

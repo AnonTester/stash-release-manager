@@ -90,6 +90,14 @@ def phash_distance(local_fingerprints, remote_fingerprints):
         return 99
 
 
+wait_reasons = {}  # path -> why the last look could not decide (shown on a download that waits long, v0.274.1)
+
+
+def _wait(path, reason):
+    wait_reasons[path] = reason
+    return None, None
+
+
 def verify_downloaded_file(stash_client, stashdb_client, scene_stashdb_id, file_path, phash_tolerance=0):
     """Returns a `(verified, found_title)` pair:
     - `(True, <title>)`: fingerprints match, genuinely verified.
@@ -112,20 +120,20 @@ def verify_downloaded_file(stash_client, stashdb_client, scene_stashdb_id, file_
     already reads for the older, narrower mismatch check."""
     scene = stash_client.find_scene_by_path(file_path)
     if scene is None:
-        return None, None  # not scanned into Stash yet -- still just pending
+        return _wait(file_path, "Stash has not scanned the file yet")
 
     matching_file = next((f for f in scene["files"] if f["path"] == file_path), None)
     if matching_file is None:
-        return None, None  # shouldn't happen (the query filtered on this exact path), best-effort anyway
+        return _wait(file_path, "Stash has no file with exactly this path")
 
     if _fingerprints_may_be_stale(stash_client, scene, matching_file):
-        return None, None
+        return _wait(file_path, "Stash is recomputing the fingerprint of the file")
 
     local_fingerprints = {
         (fp["type"].lower(), fp["value"]) for fp in matching_file["fingerprints"] if fp.get("value")
     }
     if not local_fingerprints:
-        return None, None  # Stash hasn't generated fingerprints for this file yet
+        return _wait(file_path, "Stash has not computed the fingerprints yet")
 
     try:
         remote_raw = stashdb_client.get_scene_fingerprints(scene_stashdb_id)
@@ -134,7 +142,7 @@ def verify_downloaded_file(stash_client, stashdb_client, scene_stashdb_id, file_
                           scene_stashdb_id)
         history.event("error", "connection", "Fingerprint lookup at the metadata provider failed -- "
                       "verification waits (check the connection / container DNS)", dedupe_minutes=60)
-        return None, None
+        return _wait(file_path, "the provider could not be asked for its fingerprints")
     remote_fingerprints = {
         (fp["algorithm"].lower(), fp["hash"]) for fp in remote_raw if fp.get("hash")
     }
@@ -148,7 +156,7 @@ def verify_downloaded_file(stash_client, stashdb_client, scene_stashdb_id, file_
         # it's still just "not known yet".
         if any(algo == "phash" for algo, _ in local_fingerprints):
             return "unverified", scene["title"]
-        return None, None
+        return _wait(file_path, "Stash has not computed the perceptual hash yet")
 
     matched = bool(local_fingerprints & remote_fingerprints)
     if not matched and phash_tolerance:
@@ -162,7 +170,7 @@ def verify_downloaded_file(stash_client, stashdb_client, scene_stashdb_id, file_
         # matching says little (StashDB may only know other encodes of
         # this scene); the perceptual hash is what can actually rule a
         # file out -- so without it the answer is "not yet known".
-        return None, None
+        return _wait(file_path, "Stash has not computed the perceptual hash yet")
     if not matched:
         logger.warning(
             "verify_downloaded_file: scene %s's file at %s does NOT match any of StashDB's own "

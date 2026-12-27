@@ -1,5 +1,7 @@
 """Tests (v0.267.1): an import cut off between the move and Stash's scan is recognised, and a requested file that is not imported is reported.
 Fakes, no network.   Run:  venv/bin/python scripts/test_import_cutoff.py"""
+import atexit
+import shutil
 import os
 import sys
 import tempfile
@@ -15,6 +17,7 @@ def check(name, cond):  # noqa: E302
     if not cond: FAILS.append(name)
 
 tmp = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, tmp, True)  # test files can be large, /tmp is a RAM disk
 src, dst = os.path.join(tmp, "a.mp4"), os.path.join(tmp, "b.mp4")
 imp = object.__new__(Importer)
 imp.to_local = lambda p: p

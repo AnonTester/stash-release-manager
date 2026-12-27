@@ -1,10 +1,13 @@
 """Tests (v0.245.0): the Convert encode of old formats (transcode.convert) on tiny generated clips. Needs ffmpeg with libx264.
 Run: venv/bin/python scripts/test_convert_encode.py"""
+import atexit
+import shutil
 import os, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 import transcode as tc
 
 TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)  # test files can be large, /tmp is a RAM disk
 FAILS = []
 def check(name, cond):
     print(("ok   " if cond else "FAIL ") + name)

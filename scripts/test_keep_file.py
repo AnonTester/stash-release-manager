@@ -1,7 +1,10 @@
 """"Other video, keep file" (v0.272.0): the download is a video no provider knows -- kept under the data entered in Stash, blocklisted, scene wanted again."""
+import atexit
+import shutil
 import json, os, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "api"))
 TMP = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, TMP, True)  # test files can be large, /tmp is a RAM disk
 os.environ["DATA_DIR"] = TMP
 import file_importer as fi, release_repo, history, library_organize  # noqa: E402
 from db import Database  # noqa: E402
