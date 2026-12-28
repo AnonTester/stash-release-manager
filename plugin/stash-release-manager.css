@@ -2637,3 +2637,4 @@ button.srw-tree-toggle { cursor: pointer; }
 .srw-group-line { margin: 0 0 0.4rem; }
 .srw-group-line:empty { display: none; }
 .srw-lib-kinds { padding: 0 0 0.6rem; }
+.srw-movie-hit { display: flex; gap: 0.6rem; align-items: flex-start; }

@@ -8,6 +8,7 @@ distinct id, not per view). The only write is removing ONE provider id from ONE 
 is written, so it can be put back.
 """
 import film_names
+import film_repo
 import kept_lists
 import base64
 import json
@@ -573,6 +574,7 @@ class SceneCompare:
                         "markers": len(sc["scene_markers"]), "path": f.get("path"), "height": f.get("height"),
                         "minutes": round(f["duration"] / 60, 1) if f.get("duration") else None,
                         "mb": round(f["size"] / 1e6) if f.get("size") else None})
+        self._list_folder_titles(out)
         return {"scenes": out}
 
     # ---------- unidentified scenes (v0.170.0): scenes without any provider id, outside the film folders ----------
@@ -922,16 +924,48 @@ class SceneCompare:
         out.sort(key=lambda x: x["files"][0]["file"].lower())
         return folder, out
 
-    def _title_guess(self, folder, first_file):
+    def _videos_below(self, path_prefix):
+        """Paths of every video Stash has at or below this folder."""
+        data = self.get_stash()._graphql("query($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: -1}) { scenes { files { path } } } }",
+                                         {"f": {"path": {"value": path_prefix.rstrip("/") + "/", "modifier": "INCLUDES"}}})["findScenes"]["scenes"]
+        return [f["path"] for x in data for f in x["files"] if f["path"].startswith(path_prefix.rstrip("/") + "/")]
+
+    def _film_names(self, folder, first_file):
+        """What the folder and the file call the film: {"folder": (title, year) | None, "file": (title, year)}."""
         import library_movies
-        leaf = folder.rstrip("/").split("/")[-1]
-        m = library_movies._FOLDER_RE.match(leaf)
-        root = next((r for r in self._movie_roots() if folder.startswith(r.rstrip("/"))), "")
-        if m and folder.rstrip("/") != root.rstrip("/"):
-            return m.group("title").strip(), m.group("year")
         stem = os.path.splitext(first_file)[0]
         mm = library_movies._FOLDER_RE.match(stem)
-        return ((mm.group("title") if mm else stem).strip(), (mm.group("year") if mm else None))
+        file_name = (mm.group("title").strip(), mm.group("year")) if mm else film_names.release_title(stem)
+        leaf = folder.rstrip("/").split("/")[-1]
+        m = library_movies._FOLDER_RE.match(leaf)
+        roots = self._movie_roots()
+        if m and not any(folder.rstrip("/") == r.rstrip("/") for r in roots):
+            return {"folder": (m.group("title").strip(), m.group("year")), "file": file_name}
+        return {"folder": film_names.folder_title(folder, roots, self._videos_below(folder)), "file": file_name}
+
+    def _title_guess(self, folder, first_file):
+        names = self._film_names(folder, first_file)
+        return names["folder"] or names["file"]
+
+    def _list_folder_titles(self, rows):
+        """Sets `film_title` on the film rows whose FOLDER names them (one Stash request per movie root, not one per row)."""
+        import library_movies
+        roots = self._movie_roots()
+        todo = [x for x in rows if x["kind"] == "movie" and not x["title"]]
+        below = {}
+        for root in roots:
+            if any((x["path"] or "").startswith(root) for x in todo):
+                for path in self._videos_below(root):
+                    d = os.path.dirname(path)
+                    while d.startswith(root.rstrip("/") + "/"):  # every parent sees it: a folder with sub folders is a collection
+                        below.setdefault(d, set()).add(path)
+                        d = os.path.dirname(d)
+        for x in todo:
+            m = library_movies._FOLDER_RE.match(os.path.basename(x["folder"]))
+            named = ((m.group("title").strip(), m.group("year")) if m and not any(x["folder"] == r.rstrip("/") for r in roots)
+                     else film_names.folder_title(x["folder"], roots, below.get(x["folder"])))
+            if named:
+                x["film_title"] = named[0]
 
     def movie_info(self, scene_id):
         """The film folder of a review scene: its ungrouped scenes/files, the guessed title/year and what the earlier ThePornDB dry runs
@@ -947,7 +981,8 @@ class SceneCompare:
             if own:  # already in a Group: only its studio is left to decide
                 return {"grouped": own, "groups": own}
             return {"error": "the scene (or its folder) is not an ungrouped film any more"}
-        title, year = self._title_guess(folder, scenes[0]["files"][0]["file"])
+        names = self._film_names(folder, scenes[0]["files"][0]["file"])
+        title, year = names["folder"] or names["file"]
         total = round(sum(f["minutes"] for x in scenes for f in x["files"]), 1)
         stored, seen = [], set()
         ids = {x["id"] for x in scenes}
@@ -970,7 +1005,7 @@ class SceneCompare:
         key = library_movies.Movies._norm(title)
         same = [g for g in self.get_stash()._graphql("{ findGroups(filter: {per_page: -1}) { groups { id name date duration scene_count studio { name } } } }", {})
                 ["findGroups"]["groups"] if library_movies.Movies._norm(g["name"]) == key]
-        return {"groups": own, "scene_ids": [x["id"] for x in scenes], "folder": folder, "videos": [f for x in scenes for f in x["files"]],
+        return {"names": {"folder": names["folder"] and names["folder"][0], "file": names["file"][0]}, "groups": own, "scene_ids": [x["id"] for x in scenes], "folder": folder, "videos": [f for x in scenes for f in x["files"]],
                 "minutes": total, "title": title, "year": year, "stored": stored[:6],
                 "same_title_groups": [{"id": g["id"], "name": g["name"], "year": (g["date"] or "")[:4], "minutes": round((g["duration"] or 0) / 60),
                                        "scenes": g["scene_count"], "studio": (g["studio"] or {}).get("name")} for g in same]}
@@ -985,9 +1020,14 @@ class SceneCompare:
         if client is None:
             return {"error": "ThePornDB is not configured"}
         try:
-            resp = client._get("/movies", params={"q": query, "per_page": 10})
-            resp.raise_for_status()
-            data = resp.json().get("data") or []
+            def ask(q):
+                resp = client._get("/movies", params={"q": q, "per_page": 10})
+                resp.raise_for_status()
+                return resp.json().get("data") or []
+            data = ask(query)
+            shorter = film_names.without_edition(query)
+            if not data and shorter and shorter != query:  # "… POV Edition" is rarely part of the provider's title
+                query, data = shorter, ask(shorter)
         except Exception as e:
             return {"error": f"ThePornDB did not answer: {type(e).__name__}: {str(e)[:200]}"}
         total = info["minutes"] or 0
@@ -996,7 +1036,10 @@ class SceneCompare:
             dm = (d.get("duration") or 0) / 60
             results.append({"id": d["id"], "title": d.get("title"), "year": int((d.get("date") or "0")[:4] or 0), "minutes": round(dm, 1),
                             "site": (d.get("site") or {}).get("name"), "performers": len(d.get("performers") or []),
-                            "length_ok": bool(dm and total and abs(dm / total - 1) <= 0.10), "url": d.get("url")})
+                            "length_ok": bool(dm and total and abs(dm / total - 1) <= 0.10),
+                            # the movie's page at ThePornDB and its cover, as on Discover > Movies (v0.297.0)
+                            "url": film_repo.tpdb_url(d.get("slug")) or d.get("url"),
+                            "image_url": d.get("poster") if isinstance(d.get("poster"), str) else None})
         results.sort(key=lambda r: movie_rank(r, info["title"], info["year"]))
         return {"query": query, "results": results, "folder_minutes": total}
 

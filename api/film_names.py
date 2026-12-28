@@ -1,6 +1,7 @@
 """Folder / file base name of a film: "<Title> (<Year>)" -- the layout of the film import (film_import.folder_name) and of the library's Movies/ folder.
 Used for a Stash GROUP (a movie scene that was grouped by hand or by a scraper): the title may already end in " (YYYY)" and may be sorted
 ("Example Parody, The"); the year comes from that suffix or from the group's date."""
+import os
 import re
 
 _YEAR_SUFFIX = re.compile(r"\s*\((\d{4})\)\s*$")
@@ -114,3 +115,47 @@ def movie_roots(library_root, folder_format):
     if first and "{" not in first and "<" not in first and f"{root}/{first}/" not in roots:
         roots.append(f"{root}/{first}/")
     return tuple(roots)
+
+
+# ---- the name a film FOLDER gives (v0.296.0): a folder that holds one film names it better than a shortened or random file name ----
+
+_COLLECTION_FOLDERS = {"german", "classic", "classics", "foreign", "sample", "samples", "unsorted", "new", "misc", "movies", "vr"}
+_RELEASE_TAG = re.compile(r"(?i)(?<![a-z0-9])(?:\d{3,4}p|vr180|web-?dl|web-?rip|dvd-?rip|blu-?ray|bd-?rip|hd-?rip|x26[45]|h26[45]|xvid)(?![a-z0-9])")
+_BEFORE_TAG = re.compile(r"(?i)(?:\s(?:xxx|german|french|italian|remastered|split scenes|web|proper|repack))+$")
+_PART_TAIL = re.compile(r"(?i)(?:[\s._-]*(?:scene|sc|cd|disc|disk|part|pt))?[\s._-]*\d+$|[\s._-]+[a-d]$")
+_EDITION_TAIL = re.compile(r"(?i)\s+(?:(?:pov|special|collector'?s|anniversary|limited|extended)\s+edition|edition|director'?s cut|uncut|remastered)$")
+
+
+def release_title(name):
+    """(title, year) of a folder name; a release name ("Some.Film.3.XXX.720p.WEBRip-GRP") loses its technical tail."""
+    text = (name or "").strip()
+    year = None
+    if " " not in text or _RELEASE_TAG.search(text):
+        y = re.search(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)", text)
+        text = re.sub(r"\[[^\]]*\]", " ", text)
+        text = re.sub(r"\s+", " ", re.sub(r"[._]+", " ", text)).strip()
+        m = _RELEASE_TAG.search(text)
+        if m:
+            text = _BEFORE_TAG.sub("", text[:m.start()].rstrip(" -(["))
+            year = y.group(1) if y else None
+    return text.strip(" -"), year
+
+
+def folder_title(folder, roots, videos):
+    """(title, year) when this folder names ONE film, else None. `videos`: the paths of every video at or below the folder. Not a movie root,
+    not a collection ("German", "_UNMATCHED", a folder with sub folders or with different films in it), not a mere code ("XY7_720_2021")."""
+    folder = (folder or "").rstrip("/")
+    leaf = os.path.basename(folder)
+    if not leaf or leaf.startswith("_") or leaf.lower() in _COLLECTION_FOLDERS or any(folder == r.rstrip("/") for r in roots):
+        return None
+    if not videos or any(os.path.dirname(v) != folder for v in videos):
+        return None
+    if len({_PART_TAIL.sub("", os.path.splitext(os.path.basename(v))[0]).lower() for v in videos}) > 1:
+        return None
+    title, year = release_title(leaf)
+    return (title, year) if re.search(r"[^\W\d_]{3}", title) else None
+
+
+def without_edition(title):
+    """'Some Film 3 POV Edition' -> 'Some Film 3' (the second try of a movie search that found nothing)."""
+    return _EDITION_TAIL.sub("", (title or "").strip())

@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.296.0 - 0.297.0
+- **Films under Review:** a film folder names the film when the file name does not (list, ThePornDB search, Group name); folder name and file name can both be searched; a search without a result is repeated without "... Edition".
+- ThePornDB movie hits show the cover; cover and title open the movie page.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.287.0 - 0.295.1
 Rebuild the sidecar container and reload the plugin. One database table is rebuilt at the first start (Review marks): make a backup first.
 - **Find & add** looks and works like the other lists (tabs, filter bar, pager, tick boxes) and has saved searches next to the search field.

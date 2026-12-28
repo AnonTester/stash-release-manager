@@ -5399,7 +5399,7 @@
       return (!from || last >= from) && (!until || first <= until);
     };
     const reviewPages = window.SRW.localPageFetcher(() => reviewScenes, {
-      text: (x) => `${x.title || ''} ${x.studio || ''} ${x.path || ''} ${x.id} ${(x.performers || []).join(' ')}`,
+      text: (x) => `${x.title || ''} ${x.film_title || ''} ${x.studio || ''} ${x.path || ''} ${x.id} ${(x.performers || []).join(' ')}`,
     });
     const reviewFetch = async (f, page, perPage) => {
       if (!f.dateFrom && !f.dateUntil) return reviewPages(f, page, perPage);
@@ -5521,7 +5521,7 @@
       return window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [
         reviewBar.checkbox(x),
         thumb,
-        el('span', { className: 'srw-release-title', textContent: x.title || (x.path || '').split('/').pop() || `Scene ${x.id}` }),
+        el('span', { className: 'srw-release-title', textContent: x.title || x.film_title || (x.path || '').split('/').pop() || `Scene ${x.id}` }),
         x.hit ? el('span', { className: `srw-upgrade-reason ${exact ? 'srw-upgrade-reason-ok' : 'srw-upgrade-reason-vr_low_quality'}`,
           textContent: x.kind === 'movie' ? 'scene match' : (exact ? 'new match' : 'possible match, needs review (re-encode?)') }) : null,
         el('span', { className: 'srw-upgrade-reason srw-upgrade-reason-vr_2d', textContent: x.status !== 'open' ? STATUS_WORDS[x.status].toLowerCase() : (x.provider_ids ? 'has id' : 'no id') }),
@@ -5554,7 +5554,7 @@
         const x = allReview.find((i) => i.id === id) || {};
         reviewModal = window.SRW.openModal('Review: Identify', reviewViewer, {
           size: 'modal-xl srw-modal-wide',
-          subtitle: window.SRW.sceneSubtitle({ title: x.title || (x.path || '').split('/').pop() || `Scene ${id}`, cast: (x.performers || []).map((name) => ({ name })),
+          subtitle: window.SRW.sceneSubtitle({ title: x.title || x.film_title || (x.path || '').split('/').pop() || `Scene ${id}`, cast: (x.performers || []).map((name) => ({ name })),
             studio_name: x.studio, scene_date: x.date }),
           onClose: () => { reviewModal = null; resetReview(); },
         });
@@ -5610,10 +5610,14 @@
               done(r);
             }));
           const fit = c.length_ok === undefined ? (c.minutes && info.minutes && Math.abs(c.minutes / info.minutes - 1) <= 0.10) : c.length_ok;
-          return el('div', { className: 'srw-cmp-id' }, [
-            el('div', {}, [el('strong', { textContent: c.title || '?' }),
+          // cover and title open the movie's page (to look before deciding)
+          const open = (child) => (c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', title: 'Open this movie (new tab)' }, [child]) : child);
+          return el('div', { className: 'srw-cmp-id srw-movie-hit' }, [
+            open(c.image_url ? el('img', { className: 'srw-film-thumb', src: window.SRW.imageSrc(c.image_url), loading: 'lazy', alt: '' })
+              : el('span', { className: 'srw-film-thumb srw-film-thumb-empty', textContent: '🎬' })),
+            el('div', {}, [el('div', {}, [open(el('strong', { textContent: c.title || '?' })),
               el('span', { className: 'srw-hint', textContent: ` ${c.year || '?'} · ${c.minutes ? `${c.minutes} min` : 'no length'} (folder ${info.minutes} min)${fit ? ' ✓ length matches' : ''} · ${c.site || '?'}${c.from ? ` · ${c.from}` : ''} ` })]),
-            btn]);
+              btn])]);
         };
         const stored = el('div', {}, (info.stored || []).length
           ? [el('div', { className: 'srw-hint', textContent: 'Found by the earlier ThePornDB runs (no new request):' }), ...info.stored.map(candidateRow)]
@@ -5643,15 +5647,22 @@
           const r = await window.SRW.runOp('compare_movie_search', { scene_id: s.id, q: q.value });
           searchBtn.disabled = false;
           if (r.error) { results.textContent = `error: ${r.error}`; return; }
-          window.SRW.keepResult(`moviesearch:${s.id}`, { r, q: q.value });
+          window.SRW.keepResult(`moviehits:${s.id}`, { r, q: q.value });
           showMovieResults(r);
         };
         const searchBtn = window.SRW.iconButton('button', ['faMagnifyingGlass', 'faFilm'], 'Search ThePornDB movies', { className: 'srw-btn srw-btn-sm', onClick: searchMovies });
         const showMovieResults = (r) => {
           if (!(r.results || []).length) { results.textContent = `ThePornDB has no movie for “${r.query}”.`; return; }
-          results.replaceChildren(...r.results.map(candidateRow));
+          results.replaceChildren(el('div', { className: 'srw-hint', textContent: `Results for “${r.query}”:` }), ...r.results.map(candidateRow));
         };
-        const lastMovies = window.SRW.recallResult(`moviesearch:${s.id}`);
+        // folder and file may call the film differently: both can be searched with one click
+        const names = info.names || {};
+        const nameChoice = names.folder && names.file && names.folder !== names.file ? el('div', { className: 'srw-toolbar' }, [
+          el('span', { className: 'srw-hint', textContent: 'Search for:' }),
+          ...[['From the folder', names.folder], ['From the file', names.file]].map(([label, value]) => el('button', {
+            className: 'srw-btn srw-btn-sm', textContent: `${label}: ${value}`, title: value, onClick: () => { q.value = value; searchMovies(); } })),
+        ]) : null;
+        const lastMovies = window.SRW.recallResult(`moviehits:${s.id}`);
         if (lastMovies && lastMovies.value) { q.value = lastMovies.value.q || q.value; showMovieResults(lastMovies.value.r); results.prepend(window.SRW.keptNote(lastMovies.at)); }
         const nameInput = el('input', { type: 'text', value: info.title, style: 'width: 20rem', title: 'Name of the Group' });
         const manualBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Create group from the folder name' });
@@ -5669,7 +5680,7 @@
           el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${info.folder}\n${info.videos.length} video(s), ${info.minutes} min: ${info.videos.map((v) => `${v.file} (${v.minutes})`).join(', ')}` }),
           sameGroups,
           stored,
-          el('div', { className: 'srw-toolbar' }, [q, searchBtn]), results,
+          el('div', { className: 'srw-toolbar' }, [q, searchBtn]), ...(nameChoice ? [nameChoice] : []), results,
           el('div', { className: 'srw-toolbar' }, [nameInput, manualBtn]));
         // nothing to show yet: search right away (one request; the answer is kept in this browser)
         if (!(info.stored || []).length && !(lastMovies && lastMovies.value)) searchMovies();
