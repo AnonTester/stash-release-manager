@@ -23,8 +23,10 @@ import qbittorrent_client
 from qbittorrent_client import QbittorrentClient
 from indexer_search import grab_candidate, safe_info_url, RESULT_TITLE_MISMATCH_ONLY
 from sabnzbd_client import SabnzbdClient
+from search_sources import next_own_search_at
 from stash_client import quality_label
 from routers.settings import resolve_whisparr_quality_profiles, resolve_quality_profiles, resolve_whisparr_scope_preset, get_setting_value, DEFAULTS
+import verification
 from verification import verify_downloaded_file
 
 router = APIRouter(prefix="/releases", tags=["releases"])
@@ -121,6 +123,22 @@ def _add_studio_local_ids(result):
     return result
 
 
+def _add_own_search_times(result):
+    """RSS mode: `own_search_from` on wishlist rows that have no search result yet -- until then only the feed is looked at, which leaves no
+    trace when it has nothing (v0.287.0). Not when Whisparr does the searching."""
+    rows = result.get("rows") if isinstance(result, dict) else None
+    if not rows or get_setting_value(_db, "search_mode", "polling") != "rss" \
+            or resolve_whisparr_scope_preset(_db) not in ("no_whisparr", "bookkeeping_only"):
+        return result
+    for r in rows:
+        if r.get("status") != "sent_to_whisparr" or r.get("last_search_result") or r.get("download_job_id"):
+            continue
+        due = next_own_search_at(r)
+        if due is not None:
+            r["own_search_from"] = due.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return result
+
+
 @router.post("/query")
 def query(body: dict):
     """Server-side filtered/paged listing for the List view and the
@@ -141,6 +159,7 @@ def query(body: dict):
         upgrades=body.get("upgrades") if body.get("upgrades") in ("only", "hide") else None,
         pairing=body.get("pairing") or None, undecided=bool(body.get("undecided")),
     ))
+    _add_own_search_times(result)
     if body.get("with_pairings") and body.get("entities") is not None:  # the entity page's pairing filter (v0.263.1)
         result["pairings"] = release_repo.pairing_counts(_db, [s for s in body.get("statuses") or ["new"] if s != "dismissed"],
                                                          [tuple(e) for e in body["entities"]])
@@ -742,6 +761,16 @@ def confirm_file(provider: str, scene_stashdb_id: str, body: dict = None):
 def upgrade_compare(provider: str, scene_stashdb_id: str):
     """Old and new file of a failed upgrade download, for the question before "File is correct" -- see file_importer.upgrade_compare()."""
     result = file_importer.upgrade_compare(_db, _get_stash_client(), provider, scene_stashdb_id)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    return result
+
+
+@router.get("/{provider}/{scene_stashdb_id}/wrong-file")
+def wrong_file(provider: str, scene_stashdb_id: str):
+    """What the compare dialog of an Import-failed row shows -- see file_importer.wrong_file_view()."""
+    result = file_importer.wrong_file_view(_db, _get_stash_client(), _get_stashdb_client(), provider, scene_stashdb_id,
+                                           get_provider_client=_get_provider_client)
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result

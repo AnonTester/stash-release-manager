@@ -966,6 +966,38 @@ class StashClient:
         scenes = data["findScenes"]["scenes"]
         return next((s for s in scenes if any(f["path"] == path for f in s["files"])), None)
 
+    def scene_of_file_id(self, file_id):
+        """{"scene", "file"} of the Stash file with this id as it is NOW (its scene dict like find_scene_by_path() gives it, and the file's own
+        entry), or None when the file or its scene is gone (v0.285.0). A rename plugin changes a file's path right after the scene is saved;
+        the id stays, so this finds the file where a recorded path no longer does."""
+        if not file_id:
+            return None
+        data = self._graphql("query($id: ID!) { findFile(id: $id) { id path } }", {"id": str(file_id)})
+        found = data.get("findFile")
+        if not found or not found.get("path"):
+            return None
+        scene = self.find_scene_by_path(found["path"])
+        if scene is None:
+            return None
+        file = next((f for f in scene["files"] if str(f.get("id")) == str(file_id) or f["path"] == found["path"]), None)
+        return {"scene": scene, "file": file}
+
+    def scene_card(self, scene_id):
+        """What the compare dialog shows of a Stash scene: {id, title, date, studio, performers, file: {id, path, width, height, duration, size,
+        codec, bit_rate}} (the first file), or None when the scene is gone (v0.285.0)."""
+        data = self._graphql(
+            "query($id: ID!) { findScene(id: $id) { id title date studio { name } performers { name } "
+            "files { id path width height duration size video_codec bit_rate } } }", {"id": str(scene_id)})
+        scene = data.get("findScene")
+        if not scene:
+            return None
+        f = (scene.get("files") or [{}])[0]
+        return {"id": scene["id"], "title": scene.get("title") or "", "date": scene.get("date") or "",
+                "studio": (scene.get("studio") or {}).get("name") or "", "performers": [p["name"] for p in scene.get("performers") or []],
+                "file": {"id": f.get("id"), "path": f.get("path"), "width": f.get("width"), "height": f.get("height"), "duration": f.get("duration"),
+                         "size": f.get("size"), "codec": f.get("video_codec"), "bit_rate": f.get("bit_rate")} if f else None,
+                "files": len(scene.get("files") or [])}
+
     def scenes_by_dates(self, dates):
         """{date: [scene]} for the library's scenes of these dates (owned_check.py), 50 dates per request."""
         out = {}

@@ -249,8 +249,16 @@ class Organizer:
         provider knows ("Other video, keep file", v0.272.0). Without a studio in Stash, `studio_fallback` names the folder. Returns {"new_path"} or
         {"error"}; on an error nothing was moved."""
         scene = self.stash._graphql(_OWN_DATA_QUERY, {"id": str(scene_id)})["findScene"]
-        if not scene or [f["path"] for f in scene["files"]] != [path]:
-            return {"error": "the Stash scene of this file has changed or has several files"}
+        if not scene:
+            return {"error": "the Stash scene of this file is gone"}
+        if len(scene["files"]) != 1:
+            return {"error": f"the Stash scene has {len(scene['files'])} files: only a scene with one file is renamed here"}
+        path = scene["files"][0]["path"]  # where the file is NOW (a rename plugin may have moved it since the path was recorded, v0.285.0)
+        active = self.renamer_guard(False)
+        if active:
+            # Another plugin names files whenever a scene is saved: it names this one too. Moving it here as well would only start the back-and-forth
+            # (renamer_check.py), and refusing leaves the user with no way to keep the file -- so the file stays and the other plugin names it.
+            return {"new_path": path, "left_to_renamer": active["renamers"]}
         if not scene.get("title") or not scene.get("date"):
             return {"error": "enter a title and a date for the scene in Stash first (the file is named after them)"}
         file = scene["files"][0]

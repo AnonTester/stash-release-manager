@@ -28,7 +28,7 @@
 
   // [key in maintenance_counts, label, hint, library tool]
   const LIBRARY_TASKS = [
-    ['review_open', 'Scenes to identify', 'Sent to "Review: Identify Scene"', 'review'],
+    ['review_open', 'Scenes to identify', 'Sent to "Review: Identify"', 'review'],
     ['pairs_open', 'Scenes to compare', 'Possible duplicates and look-alikes', 'compare'],
     ['library_check_open', 'Fingerprint mismatches', 'Files whose scene id looks wrong', 'library-check'],
     ['upgrades_open', 'Upgrade candidates', 'Files below your quality rules', 'upgrades'],
@@ -138,7 +138,7 @@
       r.studio_name ? el('div', { className: 'srw-home-card-line' }, [el('span', { className: 'srw-home-card-key', textContent: 'Studio' }), r.studio_name]) : null,
       r.scene_date ? el('div', { className: 'srw-home-card-line' }, [el('span', { className: 'srw-home-card-key', textContent: 'Released' }), String(r.scene_date).slice(0, 10)]) : null,
     ]);
-    const card = el('li', { className: 'srw-home-card' }, [
+    const card = el('li', { className: 'srw-home-card', 'data-sid': r.scene_stashdb_id }, [
       titleLink,
       el('div', { className: 'srw-home-card-mid' }, [thumb, details]),
       el('div', { className: 'srw-home-card-actions' }, [add, addSearch, dismiss]),
@@ -159,19 +159,44 @@
       card.classList.remove('srw-busy');
       if (res && res.error) { notify('Dismiss', res.error, 'error'); return; }
       card.remove(); onGone();
-      window.SRW.releaseDismissedNotice(r, res, () => render(document.querySelector('#srw-plugin-root .srw-page')));
+      window.SRW.releaseDismissedNotice(r, res, onGone); // Undo: the entry comes back into the list (at the end), nothing else moves
     });
     return card;
+  }
+
+  // The list of "New from what you follow" that is on the page now (set by newest()), so a change can be applied to it card by card.
+  let newestState = null;
+
+  // A card was dismissed / added, or the finds changed: the cards that are gone are removed, the ones that came in are put at the end. The rest
+  // of the page and the scroll position are not touched (v0.285.2; redrawing the page made a phone jump back to the top). Returns false when
+  // the list is not on the page (the caller then redraws).
+  function patchNewest(fresh) {
+    const st = newestState;
+    if (!st || !st.ul.isConnected) return false;
+    const rows = fresh.newest || [];
+    if (!rows.length) { st.rerender(); return true; } // the "nothing new" text replaces the list
+    const want = new Set(rows.map((r) => r.scene_stashdb_id));
+    [...st.ul.children].forEach((c) => { if (!want.has(c.dataset.sid)) c.remove(); });
+    const have = new Set([...st.ul.children].map((c) => c.dataset.sid));
+    rows.forEach((r) => { if (!have.has(r.scene_stashdb_id)) st.ul.appendChild(newCard(r, st.onGone)); });
+    const more = st.section.querySelector('.srw-home-more');
+    if (more) more.textContent = `See all ${(fresh.scenes && fresh.scenes.new) || 0} in Discover`;
+    return true;
   }
 
   function newest(o, rerender) {
     const { el } = window.SRW;
     const rows = o.newest || [];
     const total = (o.scenes && o.scenes.new) || 0;
+    newestState = null;
     if (!rows.length) return section('New from what you follow', el('p', { className: 'srw-hint', textContent: 'Nothing new right now. Run a scan, or follow more performers and studios.' }), { more: { path: '/following/find', label: 'Find & add' }, tool: providerPicker(o, rerender) });
     const ul = el('ul', { className: 'srw-home-cards' });
-    rows.forEach((r) => ul.appendChild(newCard(r, () => { window.SRW_Shell.fetchOverview(true); if (!ul.children.length) rerender(); })));
-    return section('New from what you follow', ul, { more: { path: '/discover', label: `See all ${total} in Discover` }, tool: providerPicker(o, rerender) });
+    // a card that is gone: ask what takes its place and add that at the end
+    const onGone = () => { window.SRW_Shell.fetchOverview(true).then((fresh) => { if (fresh && !patchNewest(fresh)) rerender(); }).catch(() => {}); };
+    rows.forEach((r) => ul.appendChild(newCard(r, onGone)));
+    const sec = section('New from what you follow', ul, { more: { path: '/discover', label: `See all ${total} in Discover` }, tool: providerPicker(o, rerender) });
+    newestState = { ul, section: sec, onGone, rerender };
+    return sec;
   }
 
   function imported(o) {
@@ -206,11 +231,14 @@
     return form;
   }
 
-  async function render(container) {
+  // `soft` (a redraw of a page that is shown already: a card was dismissed or added, the numbers changed): the page stays as it is until the new
+  // one is ready and the scroll position is kept; without it a phone jumped back to the top after every dismiss (v0.285.2).
+  async function render(container, { soft = false } = {}) {
     const { el } = window.SRW;
     const mySeq = ++renderSeq;
     if (liveDetach) { liveDetach(); liveDetach = null; }
-    container.replaceChildren(window.SRW.buildPageHeader('home'), el('div', { className: 'srw-hint srw-loading-note', textContent: 'Loading…' }));
+    soft = soft && !!container.querySelector(':scope > .srw-home');
+    if (!soft) container.replaceChildren(window.SRW.buildPageHeader('home'), el('div', { className: 'srw-hint srw-loading-note', textContent: 'Loading…' }));
     const [o, lib, setup, scenesOn] = await Promise.all([
       window.SRW_Shell.fetchOverview(true),
       window.SRW.runOp('maintenance_counts').catch(() => null),
@@ -232,21 +260,26 @@
     body.appendChild(needsYou(o, lib));
     const running = runningNow(o, null);
     body.appendChild(running.node);
-    const rerender = () => render(container);
+    const rerender = () => render(container, { soft: true });
     // everything uses the full width, one block under the other; the system card closes the page
     // append() of what exists: a block without content is null (a new installation has no import yet)
     body.append(...[scenesOn ? newest(o, rerender) : null, imported(o)].filter(Boolean));
     body.appendChild(systemCard(o));
+    const keepY = soft ? window.scrollY : null;
     container.replaceChildren(header, body);
+    if (keepY != null) window.scrollTo(0, keepY);
     // live: progress bars move, anything that changes re-reads the overview (the page redraws only when the numbers differ)
     const hint = window.SRW.buildLiveHint();
     body.appendChild(hint);
-    let sig = JSON.stringify([o.queue, (o.newest || []).map((x) => x.scene_stashdb_id), (o.recently_imported || []).map((x) => x.scene_stashdb_id)]);
+    const sigOf = (x) => JSON.stringify([x.queue, (x.recently_imported || []).map((y) => y.scene_stashdb_id)]); // everything but the list of finds
+    const newestOf = (x) => JSON.stringify((x.newest || []).map((y) => y.scene_stashdb_id));
+    let sig = sigOf(o);
+    let sigNewest = newestOf(o);
     const refresh = async () => {
       const fresh = await window.SRW_Shell.fetchOverview(true);
       if (!fresh || mySeq !== renderSeq) return;
-      const next = JSON.stringify([fresh.queue, (fresh.newest || []).map((x) => x.scene_stashdb_id), (fresh.recently_imported || []).map((x) => x.scene_stashdb_id)]);
-      if (next !== sig) { sig = next; render(container); }
+      if (sigOf(fresh) !== sig) { sig = sigOf(fresh); sigNewest = newestOf(fresh); render(container, { soft: true }); return; }
+      if (newestOf(fresh) !== sigNewest) { sigNewest = newestOf(fresh); if (!patchNewest(fresh)) render(container, { soft: true }); }
     };
     liveDetach = window.SRW.attachLive(body, {
       onProgress: (data) => running.bars.forEach((elements, id) => { if (data && data[id]) window.SRW.applyProgress(elements, data[id]); }),

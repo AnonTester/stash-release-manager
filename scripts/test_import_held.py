@@ -79,5 +79,27 @@ imp, binned, old, new, target = setup("Scene.mpg")
 make(target, "other")
 check("target taken by another file: nothing changed", imp.resolve_held("/x", "2", "replace").get("error") and binned == [] and imp.stash.calls == [])
 
+# Review: Identify Scene (v0.292.0): the provider scene is chosen by the user, and "both" keeps the two files in one scene
+imp, binned, old, new, target = setup("Scene.mpg")
+r = imp.resolve_held("/x", "2", "both")
+check("both: merged, nothing recycled, primary and files untouched",
+      r.get("done") and binned == [] and imp.stash.calls == [("merge", "2", "1")] and os.path.exists(old) and os.path.exists(new))
+imp, binned, old, new, target = setup("Scene.mpg")
+imp._scenes_in = lambda root: [{"id": "2", "title": "", "files": [{"id": "fn", "path": new}]}]
+imp._analyse_scenes = lambda root, scenes: (_ for _ in ()).throw(AssertionError("a chosen match needs no folder analysis"))
+imp._is_vr = lambda s, f, root: False
+imp._plan_target = lambda item, s, f: item.update(new_path=target, title="Scene")
+imp.endpoint_of = lambda k: "ep"
+imp.stash.find_scene_by_stashdb_id = lambda pid, ep: {"id": "1"} if pid == "S" else None
+r = imp.resolve_held("/x", "2", "replace", match=("theporndb", "S"))
+check("chosen match: replace works without the folder analysis", not r.get("error") and binned == ["old"] and open(target).read() == "new")
+imp, binned, old, new, target = setup("Scene.mpg")
+imp._scenes_in = lambda root: [{"id": "2", "title": "", "files": [{"id": "fn", "path": new}]}]
+imp._is_vr = lambda s, f, root: False
+imp._plan_target = lambda item, s, f: None
+imp.endpoint_of = lambda k: "ep"
+imp.stash.find_scene_by_stashdb_id = lambda pid, ep: None
+check("chosen match nobody holds: refused, nothing changed", imp.resolve_held("/x", "2", "keep", match=("stashdb", "Z")).get("error") and binned == [])
+
 print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall ok")
 sys.exit(1 if FAILS else 0)

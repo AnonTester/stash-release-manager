@@ -2170,6 +2170,8 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 
 /* Torrents the monitor flags (Activity > Stuck, v0.231.0) */
 .srw-torrent-block { margin: 0 0 12px; }
+/* "Torrents needing a look (n)" and the Check now button after it: the two are inline elements with no space between them */
+.srw-torrent-block > .srw-toolbar > strong { margin-right: 0.6rem; }
 .srw-torrent-problems { list-style: none; margin: 6px 0 0; padding: 0; }
 
 .srw-torrent-problem .srw-manual-search-panel { flex: 1 1 100%; }
@@ -2590,3 +2592,48 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 button.srw-tree-toggle { cursor: pointer; }
 .srw-import-where { overflow-wrap: anywhere; }
 .srw-rr-meta .srw-import-target { flex-basis: 100%; overflow-wrap: anywhere; }
+
+/* Import failed: the row's one sentence and the compare dialog (v0.285.0) */
+.srw-wf-headline { font-weight: 500; }
+.srw-wf-headline.srw-wf-bad, .srw-wf-verdict.srw-wf-bad { color: var(--srw-danger, #e0626c); }
+.srw-wf-headline.srw-wf-warn, .srw-wf-verdict.srw-wf-warn { color: var(--srw-warning, #e0b050); }
+.srw-wf-verdict { font-size: 1.1rem; font-weight: 600; margin: 0 0 0.4rem; }
+.srw-wf .srw-cmp-grid { align-items: start; }
+.srw-wf .srw-cmp-video { max-height: 45vh; }
+.srw-wf-boxbody { display: flex; gap: 0.8rem; align-items: flex-start; }
+.srw-wf-cover { max-width: 16rem; max-height: 14rem; border-radius: 4px; display: block; object-fit: contain; }
+.srw-wf-box > .srw-wf-cover, .srw-wf .srw-cmp-col > a > .srw-wf-cover { max-width: 100%; max-height: 18rem; }
+.srw-wf-title { font-weight: 600; margin-bottom: 0.25rem; }
+.srw-wf-facts > div { margin: 0.1rem 0; word-break: break-word; }
+.srw-wf-decide { margin-top: 1rem; }
+.srw-wf-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(22rem, 1fr)); gap: 0.8rem 1.2rem; }
+.srw-wf-option { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+.srw-wf-status { margin-top: 0.5rem; }
+.srw-identify-step { margin-top: 0.8rem; }
+.srw-advice { margin: 0.6rem 0; }
+.srw-verdicts { display: flex; flex-wrap: wrap; gap: 0.2rem 0.9rem; margin: 0.2rem 0; }
+.srw-verdict-good { color: var(--srw-success, #5cc489); }
+.srw-verdict-bad { color: var(--srw-warning, #e0b050); }
+.srw-verdict-unknown { opacity: 0.7; }
+.srw-identify-step h6 { margin: 0 0 0.15rem; }
+.srw-held-note { font-weight: 500; color: var(--srw-warning, #e0b050); margin: 0.25rem 0; }
+.srw-setting-flash { outline: 2px solid var(--srw-accent, #4a9eff); outline-offset: 3px; border-radius: 4px; transition: outline-color 1s; }
+
+/* Find & add: the search field sits in the filter bar, the tick box of a scene on its card (v0.288.0) */
+.srw-find-search { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.srw-find-search .srw-search-input { width: 20rem; }
+.srw-fb-chip-toggle { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.srw-search-card { position: relative; }
+.srw-search-card > .srw-row-select { position: absolute; top: 1rem; left: 1rem; z-index: 2; width: 1.3rem; height: 1.3rem; }
+
+/* Unidentified scenes: the result of the fingerprint check is a line of its own, above the path (v0.290.0) */
+.srw-rr-meta > .srw-unid-result, .srw-rr-meta > .srw-unid-path { flex-basis: 100%; overflow-wrap: anywhere; }
+.srw-unid-state { display: inline-block; padding: 0 0.6rem; border: 1px solid rgba(160, 160, 160, 0.55); border-radius: 1rem; font-size: 0.93rem; }
+.srw-unid-unique { border-color: #3fbf7f; color: #3fbf7f; }
+.srw-unid-ambiguous, .srw-unid-shared { border-color: var(--srw-warning, #e0b050); color: var(--srw-warning, #e0b050); }
+.srw-unid-held { border-color: #5aa9e6; color: #5aa9e6; }
+
+/* Film review (v0.295.0): the Group state at the head of the dialog */
+.srw-group-line { margin: 0 0 0.4rem; }
+.srw-group-line:empty { display: none; }
+.srw-lib-kinds { padding: 0 0 0.6rem; }

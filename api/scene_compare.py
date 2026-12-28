@@ -13,6 +13,7 @@ import base64
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -75,17 +76,37 @@ def add_pairs(db, pairs):
     return added
 
 
+_FULL_DATE = re.compile(r"(?<!\d)(?:((?:19[7-9]|20[0-4])\d)[-._ ](0[1-9]|1[0-2])[-._ ](0[1-9]|[12]\d|3[01])|(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.((?:19[7-9]|20[0-4])\d))(?!\d)")
+_YEAR = re.compile(r"(?<![\dA-Za-z])((?:19[7-9]|20[0-4])\d)(?![\dA-Za-z])")
+
+
+def date_in_path(path):
+    """"YYYY-MM-DD" or "YYYY" read from the file name, else from the folders above it (nearest first); None when there is none. A guess, shown as one."""
+    parts = [p for p in (path or "").split("/") if p][::-1]
+    if parts:
+        parts[0] = os.path.splitext(parts[0])[0]
+    for part in parts:
+        m = _FULL_DATE.search(part)
+        if m:
+            return f"{m[1]}-{m[2]}-{m[3]}" if m[1] else f"{m[6]}-{m[5]}-{m[4]}"
+    for part in parts:
+        m = _YEAR.search(part)
+        if m:
+            return m[1]
+    return None
+
+
 def review_marks(db):
     with db.connect() as conn:
         return {r["scene_id"]: dict(r) for r in conn.execute("SELECT * FROM review_mark").fetchall()}
 
 
 def set_review_mark(db, scene_id, status, note=None):
-    """'later' (or True): unresolved for now; 'dismissed': nothing to be found, out of every view but "Dismissed"; None / False / 'open': no mark."""
+    """'later' (or True): unresolved for now; 'nosource' (v0.294.0): no provider has the facts yet; 'dismissed': nothing to be found, out of every view but "Dismissed"; None / False / 'open': no mark."""
     status = "later" if status is True else status
     with db.connect() as conn:
         sid = norm_id(scene_id)
-        if status in ("later", "dismissed"):
+        if status in ("later", "nosource", "dismissed"):
             row = conn.execute("SELECT status, prev_status FROM review_mark WHERE scene_id = ?", (sid,)).fetchone()
             prev = None
             if status == "dismissed":
@@ -113,6 +134,31 @@ def hit_store(db, scene_id, matches, seen):
 def fresh_hits(db):
     with db.connect() as conn:
         return {r["scene_id"]: json.loads(r["matches"]) for r in conn.execute("SELECT scene_id, matches FROM review_hit WHERE fresh = 1")}
+
+
+def movie_title_key(title):
+    """'Example, the' and 'The Example' are the same title."""
+    t = (title or "").strip().lower()
+    m = re.match(r"^(.*),\s*(the|a|an)$", t)
+    if m:
+        t = f"{m.group(2)} {m.group(1)}"
+    return re.sub(r"[^a-z0-9]+", "", t)
+
+
+def movie_rank(result, title, year):
+    """Sort key for the ThePornDB results of a film: same title and fitting length first, then same title, then fitting length; near years first."""
+    same = movie_title_key(result.get("title")) == movie_title_key(title)
+    fits = bool(result.get("length_ok"))
+    off = abs((result.get("year") or 0) - int(year)) if year and result.get("year") else 99
+    return (0 if same and fits else 1 if same else 2 if fits else 3, off)
+
+
+def without_rejected(db, hits):
+    """The re-check's finds minus the ones the user answered with "Not this one"."""
+    with db.connect() as conn:
+        no = {(r["scene_id"], r["provider"], r["provider_id"]) for r in conn.execute("SELECT scene_id, provider, provider_id FROM import_rejected")}
+    out = {sid: [m for m in ms if (str(sid), m.get("provider"), str(m.get("id"))) not in no] for sid, ms in hits.items()}
+    return {sid: ms for sid, ms in out.items() if ms}
 
 
 def set_status(db, pair_id, status, note=None):
@@ -181,6 +227,20 @@ def unid_drop(db, scene_ids, to_review=False):
             gone = conn.execute("DELETE FROM unidentified_scene WHERE scene_id = ?", (str(sid),)).rowcount
             if gone and to_review:
                 conn.execute("UPDATE maintenance_state SET value = CAST(COALESCE(value, '0') AS INTEGER) + 1 WHERE key = 'unidentified_in_review'")
+
+
+def unid_mark_accepted(db, scene_ids, accepted):
+    """Sets / clears the "accepted" mark of rows of the kept list (the tag in Stash is the truth; this saves reading the list again)."""
+    with db.connect() as conn:
+        for sid in scene_ids:
+            row = conn.execute("SELECT payload FROM unidentified_scene WHERE scene_id = ?", (str(sid),)).fetchone()
+            if not row:
+                continue
+            payload = json.loads(row["payload"])
+            payload.pop("accepted", None)
+            if accepted:
+                payload["accepted"] = True
+            conn.execute("UPDATE unidentified_scene SET payload = ? WHERE scene_id = ?", (json.dumps(payload), str(sid)))
 
 
 def unid_invalidate(db):
@@ -344,6 +404,29 @@ class SceneCompare:
                 "title": d.get("title") or title, "date": d.get("date"), "studio": d.get("studio"),
                 "performers": d.get("performers") or [], "error": d.get("error")}
 
+    def _held_by(self, scene_id, provider, provider_id):
+        """The id of ANOTHER local scene that carries this provider scene already, else None."""
+        other = self.get_stash().find_scene_by_stashdb_id(provider_id, self.get_importer().endpoint_of(provider))
+        return other["id"] if other and str(other["id"]) != str(scene_id) else None
+
+    def review_held(self, scene_id, provider, provider_id, action):
+        """Review: Identify Scene, the file is the SAME scene as one you have (v0.292.0): keep = this file to the recycle bin, replace = this file
+        takes the other's place, both = added to it as a second file. The other scene keeps id, metadata, rating and history."""
+        err = self._check_member(0, scene_id)
+        if err:
+            return {"error": err}
+        full = self.scene(scene_id, with_provider=False)
+        if len(full.get("files") or []) != 1:
+            return {"error": "the scene does not have exactly one file"}
+        held = self._held_by(scene_id, provider, provider_id)
+        if not held:
+            return {"error": "no other scene carries that provider id (any more)"}
+        backup = self._backup(0, f"before-held-{action}", full, {"held_by": held, "provider": provider, "provider_id": provider_id})
+        result = self.get_importer().resolve_held(os.path.dirname(full["files"][0]["path"]), scene_id, action, match=(provider, provider_id))
+        if result.get("error"):
+            return result
+        return {"ok": True, "held_by": held, "backup": backup}
+
     def identify(self, pair_id, scene_id):
         """Exact fingerprint lookup (StashDB first, then the user-added stash-boxes, then ThePornDB) for one scene of the pair."""
         err = self._check_member(pair_id, scene_id)
@@ -354,13 +437,13 @@ class SceneCompare:
             "query($id: ID!) { findScene(id: $id) { files { id fingerprints { type value } } } }", {"id": str(scene_id)})["findScene"]
         if not sc or not sc["files"]:
             return {"error": "scene or file not found"}
-        found = imp._identify([{"files": [sc["files"][0]]}]).get(sc["files"][0]["id"]) or {"provider": None, "matches": []}
-        held = {}
-        for m in found["matches"]:
-            other = self.get_stash().find_scene_by_stashdb_id(m["id"], imp.endpoint_of(found["provider"]))
-            held[m["id"]] = other["id"] if other and str(other["id"]) != str(scene_id) else None
+        found = imp._identify([{"id": str(scene_id), "files": [sc["files"][0]]}]).get(sc["files"][0]["id"]) or {"provider": None, "matches": []}
+        ids = [m["id"] for m in found["matches"]]
+        client = imp.client_of(found["provider"]) if ids else None
+        lengths = imp._lengths(client, ids) if client is not None else {}
         return {"provider": found["provider"],
-                "matches": [dict(self._describe(found["provider"], m["id"], m.get("title")), held_by_scene=held.get(m["id"]))
+                "matches": [dict(self._describe(found["provider"], m["id"], m.get("title")), held_by_scene=self._held_by(scene_id, found["provider"], m["id"]),
+                                 minutes=round(lengths[str(m["id"])] / 60, 1) if lengths.get(str(m["id"])) else None)
                             for m in found["matches"]]}
 
     def search(self, pair_id, scene_id, query):
@@ -384,6 +467,7 @@ class SceneCompare:
                 continue
             for c in results:
                 out.append({"provider": prov, "provider_id": c["id"], "url": self._provider_url(prov, c["id"]),
+                            "held_by_scene": self._held_by(scene_id, prov, c["id"]),
                             "title": c.get("title"), "date": c.get("date"), "studio": (c.get("studio") or {}).get("name"),
                             "performers": [x.get("name") for x in (c.get("performers") or [])][:4],
                             "minutes": round(c["duration"] / 60, 1) if c.get("duration") else None})
@@ -478,19 +562,41 @@ class SceneCompare:
             files { path width height duration size } } } }""", {"t": [str(tag_id)]})
         out = []
         marks = review_marks(self.db)
-        hits = fresh_hits(self.db)
+        hits = without_rejected(self.db, fresh_hits(self.db))
         for sc in data["findScenes"]["scenes"]:
             f = (sc["files"] or [{}])[0]
             is_movie = any((f.get("path") or "").startswith(root) for root in self._movie_roots())
             out.append({"id": sc["id"], "kind": "movie" if is_movie else "scene", "folder": os.path.dirname(f.get("path") or ""),
                         "status": (marks.get(sc["id"]) or {}).get("status", "open"), "hit": hits.get(sc["id"]), "note": (marks.get(sc["id"]) or {}).get("note"), "title": sc["title"], "date": sc["date"], "studio": (sc["studio"] or {}).get("name"),
                         "performers": [x["name"] for x in sc["performers"]], "provider_ids": len(sc["stash_ids"]),
+                        "name_date": None if sc["date"] else date_in_path(f.get("path")),
                         "markers": len(sc["scene_markers"]), "path": f.get("path"), "height": f.get("height"),
                         "minutes": round(f["duration"] / 60, 1) if f.get("duration") else None,
                         "mb": round(f["size"] / 1e6) if f.get("size") else None})
         return {"scenes": out}
 
     # ---------- unidentified scenes (v0.170.0): scenes without any provider id, outside the film folders ----------
+
+    # "Good as it is" (v0.291.0): identified at another provider, no StashDB id expected. The tag in Stash is what is kept.
+    ACCEPTED_TAG = "Accepted: no StashDB ID"
+
+    def unidentified_accept(self, scene_ids, accepted=True):
+        """Adds (or with accepted=False removes) the "accepted" tag; nothing else on the scenes changes. Only scenes of the list that have
+        another provider's id can be accepted."""
+        kept = unid_load(self.db)
+        known = {r["id"] for r in (kept[0] if kept else []) if r.get("has")}
+        ids = [str(x) for x in scene_ids if str(x) in known]
+        if not ids:
+            return {"error": "none of these scenes is on the list -- reload it"}
+        stash = self.get_stash()
+        tag = stash.ensure_tag(self.ACCEPTED_TAG) if accepted else stash.find_tag_id(self.ACCEPTED_TAG)
+        if tag:
+            stash._graphql("mutation($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }",
+                           {"i": {"ids": ids, "tag_ids": {"ids": [str(tag)], "mode": "ADD" if accepted else "REMOVE"}}})
+        unid_mark_accepted(self.db, ids, accepted)
+        words = f"accepted without a StashDB id (tag '{self.ACCEPTED_TAG}' added)" if accepted else f"put back (tag '{self.ACCEPTED_TAG}' removed)"
+        history.add("info", "history", "compare", f"{len(ids)} scene(s) {words}", scene_id=ids[0] if len(ids) == 1 else None)
+        return {"ok": True, "ids": ids}
 
     SKIP_ROOTS = ("/data/Movies/", "/data/movies/", "/data/import/", "/data/Import/")  # film folders (scenes there have no ids by design) + the import folder
 
@@ -507,6 +613,7 @@ class SceneCompare:
                 return {"scenes": rows, "in_review": in_review, "listed_at": at, "checks": {x["id"]: stored[x["id"]] for x in rows if x["id"] in stored}}
         stash = self.get_stash()
         tag_id = stash.find_tag_id(self.REVIEW_TAG)
+        accepted_id = stash.find_tag_id(self.ACCEPTED_TAG)
         data = stash._graphql("""query { findScenes(scene_filter: {stash_id_count: {value: 0, modifier: EQUALS}}, filter: {per_page: -1, sort: "id"}) {
             scenes { id title tags { id } files { path width height duration size } } } }""", {})
         out, in_review = [], 0
@@ -533,7 +640,8 @@ class SceneCompare:
             out.append({"id": sc["id"], "title": sc["title"] or "", "file": os.path.basename(path), "folder": folder,
                         "studio_folder": folder.split("/")[3] if folder.count("/") >= 3 else "", "height": f.get("height"),
                         "minutes": round(f["duration"] / 60, 1) if f.get("duration") else None,
-                        "mb": round(f["size"] / 1e6) if f.get("size") else None, **({"has": has} if has else {})})
+                        "mb": round(f["size"] / 1e6) if f.get("size") else None, **({"has": has} if has else {}),
+                        **({"accepted": True} if has and accepted_id and any(str(t["id"]) == str(accepted_id) for t in sc["tags"]) else {})})
         unid_store(self.db, out, in_review)
         kept = unid_load(self.db)
         stored = fp_rows(self.db)
@@ -669,6 +777,10 @@ class SceneCompare:
                         continue
                     backup = self._backup(0, "before-stashdb-id", full, {"add_id": {"provider": prov, "provider_id": pid}})
                     stash.add_scene_stash_id(sid, endpoint, pid)
+                    accepted_tag = stash.find_tag_id(self.ACCEPTED_TAG)  # it has the StashDB id now: the mark would be wrong
+                    if accepted_tag:
+                        stash._graphql("mutation($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }",
+                                       {"i": {"ids": [sid], "tag_ids": {"ids": [str(accepted_tag)], "mode": "REMOVE"}}})
                     history.add("info", "history", "compare", f"StashDB id added by exact fingerprint: {pid[:8]}",
                                 scene_id=sid, scene_title=full.get("title"), details={"provider_id": pid, "backup": backup})
                     with _FP_LOCK:
@@ -750,7 +862,7 @@ class SceneCompare:
         if status == "restore":
             mark = review_marks(self.db).get(norm_id(scene_id)) or {}
             status = mark.get("prev_status") or "open"
-        if status not in ("open", "later", "dismissed"):
+        if status not in ("open", "later", "nosource", "dismissed"):
             return {"error": f"unknown status {status!r}"}
         set_review_mark(self.db, scene_id, status, note)
         return {"ok": True, "status": status}
@@ -768,7 +880,7 @@ class SceneCompare:
         previous = []
         for row in rows:
             sid, status = str(row.get("scene_id")), row.get("status")
-            if sid not in tagged or status not in ("open", "later", "dismissed"):
+            if sid not in tagged or status not in ("open", "later", "nosource", "dismissed"):
                 continue
             previous.append({"scene_id": sid, "status": (marks.get(sid) or {}).get("status", "open")})
             set_review_mark(self.db, sid, status)
@@ -828,12 +940,12 @@ class SceneCompare:
         if err:
             return {"error": err}
         folder, scenes = self._folder_scenes(scene_id)
+        own = [{"id": g["group"]["id"], "name": g["group"]["name"], "studio": (g["group"]["studio"] or {}).get("name")}
+               for g in self.get_stash()._graphql("query($id: ID!) { findScene(id: $id) { groups { group { id name studio { id name } } } } }",
+                                                  {"id": str(scene_id)})["findScene"]["groups"]]
         if not scenes:
-            groups = self.get_stash()._graphql("query($id: ID!) { findScene(id: $id) { groups { group { id name studio { id name } } } } }",
-                                               {"id": str(scene_id)})["findScene"]["groups"]
-            if groups:  # already in a Group: only its studio is left to decide
-                return {"grouped": [{"id": g["group"]["id"], "name": g["group"]["name"], "studio": (g["group"]["studio"] or {}).get("name")}
-                                    for g in groups]}
+            if own:  # already in a Group: only its studio is left to decide
+                return {"grouped": own, "groups": own}
             return {"error": "the scene (or its folder) is not an ungrouped film any more"}
         title, year = self._title_guess(folder, scenes[0]["files"][0]["file"])
         total = round(sum(f["minutes"] for x in scenes for f in x["files"]), 1)
@@ -858,7 +970,7 @@ class SceneCompare:
         key = library_movies.Movies._norm(title)
         same = [g for g in self.get_stash()._graphql("{ findGroups(filter: {per_page: -1}) { groups { id name date duration scene_count studio { name } } } }", {})
                 ["findGroups"]["groups"] if library_movies.Movies._norm(g["name"]) == key]
-        return {"scene_ids": [x["id"] for x in scenes], "folder": folder, "videos": [f for x in scenes for f in x["files"]],
+        return {"groups": own, "scene_ids": [x["id"] for x in scenes], "folder": folder, "videos": [f for x in scenes for f in x["files"]],
                 "minutes": total, "title": title, "year": year, "stored": stored[:6],
                 "same_title_groups": [{"id": g["id"], "name": g["name"], "year": (g["date"] or "")[:4], "minutes": round((g["duration"] or 0) / 60),
                                        "scenes": g["scene_count"], "studio": (g["studio"] or {}).get("name")} for g in same]}
@@ -885,6 +997,7 @@ class SceneCompare:
             results.append({"id": d["id"], "title": d.get("title"), "year": int((d.get("date") or "0")[:4] or 0), "minutes": round(dm, 1),
                             "site": (d.get("site") or {}).get("name"), "performers": len(d.get("performers") or []),
                             "length_ok": bool(dm and total and abs(dm / total - 1) <= 0.10), "url": d.get("url")})
+        results.sort(key=lambda r: movie_rank(r, info["title"], info["year"]))
         return {"query": query, "results": results, "folder_minutes": total}
 
     def _finish_movie_review(self, scene_ids):

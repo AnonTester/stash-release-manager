@@ -1037,6 +1037,17 @@ def set_pending_import_path_for_scene(db, provider, scene_stashdb_id, path):
             "ELSE COALESCE(pending_import_at, CAST(strftime('%s', 'now') AS INTEGER)) END WHERE provider = ? AND scene_stashdb_id = ?",
             (path, path, provider, scene_stashdb_id),
         )
+        if path is None:
+            conn.execute("UPDATE release SET pending_import_file_id = NULL WHERE provider = ? AND scene_stashdb_id = ?", (provider, scene_stashdb_id))
+    _changed(provider, scene_stashdb_id, "pending_import")
+
+
+def set_pending_import_file(db, provider, scene_stashdb_id, path, file_id):
+    """Where the pending file is NOW and which Stash file it is (v0.285.0): a rename plugin moves it after the scan, so the path recorded at the
+    import goes stale; the file id does not. Keeps pending_import_at."""
+    with db.connect() as conn:
+        conn.execute("UPDATE release SET pending_import_path = ?, pending_import_file_id = ? WHERE provider = ? AND scene_stashdb_id = ? "
+                     "AND pending_import_path IS NOT NULL", (path, str(file_id) if file_id else None, provider, scene_stashdb_id))
     _changed(provider, scene_stashdb_id, "pending_import")
 
 def list_unverified_imports(db):

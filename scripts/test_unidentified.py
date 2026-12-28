@@ -133,6 +133,22 @@ comp4.scene = lambda sid, with_provider=False: {"id": sid, "title": "Kept", "dat
 comp4._backup = lambda *a, **k: "/tmp/x.jsonl"
 rows = comp4.unidentified_list()["scenes"]
 check("partial: listed with the provider it has", [(x["id"], x["has"]) for x in rows] == [("30", ["ThePornDB"])])
+
+# "Good as it is" (v0.291.0): a tag, remembered in the kept list, reversible
+TAGGED = []
+base = Partial._graphql
+def tagging(self, q, v):  # noqa: E302
+    if "bulkSceneUpdate" in q:
+        TAGGED.append((v["i"]["ids"], v["i"]["tag_ids"]["mode"])); return {}
+    return base(self, q, v)
+Partial._graphql = tagging
+Partial.ensure_tag = lambda self, name, description=None: "A"
+acc = comp4.unidentified_accept(["30", "999"])
+check("accept: only a listed scene with another id is tagged", acc.get("ids") == ["30"] and TAGGED == [(["30"], "ADD")])
+check("accept: the kept list carries the mark", comp4.unidentified_list()["scenes"][0].get("accepted") is True)
+comp4.unidentified_accept(["30"], accepted=False)
+check("accept: put back removes tag and mark", TAGGED[-1] == (["30"], "REMOVE") and "accepted" not in comp4.unidentified_list()["scenes"][0])
+check("accept: an unknown scene is refused", "error" in comp4.unidentified_accept(["999"]))
 CALLS["adopted"].clear()
 check("partial: StashDB's exact match is a clear one", comp4.unidentified_check(["30"])["30"]["state"] == "unique")
 done = comp4.unidentified_apply(["30"])
@@ -149,6 +165,21 @@ r = comp.adopt(0, "20", "stashdb", "S20")
 check("adopt from Review (pair 0) closes the review case", r.get("ok") and r.get("review_closed") and TAG["removed"][0][0] == "20")
 r = comp.adopt(5, "21", "stashdb", "S21")
 check("adopt inside a compare pair does not touch the review tag", r.get("ok") and not r.get("review_closed") and len(TAG["removed"]) == 1)
+
+
+# "Identify by fingerprint" in Review / Compare (v0.291.2): it failed with KeyError 'id' for every scene with a file
+class OneFile(Stash):
+    def _graphql(self, q, v): return {"findScene": {"files": [{"id": "f1", "fingerprints": FP("h1")}]}}
+def identify_importer():
+    imp = importer(StashDB())
+    imp.endpoint_of = lambda k: Stash.stashdb_endpoint
+    return imp
+comp6 = scene_compare.SceneCompare(Database(os.path.join(tempfile.mkdtemp(), "t6.sqlite3")), lambda: OneFile(), lambda p: None, tempfile.mkdtemp(),
+                                   get_importer=identify_importer)
+comp6._check_member = lambda pair_id, sid: None
+comp6._describe = lambda provider, pid, title=None: {"provider": provider, "provider_id": pid, "title": title}
+found = comp6.identify(0, "1")
+check("identify: the fingerprint lookup of one scene returns its match", [x["provider_id"] for x in found.get("matches", [])] == ["S1"])
 
 
 # ThePornDB only (v0.243.2): no StashDB set up -> exact hashes at ThePornDB, never its similarity-based PHASH, the id goes on ThePornDB's endpoint

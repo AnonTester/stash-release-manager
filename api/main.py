@@ -46,7 +46,7 @@ from theporndb_client import ThePornDBClient
 from prowlarr_client import ProwlarrClient
 import category_filter
 import search_sources
-from search_sources import FeedSource, IndexersSource, ProwlarrSource, UnavailableSource, older_than_feed
+from search_sources import FeedSource, IndexersSource, ProwlarrSource, UnavailableSource, older_than_feed, next_own_search_at
 import indexer_repo
 import watcher
 from watcher import run_feed_scan, run_scan
@@ -755,6 +755,9 @@ def _organizer():
                                       extra_providers=_extra_stashboxes())
 def _organize_scene(scene_id):
     """Renames / moves ONE tagged scene to the naming scheme (fingerprint-verified plan of library_organize), for file_importer.place_file_for_other_scene()."""
+    active = _organizer().renamer_guard(False)
+    if active:  # another plugin names the files of this Stash: it names this one too (v0.285.0)
+        return {"done": [], "failed": [], "not_organized": [], "left_to_renamer": active["renamers"]}
     plan = _organizer().plan(None, scene_id=scene_id)
     items = plan["rename"] + plan["move"]
     result = _organizer()._organize_items(items, plan["studio"]) if items else {"done": [], "failed": []}
@@ -1475,20 +1478,10 @@ IMMEDIATE_TARGETED_PER_TICK = 10  # RSS mode: targeted searches for scenes older
 
 
 def _targeted_due(release):
-    """RSS mode back-off: does this release get an indexer query of its own now? The feed covers everything
-    that is posted from here on; a targeted search only helps for releases already older than the feed window.
-    Daily during the first week after hand-off, weekly after that. The hand-off itself made one targeted
-    search, so the clock starts at the last targeted search or at the hand-off."""
-    from datetime import datetime as _dt
-    last = release.get("last_targeted_search_at") or release.get("handoff_at") or release.get("discovered_at")
-    try:
-        last_dt = _dt.fromisoformat(str(last).replace("Z", "")).replace(tzinfo=timezone.utc)
-        first = release.get("handoff_at") or release.get("discovered_at") or last
-        age_days = (datetime.now(timezone.utc) - _dt.fromisoformat(str(first).replace("Z", "")).replace(tzinfo=timezone.utc)).days
-    except (TypeError, ValueError):
-        return False  # unknown timestamps: rely on the feed, never a query storm
-    wait_hours = 24 if age_days < 7 else 168
-    return (datetime.now(timezone.utc) - last_dt).total_seconds() >= wait_hours * 3600
+    """RSS mode: does this release get an indexer query of its own now? The feed covers everything that is posted from here on; a targeted
+    search only helps for releases already older than the feed window. When it is due: search_sources.next_own_search_at()."""
+    due = next_own_search_at(release)
+    return due is not None and datetime.now(timezone.utc) >= due  # unknown timestamps: rely on the feed, never a query storm
 
 
 def run_indexer_search(only_stuck=False):

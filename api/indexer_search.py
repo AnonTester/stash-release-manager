@@ -549,16 +549,45 @@ _PACK_RE = re.compile(r"(?:^|[._\s-])(?:site-?rip|siterip|megapack|mega-pack|pac
                       r"(?:[._\s-]|$)", re.IGNORECASE)
 
 
-def _single_performer_evidence(scene_title, scene_date, performer_names, candidate_title):
+_PLATFORM_PREFIXES = {"creator", "of", "only" "fans", "fansly", "manyvids", "analvids", "pornbox"}
+
+
+def _leads_with_foreign_studio(candidate_title, performer_names, studio_names):
+    """True when the release name starts (before its date) with a site / studio name that is neither one of the scene's studio names (own, parent, site,
+    posting names), nor a performer, nor a creator platform: "OtherStudio.15.07.01.Anna.Example" for a scene of another studio (v0.286.0). Only
+    decided when the scene's studio names are known."""
+    if not studio_names:
+        return False
+    m = _RELEASE_DATE_RE.search(candidate_title or "")
+    if not m:
+        return False
+    prefix = re.sub(r"[^a-z0-9]", "", (candidate_title or "")[:m.start() + 1].lower())
+    if len(prefix) < 5 or prefix in _PLATFORM_PREFIXES:
+        return False
+    for name in performer_names or ():
+        words = [w for w in re.sub(r"[^a-z0-9]+", " ", str(name).lower()).split() if len(w) >= 3]
+        if any(w in prefix for w in words):
+            return False  # "Anna.Example.15.07.01": the performer leads, not a studio
+    return not any(len(k) >= 4 and (k in prefix or (len(prefix) >= 5 and prefix in k)) for k in _studio_known_words(studio_names))
+
+
+def _single_performer_evidence(scene_title, scene_date, performer_names, candidate_title, studio_names=()):
     """Extra evidence a single-performer scene's review candidate needs: a
     release date within 45 days, or at least one significant word of the
     scene title (performer-name words excluded) as whole words -- two of
-    them, or the only one of a one-word title."""
+    them, or the only one of a one-word title. A date within 45 days only
+    counts when the release is not named after another studio (v0.286.0:
+    "OtherStudio.15.07.01.<performer>" was offered for the performer's
+    scene of another studio three weeks later) -- then the title decides."""
     far = _release_date_far_off(scene_date, candidate_title, _REVIEW_MAX_DAYS_SINGLE_PERFORMER)
     if far is not None:
         # A dated release decides by its date alone: within 45 days or not
         # (a 2023 "...Brunette.POV" must not pass on two generic words).
-        return not far
+        if far:
+            return False
+        delta = _release_date_delta(scene_date, candidate_title)
+        if not (delta is not None and delta > 1 and _leads_with_foreign_studio(candidate_title, performer_names, studio_names)):
+            return True
     performer_words = set()
     for name in performer_names or []:
         performer_words.update(_significant_words(name))
@@ -1295,8 +1324,13 @@ _PART_TAIL_RE = re.compile(r"\s(?:part|pt|cd|disc|disk)\s?\d{1,2}$|\s\d{1,2}\s?o
 def _exact_key(title):
     """The release name reduced to its words. A trailing part marker ("_part.1", "cd2", "1of2") is dropped: the parts of one upload are one decision
     (v0.260.12 -- rejecting "..._part.1" must not offer "..._part.2" next)."""
-    key = re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip()
-    return _PART_TAIL_RE.sub("", key)
+    key = _PART_TAIL_RE.sub("", re.sub(r"[^a-z0-9]+", " ", (title or "").lower()).strip())
+    # The quality part ("XXX MP4 720p" / "XXX 720p MP4") is compared without its order: the same release is listed by indexers with the words
+    # in another order, and a rejected release came back as a "new" candidate that way (v0.286.0).
+    m = _QUALITY_SUFFIX_RE.search(key)
+    if not m:
+        return key
+    return " ".join([key[:m.start()].strip()] + sorted(key[m.start():].split())).strip()
 
 
 # Third and fourth kind (v0.231.0): "hash:<info hash>" / "link:<link without keys>" -- THIS torrent is unusable (dead, stalled, abandoned). Torrent
@@ -1429,7 +1463,7 @@ def _select_review_candidate(releases, scene_title, scene_date, performer_names,
         # other Some Performer / Other Performer scenes offered for unrelated ones)
         # -- then it also needs a date within 45 days or a word of the title.
         if not near_date and len(primary_names(performer_names)) < 2 and not _single_performer_evidence(
-                scene_title, scene_date, performer_names, title):
+                scene_title, scene_date, performer_names, title, studio_names):
             continue
         if too_large(r, is_vr, size_limits, vr_rules):
             continue  # e.g. a whole 147 GB site pack naming the performer
@@ -2109,6 +2143,13 @@ def _grab_budget(db):
     return today, (int(n) if day == today and n.isdigit() else 0), limit
 
 
+def grab_cap_text(db):
+    """The sentence for 'the daily grab limit is reached': the limit as it is set now, and where to change it (v0.285.0)."""
+    _, used, limit = _grab_budget(db)
+    return (f"the daily grab limit is reached ({used} of {limit} grabs today); raise it in Settings > Search & Quality > "
+            "“Maximum grabs per day” (max_grabs_per_day)")
+
+
 def _grab_counted(db):
     today, n, _ = _grab_budget(db)
     with db.connect() as conn:
@@ -2140,7 +2181,7 @@ def send_to_download_client(db, candidate, warn, force=False):
     today, used, cap = _grab_budget(db)
     if used >= cap and not force:  # a hand-picked release ("Grab anyway") is still counted, but not refused
         logger.warning("indexer_search: daily grab cap reached (%s/%s) -- not grabbing %r", used, cap, candidate.get("title"))
-        warn(f"Grab skipped: daily grab cap reached ({used}/{cap}; setting max_grabs_per_day)")
+        warn(f"Grab skipped: daily grab limit reached ({used} of {cap} today; raise \"Maximum grabs per day\" in Settings > Search & Quality)")
         return {"result": RESULT_DAILY_CAP}
     if force:
         _forget_in_sabnzbd(client, candidate.get("title"))
@@ -2166,7 +2207,7 @@ def _send_to_qbittorrent(db, candidate, client_row, warn, force=False):
     today, used, cap = _grab_budget(db)
     if used >= cap and not force:  # a hand-picked release ("Grab anyway") is still counted, but not refused
         logger.warning("indexer_search: daily grab cap reached (%s/%s) -- not grabbing %r", used, cap, candidate.get("title"))
-        warn(f"Grab skipped: daily grab cap reached ({used}/{cap}; setting max_grabs_per_day)")
+        warn(f"Grab skipped: daily grab limit reached ({used} of {cap} today; raise \"Maximum grabs per day\" in Settings > Search & Quality)")
         return {"result": RESULT_DAILY_CAP}
     url = candidate_url(candidate)
     age = candidate.get("age")

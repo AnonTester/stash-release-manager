@@ -169,6 +169,20 @@ class UnavailableSource:
         self.reason = reason
 
 
+def next_own_search_at(release):
+    """RSS mode back-off: from when on a wishlist release gets an indexer query of its own (UTC), or None when its timestamps are unreadable.
+    Daily during the first week after hand-off, weekly after that; the clock starts at the last targeted search, else at the hand-off."""
+    from datetime import datetime, timedelta, timezone
+    first = release.get("handoff_at") or release.get("discovered_at")
+    last = release.get("last_targeted_search_at") or first
+    try:
+        last_dt = datetime.fromisoformat(str(last).replace("Z", "")).replace(tzinfo=timezone.utc)
+        first_dt = datetime.fromisoformat(str(first or last).replace("Z", "")).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return last_dt + timedelta(hours=24 if (datetime.now(timezone.utc) - first_dt).days < 7 else 168)
+
+
 def older_than_feed(scene_date, window_days, today=None):
     """True when a scene's date lies further back than the RSS feed reaches (+1 day of slack): its release cannot be in the feed any more, only a
     targeted indexer search can find it (v0.213.4). Unknown / unparsable date -> False (rely on the feed and the back-off)."""

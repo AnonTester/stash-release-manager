@@ -62,6 +62,7 @@ def _lookup(compare, todo, progress):
     """{scene id: [match]} from every configured provider, and the number of failed lookups."""
     imp = compare.get_importer()
     hits, errors = {}, 0
+    rejected = imp.rejected()
 
     def add(sid, provider, client, pairs):
         nonlocal errors
@@ -73,6 +74,8 @@ def _lookup(compare, todo, progress):
             logger.exception("review re-check: lengths from %s failed", provider)
             seconds, errors = {}, errors + 1
         for f, kind in pairs:
+            if (str(sid), provider, str(f["id"])) in rejected:  # "Not this one": it does not come back (v0.292.0)
+                continue
             hits.setdefault(sid, []).append({"id": f["id"], "title": f.get("title"), "provider": provider, "provider_name": imp.name_of(provider),
                                              "kind": kind, "seconds": seconds.get(f["id"]), "url": compare._provider_url(provider, f["id"])})
 

@@ -518,7 +518,7 @@ CREATE TABLE IF NOT EXISTS muted_studio (
 -- they stay tagged in Stash but drop out of the default "Open" view. A scene without a row here is "open".
 CREATE TABLE IF NOT EXISTS review_mark (
     scene_id   TEXT PRIMARY KEY,
-    status     TEXT NOT NULL DEFAULT 'later' CHECK (status IN ('later', 'dismissed')),
+    status     TEXT NOT NULL DEFAULT 'later' CHECK (status IN ('later', 'nosource', 'dismissed')),
     note       TEXT,
     marked_at  TEXT NOT NULL DEFAULT (datetime('now')),
     prev_status TEXT  -- what "Restore" of a dismissed scene goes back to (v0.266.0)
@@ -1314,6 +1314,8 @@ class Database:
             conn.execute("ALTER TABLE release ADD COLUMN pending_import_path TEXT")
         if "pending_import_at" not in cols:  # since when the file waits for its verification (epoch seconds, v0.274.1)
             conn.execute("ALTER TABLE release ADD COLUMN pending_import_at INTEGER")
+        if "pending_import_file_id" not in cols:  # the Stash file id of that file: a rename plugin changes the path, never the id (v0.285.0)
+            conn.execute("ALTER TABLE release ADD COLUMN pending_import_file_id TEXT")
 
     def _migrate_seed_download_client_from_legacy_sabnzbd(self, conn):
         """Milestone 3: `download_client` is now the sole source of
@@ -1360,20 +1362,23 @@ class Database:
             conn.execute("ALTER TABLE library_check_run ADD COLUMN provider TEXT NOT NULL DEFAULT 'stashdb'")
 
     def _migrate_review_mark_dismissed(self, conn):
-        """Adds the 'dismissed' status and prev_status to review_mark (v0.266.0): a CHECK constraint cannot be altered, so the table is rebuilt."""
+        """Adds the 'dismissed' status with prev_status (v0.266.0) and 'nosource' (v0.294.0) to review_mark: a CHECK constraint cannot be
+        altered, so the table is rebuilt."""
         row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='review_mark'").fetchone()
-        if row and "'dismissed'" in row["sql"]:
+        if row and "'nosource'" in row["sql"]:
             return
-        conn.executescript("""
+        have = {r[1] for r in conn.execute("PRAGMA table_info(review_mark)").fetchall()}
+        cols = ", ".join(c for c in ("scene_id", "status", "note", "marked_at", "prev_status") if c in have)
+        conn.executescript(f"""
             ALTER TABLE review_mark RENAME TO review_mark_old;
             CREATE TABLE review_mark (
                 scene_id    TEXT PRIMARY KEY,
-                status      TEXT NOT NULL DEFAULT 'later' CHECK (status IN ('later', 'dismissed')),
+                status      TEXT NOT NULL DEFAULT 'later' CHECK (status IN ('later', 'nosource', 'dismissed')),
                 note        TEXT,
                 marked_at   TEXT NOT NULL DEFAULT (datetime('now')),
                 prev_status TEXT
             );
-            INSERT INTO review_mark (scene_id, status, note, marked_at) SELECT scene_id, status, note, marked_at FROM review_mark_old;
+            INSERT INTO review_mark ({cols}) SELECT {cols} FROM review_mark_old;
             DROP TABLE review_mark_old;
         """)
 

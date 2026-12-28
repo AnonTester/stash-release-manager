@@ -35,13 +35,7 @@
   // What a provider can search: movies only on ThePornDB; the tag search of scenes only on the stash-boxes (ThePornDB's tag filter does not work).
   const hasMovies = (provider) => provider === 'theporndb';
   const hasTagSearch = (provider) => provider !== 'theporndb';
-  // Matches the Watchlist page's own page size (stash-release-manager-
-  // settings.js) -- same reasoning: a result grid this size per page
-  // reads comfortably without an endless scroll, and reusing the exact
-  // same number/pager UI (2026-09-19, user request) keeps pagination
-  // feeling consistent across the plugin instead of each page
-  // reinventing its own convention.
-  const PAGE_SIZE = 40;
+  const PAGE_SIZE = 40; // like the lists of the Queue (a search returns at most 100: a bigger page would never need a pager)
 
   // The watchlist state of the cards is asked four at a time (every card asks Stash), not all at once.
   const entityStateQueue = [];
@@ -66,82 +60,89 @@
     const PROVIDERS = window.SRW.providerKeys().filter((k) => window.SRW.providerInfo(k).enabled !== false)
       .map((k) => ({ key: k, label: window.SRW.providerLabel(k) }));
 
-    container.appendChild(el('p', {
-      className: 'srw-hint',
-      textContent: 'Search a stash-box (StashDB, ThePornDB, ...) for a performer, studio, scene or movie you do not follow yet. '
-        + 'Titles and pictures open that provider\'s website (marked with its name and ↗); a scene you already have opens in your Stash. Adding a Performer/Studio puts it on the watchlist (the eye) or, with Settings > Watchlist source = Favorites, '
-        + 'stars it in Stash (the heart) -- the same way tagging or starring it in Stash directly would.',
-    }));
-
-    // Per-render UI state, not persisted -- same idea as the Releases
-    // page's own type/search filters.
+    // Per-render UI state, not persisted.
     let provider = 'stashdb';
-    let type = 'performers';
+    let type = 'performers'; // 'tags' = the scene search by tag
+    let shownMode = null; // 'provider|type' the results on the page belong to
+    let searchSeq = 0; // an answer that arrives after the choice changed is dropped
+    let shell = null; // the filter bar, built again when the choice or the results change
+    let shown = null; // {results, kind, list} of the results on the page
+    let status = ''; // result filter
+    let order = ''; // '' = as the provider sent them
 
-    const providerButtons = PROVIDERS.map((p) => el('button', {
-      className: 'srw-btn srw-btn-sm', textContent: p.label,
-      onClick: () => { provider = p.key; if (!hasMovies(provider) && type === 'movies') type = 'scenes'; if (!hasTagSearch(provider) && type === 'tags') type = 'scenes'; updateToggles(); },
-    }));
+    // The kinds are tabs, like Scenes | Movies on the other pages of Discover.
     const typeButtons = TYPES.map((t) => el('button', {
-      className: 'srw-btn srw-btn-sm', textContent: t.label,
+      type: 'button', className: 'srw-kind', textContent: t.label,
       onClick: () => { type = t.key === 'scenes' && type === 'tags' ? 'tags' : t.key; updateToggles(); },
     }));
 
     const tagSelection = { provider: 'stashdb' }; // tag ids belong to one provider: switching it empties the selection
     function updateToggles() {
-      providerButtons.forEach((btn, i) => btn.classList.toggle('srw-btn-primary', PROVIDERS[i].key === provider));
       typeButtons.forEach((btn, i) => {
         btn.hidden = TYPES[i].key === 'movies' && !hasMovies(provider);
-        btn.classList.toggle('srw-btn-primary', TYPES[i].key === type || (TYPES[i].key === 'scenes' && type === 'tags'));
+        btn.classList.toggle('active', TYPES[i].key === type || (TYPES[i].key === 'scenes' && type === 'tags'));
       });
-      // "By title" / "By tag" belongs to the scene search only
-      const sceneMode = type === 'scenes' || type === 'tags';
-      scenesModeBar.hidden = !(sceneMode && hasTagSearch(provider));
-      byTitleBtn.classList.toggle('srw-btn-primary', type === 'scenes');
-      byTagBtn.classList.toggle('srw-btn-primary', type === 'tags');
-      tagPanel.hidden = type !== 'tags';
       tagSceneArea.hidden = type !== 'tags';
-      if (tagSelection.provider !== provider) { tagSelection.provider = provider; selectedTags = []; renderSelectedTags(); tagSceneArea.innerHTML = ''; resultsArea.innerHTML = ''; }
-      fillTagPresets('');
-      termInput.placeholder = type === 'tags' ? 'Search for a tag…' : type === 'movies' ? 'Search movies by title…' : 'Search by name or title…';
+      if (tagSelection.provider !== provider) { tagSelection.provider = provider; selectedTags = []; }
+      const name = window.SRW.providerLabel(provider);
+      termInput.placeholder = type === 'tags' ? `Search ${name} tags…` : type === 'movies' ? `Search movies on ${name}…` : `Search ${type} on ${name}…`;
+      const mode = `${provider}|${type}`;
+      const changed = mode !== shownMode;
+      if (changed && shownMode !== null) {
+        searchSeq += 1; tagLoadSeq += 1; shown = null; status = ''; order = '';
+        resultsArea.innerHTML = ''; tagSceneArea.innerHTML = '';
+        activePreset = '';
+      }
+      shownMode = mode;
+      fillPresets();
+      drawBar();
+      if (changed && type === 'tags' && included().length) loadTagScenes();
     }
-    const byTitleBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'By title', onClick: () => { type = 'scenes'; updateToggles(); } });
-    const byTagBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'By tag', onClick: () => { type = 'tags'; updateToggles(); } });
-    const scenesModeBar = el('span', { className: 'srw-view-toggle' }, [byTitleBtn, byTagBtn]);
     const termInput = el('input', {
-      type: 'search', placeholder: 'Search by name or title…', className: 'srw-search-input',
+      type: 'search', className: 'srw-search-input', oninput: () => { if (shell) shell.refresh(); fillPresets(); },
     });
+    // Saved searches (v0.289.0): kind, source, search word or tags, status and order under one name; picking one runs it.
+    let presets = []; // [{name, provider, type, term, tags: [{id, name, exclude}], status, order}] -- without `type`: a tag preset from before
+    let activePreset = ''; // name of the one last run or saved
+    let pending = null; // {status, order} a preset wants for the results that are being loaded
+    let presetForm = null;
+    const presetSelect = el('select', { className: 'srw-filter-preset-select', title: 'Saved searches' });
+    const presetControl = el('span', { className: 'srw-filter-presets' }, [presetSelect]);
+    const searchBox = el('span', { className: 'srw-find-search' }, [
+      termInput,
+      window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-primary', onClick: () => runSearch() }),
+      presetControl,
+    ]);
+    const barSlot = el('div');
     const resultsArea = el('div', { className: 'srw-search-results' });
 
-    // Paginated client-side over whatever this search already fetched
-    // (up to 100 per search_${type}, see the client's own docstrings)
-    // -- reset on every new search, not on a page-only re-render.
     // 'favorites' | 'tag' -- decides the entity button's label; loaded
     // once per page visit, the backend decides the actual action anyway.
     let watchMode = 'favorites';
     let catalogOnWatch = 'off'; // Settings: off / ask / auto -- load the catalog of a newly watched StashDB entity
     const settingsReady = window.SRW.runOp('settings_get_all')
       .then((settings) => {
-        try { const parsed = JSON.parse((settings && settings.search_tag_presets) || '[]'); tagPresets = Array.isArray(parsed) ? parsed : []; } catch (e) { tagPresets = []; }
-        fillTagPresets('');
+        try { const parsed = JSON.parse((settings && settings.search_tag_presets) || '[]'); presets = Array.isArray(parsed) ? parsed : []; } catch (e) { presets = []; }
+        fillPresets();
         if (settings && settings.watchlist_source) watchMode = settings.watchlist_source; if (settings && settings.catalog_on_watch) catalogOnWatch = settings.catalog_on_watch;
       })
       .catch(() => {});
-    let currentResults = [];
-    let currentTotal = null;
-    let resultsPage = 1;
 
-    async function runSearch() {
+    async function runSearch(wanted = null) {
+      pending = wanted;
       const term = termInput.value.trim();
       if (!term) { resultsArea.innerHTML = ''; return; }
       resultsArea.innerHTML = '';
       const searching = el('p', { className: 'srw-hint' });
       window.SRW.setBusy(searching, 'Searching…');
       resultsArea.appendChild(searching);
+      const seq = ++searchSeq;
+      const asked = { provider, type };
       try {
-        if (type === 'tags') { await runTagSearch(term); return; }
+        if (type === 'tags') { await runTagSearch(term, seq); return; }
         const response = type === 'movies' ? await window.SRW.runOp('films_search_tpdb', { q: term, limit: 40 })
           : await window.SRW.runOp(`search_${type}`, { provider, term });
+        if (seq !== searchSeq) return;
         if (response && response.error) {
           resultsArea.innerHTML = '';
           resultsArea.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${response.error}` }));
@@ -154,9 +155,10 @@
         // request's own cutoff without `total` there'd be no way to
         // tell "here are all the matches" from "here are the first N
         // of many more").
-        renderResults(Array.isArray(response.results) ? response.results : [], response.total);
-        window.SRW.keepResult('lastsearch', { provider, type, term, response });
+        renderResults(Array.isArray(response.results) ? response.results : [], response.total, asked.type);
+        window.SRW.keepResult('lastsearch', { ...asked, term, response });
       } catch (e) {
+        if (seq !== searchSeq) return;
         resultsArea.innerHTML = '';
         resultsArea.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${e.message}` }));
       }
@@ -173,56 +175,105 @@
       b.textContent = (st === 'exclude' ? '− ' : '') + b.dataset.tagName;
     }
     const restyleTagPicks = () => document.querySelectorAll('.srw-search-tag-pick').forEach(styleTagPick);
-    let tagPresets = []; // [{name, provider, tags: [{id, name}]}]
     const tagSceneArea = el('div', { className: 'srw-search-tag-scenes' });
-    const selectedBar = el('span', { className: 'srw-filter-bar' });
-    const presetSelect = el('select', { className: 'srw-filter-preset-select' });
-    const presetDelete = el('button', { className: 'srw-btn srw-btn-sm', textContent: '×', title: 'Delete selected preset' });
-    const presetSave = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Save preset', title: 'Save the selected tags under a name' });
-    const tagPanel = el('div', { className: 'srw-search-tag-panel' }, [
-      el('div', { className: 'srw-filter-bar' }, [selectedBar, el('span', { className: 'srw-filter-presets' }, [presetSelect, presetDelete, presetSave])]),
-    ]);
-    const providerPresets = () => tagPresets.filter((p) => p.provider === provider);
 
-    function fillTagPresets(selectedName) {
-      const list = providerPresets();
+    const usable = () => presets.filter((p) => PROVIDERS.some((x) => x.key === p.provider));
+    const canSave = () => (type === 'tags' ? included().length > 0 : Boolean(termInput.value.trim()));
+    function fillPresets() {
+      if (presetForm) return;
       presetSelect.innerHTML = '';
-      presetSelect.appendChild(el('option', { value: '', textContent: list.length ? 'Presets…' : 'No presets' }));
-      list.forEach((p) => presetSelect.appendChild(el('option', { value: p.name, textContent: p.name })));
-      presetSelect.value = selectedName || '';
-      presetDelete.disabled = !presetSelect.value;
-      presetSave.disabled = !selectedTags.length;
-    }
-    async function persistTagPresets(next, selectedName) {
-      const result = await window.SRW.runOp('settings_set', { key: 'search_tag_presets', value: JSON.stringify(next) });
-      if (result && result.error) { window.SRW.notify('Presets', `Saving presets failed: ${result.error}`, 'error'); return; }
-      tagPresets = next;
-      fillTagPresets(selectedName);
-    }
-    function renderSelectedTags() {
-      selectedBar.innerHTML = '';
-      if (!selectedTags.length) {
-        selectedBar.appendChild(el('span', { className: 'srw-hint', textContent: 'No tag selected — search for tags and click them: once = must have it, twice = must not have it.' }));
-      } else {
-        selectedTags.forEach((t) => selectedBar.appendChild(el('span', { className: 'srw-view-toggle' }, [
-          el('button', {
-            className: `srw-btn srw-btn-sm ${t.exclude ? 'srw-btn-danger' : 'srw-btn-primary'}`, textContent: `${t.exclude ? '− ' : ''}${t.name}`,
-            title: t.exclude ? 'Scenes with this tag are left out — click to require it instead' : 'Scenes must have this tag — click to leave out scenes with it instead',
-            onClick: () => { t.exclude = !t.exclude; tagSelectionChanged(); },
-          }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: '×', title: 'Remove this tag',
-            onClick: () => { selectedTags = selectedTags.filter((x) => x.id !== t.id); tagSelectionChanged(); } }),
-        ])));
-        selectedBar.appendChild(el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Clear', onClick: () => { selectedTags = []; tagSelectionChanged(); } }));
+      presetSelect.appendChild(el('option', { value: '', textContent: activePreset ? `Preset: ${activePreset}` : 'Presets' }));
+      const list = usable();
+      if (list.length) {
+        presetSelect.appendChild(el('optgroup', { label: 'Search with' }, list.map((p, i) => el('option', {
+          value: `run:${i}`, textContent: p.provider === provider ? p.name : `${p.name} (${window.SRW.providerLabel(p.provider)})`,
+        }))));
       }
-      presetSave.disabled = !selectedTags.length;
+      const save = el('option', { value: 'save', textContent: 'Save current search…' });
+      save.disabled = !canSave();
+      const manage = [save];
+      if (presets.some((p) => p.name === activePreset && p.provider === provider)) manage.push(el('option', { value: 'delete', textContent: `Delete “${activePreset}”…` }));
+      presetSelect.appendChild(el('optgroup', { label: 'Manage' }, manage));
+      presetSelect.value = ''; // picking the same preset again runs it again
+    }
+    async function persistPresets(next, name) {
+      const result = await window.SRW.runOp('settings_set', { key: 'search_tag_presets', value: JSON.stringify(next) });
+      if (result && result.error) { window.SRW.notify('Presets', `Saving presets failed: ${result.error}`, 'error'); return false; }
+      presets = next;
+      activePreset = name;
+      return true;
+    }
+    function applyPreset(p) {
+      searchSeq += 1; tagLoadSeq += 1; shown = null; status = ''; order = '';
+      resultsArea.innerHTML = ''; tagSceneArea.innerHTML = '';
+      provider = p.provider;
+      type = p.type || 'tags';
+      tagSelection.provider = provider;
+      selectedTags = (p.tags || []).map((t) => ({ id: t.id, name: t.name, exclude: !!t.exclude }));
+      termInput.value = p.term || '';
+      shownMode = `${provider}|${type}`; // the loading below is ours: updateToggles() must not start a second one
+      activePreset = p.name;
+      updateToggles();
+      const wanted = { status: p.status || '', order: p.order || '' };
+      if (type === 'tags') loadTagScenes(wanted);
+      else runSearch(wanted);
+    }
+    function openPresetForm() {
+      const nameInput = el('input', { type: 'text', placeholder: 'Preset name', value: activePreset, className: 'srw-filter-preset-name' });
+      const close = () => { presetForm.remove(); presetForm = null; presetSelect.style.display = ''; fillPresets(); };
+      const doSave = async () => {
+        const name = nameInput.value.trim();
+        if (!name || !canSave()) return;
+        const dated = type === 'scenes' || type === 'tags' || type === 'movies';
+        const saved = {
+          name, provider, type, status, order: order || (dated ? 'date_desc' : ''), // saved searches are mostly about what is new
+          term: type === 'tags' ? '' : termInput.value.trim(),
+          tags: type === 'tags' ? selectedTags.map((t) => ({ id: t.id, name: t.name, exclude: !!t.exclude })) : [],
+        };
+        const next = presets.filter((p) => !(p.provider === provider && p.name === name));
+        next.push(saved);
+        next.sort((a, b) => a.name.localeCompare(b.name));
+        if (!await persistPresets(next, name)) return;
+        order = saved.order;
+        close();
+        drawBar(); applyResultFilters();
+      };
+      nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); if (e.key === 'Escape') close(); });
+      presetForm = el('span', { className: 'srw-inline-confirm' }, [
+        nameInput,
+        el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Save', onClick: doSave }),
+        el('button', { type: 'button', className: 'srw-btn', textContent: 'Cancel', onClick: close }),
+      ]);
+      presetSelect.style.display = 'none';
+      presetControl.appendChild(presetForm);
+      nameInput.focus();
+    }
+    presetSelect.addEventListener('change', () => {
+      const chosen = presetSelect.value;
+      presetSelect.value = '';
+      if (chosen === 'save') openPresetForm();
+      else if (chosen === 'delete') {
+        const name = activePreset;
+        const of = provider;
+        window.SRW.confirmInline(presetSelect, `Delete preset "${name}"?`, async () => {
+          presetSelect.style.display = '';
+          await persistPresets(presets.filter((p) => !(p.provider === of && p.name === name)), '');
+          fillPresets();
+        }, { danger: true });
+      } else if (chosen.startsWith('run:')) applyPreset(usable()[Number(chosen.slice(4))]);
+    });
+    function renderSelectedTags() {
+      fillPresets();
+      if (shell) shell.refresh();
     }
     let tagLoadSeq = 0;
-    async function loadTagScenes() {
+    async function loadTagScenes(wanted = null) {
+      pending = wanted;
       const seq = ++tagLoadSeq; // a slow answer of an earlier selection must not overwrite a newer one
       tagSceneArea.innerHTML = '';
+      shown = null; status = ''; order = '';
+      drawBar();
       if (!included().length) {
-        currentResults = [];
         if (selectedTags.length) tagSceneArea.appendChild(el('p', { className: 'srw-hint', textContent: 'Select at least one tag a scene must have — excluded tags alone cannot be searched.' }));
         return;
       }
@@ -232,7 +283,7 @@
         const r = await window.SRW.runOp('search_scenes_by_tag', { provider, tag_ids: included().map((t) => t.id), exclude_ids: selectedTags.filter((t) => t.exclude).map((t) => t.id) });
         if (seq !== tagLoadSeq) return;
         if (r && r.error) { tagSceneArea.innerHTML = ''; tagSceneArea.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${r.error}` })); return; }
-        renderResults(Array.isArray(r.results) ? r.results : [], r.total); // the shared result state and paging, drawn into tagSceneArea
+        renderResults(Array.isArray(r.results) ? r.results : [], r.total, 'tags'); // drawn into tagSceneArea
       } catch (e) {
         if (seq !== tagLoadSeq) return;
         tagSceneArea.innerHTML = ''; tagSceneArea.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${e.message}` }));
@@ -240,47 +291,12 @@
     }
     function tagSelectionChanged() {
       renderSelectedTags();
-    updateToggles(); // after the term input and the tag panel exist (it sets the placeholder and shows/hides the panel)
       restyleTagPicks();
-      fillTagPresets('');
       loadTagScenes();
     }
-    presetSelect.addEventListener('change', () => {
-      presetDelete.disabled = !presetSelect.value;
-      const preset = providerPresets().find((p) => p.name === presetSelect.value);
-      if (preset) { selectedTags = preset.tags.map((t) => ({ id: t.id, name: t.name, exclude: !!t.exclude })); renderSelectedTags(); restyleTagPicks(); loadTagScenes(); }
-    });
-    presetDelete.addEventListener('click', () => {
-      const name = presetSelect.value;
-      if (!name) return;
-      window.SRW.confirmInline(presetDelete, `Delete preset "${name}"?`,
-        () => persistTagPresets(tagPresets.filter((p) => !(p.provider === provider && p.name === name)), ''), { danger: true });
-    });
-    presetSave.addEventListener('click', () => {
-      presetSave.style.display = 'none';
-      const nameInput = el('input', { type: 'text', placeholder: 'Preset name', value: presetSelect.value, className: 'srw-filter-preset-name' });
-      const close = () => { form.remove(); presetSave.style.display = ''; };
-      const doSave = async () => {
-        const name = nameInput.value.trim();
-        if (!name || !selectedTags.length) return;
-        const next = tagPresets.filter((p) => !(p.provider === provider && p.name === name));
-        next.push({ name, provider, tags: selectedTags.map((t) => ({ id: t.id, name: t.name, exclude: !!t.exclude })) });
-        next.sort((a, b) => a.name.localeCompare(b.name));
-        await persistTagPresets(next, name);
-        close();
-      };
-      nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') doSave(); if (e.key === 'Escape') close(); });
-      const form = el('span', { className: 'srw-inline-confirm' }, [
-        nameInput,
-        el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Save', onClick: doSave }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Cancel', onClick: close }),
-      ]);
-      presetSave.after(form);
-      nameInput.focus();
-    });
-
-    async function runTagSearch(term) {
+    async function runTagSearch(term, seq) {
       const response = await window.SRW.runOp('search_tags', { provider, term });
+      if (seq !== searchSeq) return;
       resultsArea.innerHTML = '';
       if (response && response.error) {
         resultsArea.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${response.error}` }));
@@ -306,70 +322,171 @@
     }
     termInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
-    container.appendChild(el('div', { className: 'srw-filter-bar' }, [
-      el('span', { className: 'srw-view-toggle' }, providerButtons),
-      el('span', { className: 'srw-view-toggle' }, typeButtons),
-      scenesModeBar,
-    ]));
-    container.appendChild(el('div', { className: 'srw-toolbar' }, [
-      termInput,
-      el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Search', onClick: runSearch }),
-    ]));
-    container.appendChild(tagPanel);
-    container.appendChild(resultsArea);
-    container.appendChild(tagSceneArea);
-    renderSelectedTags();
-
-    function renderResults(results, total) {
-      currentResults = results;
-      currentTotal = total;
-      resultsPage = 1;
-      renderResultsPage();
+    // ---- the one filter bar of the page, as on the other lists: search field, "Filters", the active choices as chips, eraser ----
+    const STATUS_OPTIONS = {
+      scenes: [['', 'All statuses'], ['new', 'Not on a list'], ['sent_to_whisparr', 'On wishlist'], ['in_library', 'In library'], ['import_failed', 'Import failed'], ['dismissed', 'Dismissed']],
+      movies: [['', 'All statuses'], ['new', 'Not on a list'], ['sent_to_whisparr', 'On film wishlist']],
+    };
+    const statusOf = (x, kind) => {
+      if (kind === 'movies') return x.on_list ? 'sent_to_whisparr' : 'new';
+      return x.release_status === 'imported' ? 'in_library' : (x.release_status || 'new');
+    };
+    const studioOf = (x) => (x.studio || {}).name || x.studio_name || '';
+    const dateOf = (x) => String(x.date || x.year || '');
+    const byText = (get) => (a, b) => get(a).localeCompare(get(b), undefined, { sensitivity: 'base' });
+    const SORTS = {
+      date_desc: ['Newest first', (a, b) => dateOf(b).localeCompare(dateOf(a))],
+      date_asc: ['Oldest first', (a, b) => dateOf(a).localeCompare(dateOf(b))],
+      title: ['By title', byText((x) => x.title || x.name || '')],
+      studio: ['By studio', byText(studioOf)],
+      name: ['By name', byText((x) => x.name || '')],
+    };
+    const applyResultFilters = () => { if (shell) shell.refresh(); if (shown && shown.list) shown.list.reset(); };
+    const barKey = {}; // keeps "Filters open" while the bar is built again
+    function drawBar() {
+      const sceneMode = type === 'scenes' || type === 'tags';
+      const statuses = shown ? STATUS_OPTIONS[shown.kind] : null;
+      const sorts = shown && (shown.kind === 'scenes' || shown.kind === 'movies') ? ['date_desc', 'date_asc', 'title', 'studio'] : ['name'];
+      const clusters = [
+        { label: 'Source', nodes: [window.SRW.buildSelect(PROVIDERS, () => provider, (v) => {
+          provider = v;
+          if (!hasMovies(provider) && type === 'movies') type = 'scenes';
+          if (!hasTagSearch(provider) && type === 'tags') type = 'scenes';
+          updateToggles();
+        }, 'The stash-box that is searched')] },
+        { label: 'Search by', nodes: sceneMode && hasTagSearch(provider) ? [window.SRW.buildSelect(
+          [{ key: 'scenes', label: 'Title' }, { key: 'tags', label: 'Tag' }], () => type, (v) => { type = v; updateToggles(); }, 'Scenes by their title or by their tags')] : [] },
+        { label: 'Results', nodes: shown ? [
+          statuses ? window.SRW.buildSelect(statuses.map(([key, label]) => ({ key, label })), () => status, (v) => { status = v; applyResultFilters(); }, 'What this program or Stash already has') : null,
+          window.SRW.buildSelect([{ key: '', label: 'Order as found' }, ...sorts.map((key) => ({ key, label: SORTS[key][0] }))], () => order, (v) => { order = v; applyResultFilters(); }, 'Order of the results'),
+        ] : [] },
+      ];
+      const describe = () => {
+        const chips = [];
+        if (type === 'tags') {
+          selectedTags.forEach((t) => chips.push({
+            label: `${t.exclude ? '− ' : ''}${t.name}`,
+            title: t.exclude ? 'Scenes with this tag are left out — click to require it instead' : 'Scenes must have this tag — click to leave out scenes with it instead',
+            toggle: () => { t.exclude = !t.exclude; tagSelectionChanged(); },
+            clear: () => { selectedTags = selectedTags.filter((x) => x.id !== t.id); tagSelectionChanged(); },
+          }));
+        }
+        if (status && statuses) chips.push({ label: statuses.find((o) => o[0] === status)[1], clear: () => { status = ''; drawBar(); applyResultFilters(); } });
+        return chips;
+      };
+      shell = window.SRW.buildFilterShell({
+        key: barKey, storeKey: 'filters:find', search: searchBox, clusters, describe,
+        hasText: () => Boolean(termInput.value.trim()),
+        onClear: () => {
+          searchSeq += 1; tagLoadSeq += 1; shown = null; status = ''; order = ''; selectedTags = []; termInput.value = '';
+          resultsArea.innerHTML = ''; tagSceneArea.innerHTML = '';
+          window.SRW.forgetResult('lastsearch');
+          activePreset = ''; fillPresets();
+          drawBar();
+        },
+      });
+      barSlot.replaceChildren(shell.node);
     }
 
-    // Same Prev/Next/"Page X of Y" pager as the Watchlist page's own
-    // (stash-release-manager-settings.js's buildPager()) -- deliberately
-    // not that same function reused directly (this file has no
-    // dependency on settings.js loading first/at all), just the same
-    // markup/classes so it looks and behaves identically.
-    function buildPager(currentPage, totalPages) {
-      return window.SRW.buildPager({ page: currentPage, totalPages, total: currentResults.length, perPage: PAGE_SIZE, onPage: (n) => { resultsPage = n; renderResultsPage(); } });
-    }
+    // "Add" / "Add + search" of the ticked scenes, one after the other (every call goes through Stash).
+    const addActions = (selection, after) => [false, true].map((search) => ({
+      label: (n) => (search ? `Add + search ${n}` : `Add ${n}`),
+      icon: search ? ['faPlus', 'faMagnifyingGlass'] : 'faPlus',
+      primary: search,
+      title: search ? 'Put the selected scenes on the wishlist and search the indexers right now'
+        : 'Put the selected scenes on the wishlist without searching now -- the scheduled search finds them later',
+      accepts: (x) => !x.release_status,
+      run: (items, btn) => window.SRW.confirmInline(btn,
+        `Add ${items.length} scene(s) to your wishlist${search ? ' and search for them now' : '? The scheduled search finds them later'}${search ? '?' : '.'} They are sent one at a time, which can take a while.`,
+        async () => {
+          btn.style.display = '';
+          btn.disabled = true;
+          const failures = [];
+          let added = 0;
+          for (let i = 0; i < items.length; i++) {
+            const scene = items[i];
+            btn.textContent = `Sending... (${i + 1}/${items.length})`;
+            try {
+              const r = await window.SRW.runOp('search_handoff_scene', { provider, scene, ...(search ? {} : { search: false }) });
+              if (r.error) { failures.push(`${scene.title || scene.id}: ${r.error}`); continue; }
+              if (r.stash_scene_id) scene.stash_scene_id = r.stash_scene_id;
+              scene.release_status = r.already_in_library ? 'in_library' : 'sent_to_whisparr';
+              selection.delete(scene.id);
+              added += 1;
+            } catch (err) { failures.push(`${scene.title || scene.id}: ${err.message}`); }
+          }
+          if (added) window.SRW.notify(`Added ${added} scene(s) to the wishlist`, '', 'success');
+          if (failures.length) window.SRW.notify(`${failures.length} of ${items.length} scene(s) failed`, failures.join('\n'), 'error');
+          after();
+        }),
+    }));
 
-    function renderResultsPage() {
-      const out = type === 'tags' ? tagSceneArea : resultsArea; // below the tag selection in tag mode
+    function renderResults(results, total, kind) {
+      const out = kind === 'tags' ? tagSceneArea : resultsArea; // tag mode: below the found tags
       out.innerHTML = '';
-      if (!currentResults.length) {
+      const look = kind === 'tags' ? 'scenes' : kind;
+      status = (pending && pending.status) || ''; order = (pending && pending.order) || '';
+      pending = null;
+      shown = results.length ? { results, kind: look, list: null } : null;
+      drawBar();
+      if (!results.length) {
         out.appendChild(el('p', { className: 'srw-hint', textContent: 'No results.' }));
         return;
       }
-      // `total` is null when the provider itself doesn't report one
-      // (StashDB's studio search has no count at all -- see
-      // stashdb_client.py's search_studios() docstring) -- shown as a
-      // plain count in that case, since "more may exist" can't be said
-      // with any actual confidence either way.
-      if (currentTotal != null && currentTotal > currentResults.length) {
+      // `total` is null when the provider itself doesn't report one (StashDB's studio search has no count).
+      if (total != null && total > results.length) {
         out.appendChild(el('p', {
           className: 'srw-callout',
-          textContent: type === 'tags'
-            ? `Showing the newest ${currentResults.length} of ${currentTotal} scenes with ${included().length > 1 ? 'these tags' : 'this tag'}.`
-            : `Showing ${currentResults.length} of ${currentTotal} matches — try a more specific `
-              + 'search term to find one further down the list (this provider doesn’t rank results by '
-              + 'relevance to your search).',
+          textContent: kind === 'tags'
+            ? `Showing the newest ${results.length} of ${total} scenes with ${included().length > 1 ? 'these tags' : 'this tag'}.`
+            : `Showing ${results.length} of ${total} matches — try a more specific search term to find one further down the list (this provider doesn’t rank results by relevance to your search).`,
         }));
-      } else {
-        out.appendChild(el('p', { className: 'srw-hint', textContent: `${currentResults.length} result(s).` }));
       }
-      const totalPages = Math.max(1, Math.ceil(currentResults.length / PAGE_SIZE));
-      resultsPage = Math.min(Math.max(resultsPage, 1), totalPages);
-      const pageItems = currentResults.slice((resultsPage - 1) * PAGE_SIZE, resultsPage * PAGE_SIZE);
-      const grid = el('div', { className: 'srw-search-grid' });
-      pageItems.forEach((r) => grid.appendChild(
-        type === 'movies' ? buildMovieCard(r) : type === 'scenes' || type === 'tags' ? buildSceneCard(r) : buildEntityCard(r, type === 'performers' ? 'performer' : 'studio'),
-      ));
-      if (totalPages > 1) out.appendChild(buildPager(resultsPage, totalPages)); // top and bottom, like Stash's own lists
-      out.appendChild(grid);
-      if (totalPages > 1) out.appendChild(buildPager(resultsPage, totalPages));
+      const matching = () => {
+        let items = status ? results.filter((x) => statusOf(x, look) === status) : results;
+        if (order) items = [...items].sort(SORTS[order][1]);
+        return items;
+      };
+      let pageRows = [];
+      let list = null;
+      let bulk = null;
+      if (look === 'scenes') {
+        const ticked = new Map();
+        const selection = {
+          has: (k) => ticked.has(k), add: (k, item) => ticked.set(k, item), delete: (k) => ticked.delete(k), clear: () => ticked.clear(),
+          items: () => [...ticked.values()], get size() { return ticked.size; },
+        };
+        const addable = (rows) => rows.filter((x) => !x.release_status);
+        bulk = window.SRW.buildBulkDismissBar({
+          noDismiss: true, selection, keyOf: (x) => x.id, pick: (x) => x,
+          getPage: () => addable(pageRows), getTotal: () => addable(matching()).length, loadAll: async () => addable(matching()),
+          onDone: () => {}, redraw: () => list.reload(),
+          extraActions: addActions(selection, () => { bulk.update(); list.reload(); }),
+        });
+        bulk.selection = selection;
+      }
+      const card = (r) => {
+        if (look === 'movies') return buildMovieCard(r);
+        if (look !== 'scenes') return buildEntityCard(r, look === 'performers' ? 'performer' : 'studio');
+        const node = buildSceneCard(r, () => { bulk.selection.delete(r.id); bulk.update(); });
+        if (!r.release_status) node.prepend(bulk.checkbox(r));
+        return node;
+      };
+      list = window.SRW.buildFilteredPagedList({
+        perPage: PAGE_SIZE,
+        bulkBar: bulk && bulk.node,
+        emptyText: 'Nothing matches the current filter.',
+        fetchPage: async (f, page, perPage) => {
+          const items = matching();
+          pageRows = items.slice((page - 1) * perPage, page * perPage);
+          return { total: items.length, items: pageRows };
+        },
+        onTotal: (n) => { if (!n) pageRows = []; if (bulk) bulk.update(); },
+        renderItems: (items) => el('div', { className: 'srw-search-grid' }, items.map(card)),
+      });
+      shown.list = list;
+      out.appendChild(list.node);
+      list.reset();
     }
 
     // Same box for every card (v0.205.2): a missing or broken image becomes a grey placeholder of the same size, so the text and the
@@ -405,7 +522,7 @@
       if (cast) card.appendChild(el('p', { className: 'srw-hint', textContent: cast + ((m.performers || []).length > 8 ? ', …' : '') }));
       const status = el('span', { className: 'srw-key-status' });
       const footer = cardFooter();
-      const onList = () => { footer.replaceChildren(el('span', { className: 'srw-unverified-badge', textContent: 'on film wishlist' })); };
+      const onList = () => { m.on_list = true; footer.replaceChildren(el('span', { className: 'srw-unverified-badge', textContent: 'on film wishlist' })); };
       if (m.on_list) { onList(); card.appendChild(footer); return card; }
       const btn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Add to film wishlist', title: 'Put the movie on the Films wishlist' });
       btn.addEventListener('click', () => window.SRW.confirmInline(btn, `Add "${m.title}" to the film wishlist?`, async () => {
@@ -449,9 +566,9 @@
       const removeBtn = window.SRW.iconButton('button', wk.remove, wk.removeLabel, {
         title: `${wk.removeLabel}: clears ${tagMode ? 'the watchlist tag' : 'the favorite star'} in Stash; nothing is deleted`, hidden: true,
       });
-      const paintWatch = (watched) => { addBtn.hidden = watched; onList.hidden = !watched; removeBtn.hidden = !watched; };
+      const paintWatch = (watched) => { entity.watched = watched; addBtn.hidden = watched; onList.hidden = !watched; removeBtn.hidden = !watched; };
       const ask = { provider, entity_type: entityType, stashdb_id: entity.id, name: entity.name };
-      queueEntityState(async () => {
+      if (entity.watched !== undefined) { paintWatch(entity.watched); addBtn.disabled = false; } else queueEntityState(async () => {
         try {
           const st = await window.SRW.runOp('search_entity_state', ask);
           if (st && !st.error) { paintWatch(Boolean(st.watched)); addBtn.disabled = false; return; }
@@ -515,7 +632,7 @@
     // what fits it: Add / Add + search, or Search now / Dismiss for a scene on the wishlist, or Restore for a dismissed one.
     const STATE_LABEL = { sent_to_whisparr: 'On Wishlist', in_library: 'In library', imported: 'Imported', import_failed: 'Import failed', dismissed: 'Dismissed' };
 
-    function buildSceneCard(scene) {
+    function buildSceneCard(scene, onAdded = null) {
       const card = el('div', { className: 'srw-search-card' });
       const imageLink = linked(cardImage(scene.image_url, true, false, { kind: 'scene', id: scene.id }), scene.source_url); // scenes are landscape (3/2), people and studios portrait (2/3)
       card.appendChild(imageLink);
@@ -551,7 +668,7 @@
           status.textContent = ` error: ${err.message}`;
         }
       };
-      const button = (text, cls, titleText, onClick) => el('button', { className: cls.startsWith('btn ') ? cls : `srw-btn ${cls}`.trim(), textContent: text, title: titleText, onClick });
+      const button = (text, cls, titleText, onClick) => el('button', { className: cls.startsWith('btn ') ? cls : `srw-btn ${cls}`.trim(), textContent: text, title: titleText, ...(onClick ? { onClick } : {}) });
       const confirmed = (text, cls, titleText, question, run) => {
         const b = button(text, cls, titleText);
         b.addEventListener('click', () => window.SRW.confirmInline(b, question, run));
@@ -559,7 +676,11 @@
       };
 
       function setState(next) {
+        const changed = next !== state;
         state = next;
+        scene.release_status = next;
+        const tick = card.querySelector('.srw-row-select');
+        if (changed && next && tick) { tick.remove(); if (onAdded) onAdded(); }
         Object.keys(STATE_LABEL).forEach((k) => card.classList.toggle(`srw-search-card-state-${k}`, k === state));
         // A scene Stash has: image and title open it in your Stash (otherwise the provider's page).
         [imageLink, titleLink].forEach((a) => {
@@ -620,6 +741,12 @@
       return card;
     }
 
+    container.appendChild(el('div', { className: 'srw-kind-switch' }, typeButtons));
+    container.appendChild(barSlot);
+    container.appendChild(resultsArea);
+    container.appendChild(tagSceneArea);
+    updateToggles(); // marks the tab and builds the bar
+
     // The last search (not a tag search) is shown again after a reload or when the page is opened again (v0.240.12); a new search replaces it.
     await settingsReady; // the cards of a restored search need the watchlist source
     const lastSearch = window.SRW.recallResult('lastsearch', 24 * 3600000);
@@ -627,7 +754,7 @@
       const v = lastSearch.value;
       provider = v.provider; type = v.type; termInput.value = v.term || '';
       updateToggles();
-      renderResults(Array.isArray(v.response.results) ? v.response.results : [], v.response.total);
+      renderResults(Array.isArray(v.response.results) ? v.response.results : [], v.response.total, type);
       resultsArea.prepend(window.SRW.keptNote(lastSearch.at));
     }
     // "Find ..." from Home / the jump-to palette (UI v2): /discover/find?q=<name> searches for that name at once.

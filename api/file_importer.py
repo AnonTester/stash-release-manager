@@ -1055,6 +1055,7 @@ def _finalize_verification(db, stash_client, provider_client, provider, stash_id
         if found_title:
             detail += f" (Stash identifies it as {found_title!r})"
         release_repo.set_import_error_for_scene(db, provider, stash_id, "fingerprint_mismatch", detail)
+        heal_pending_path(db, stash_client, {"provider": provider, "scene_stashdb_id": stash_id, "pending_import_path": path})  # records the file id
         try:
             found = identify_wrong_file(db, stash_client, provider_client, provider, stash_id, path)
             if found:
@@ -1108,6 +1109,45 @@ def stored_found(row):
     except ValueError:
         return None
     return found if isinstance(found, dict) and found.get("id") else None
+
+
+GONE_FROM_STASH = ("Stash no longer lists the downloaded file where it was put, and it is not found by its Stash file id either "
+                   "(removed in Stash, or moved before it was ever recorded): use \"Check again\" -- or discard the download")
+
+
+def heal_pending_path(db, stash_client, row):
+    """`row` with `pending_import_path` as the file is in Stash NOW (v0.285.0). The path is recorded at the import; a rename plugin (renamerOnUpdate)
+    moves the file the moment the scene is saved -- also when the user edits the scene in Stash to check the download -- and every action on the
+    failed import then looked for a file that was no longer there. The Stash file id does not change: it is recorded the first time the file is
+    found and followed from then on. The row in the database is updated too. A row Stash cannot find at all is returned as it is."""
+    path = row.get("pending_import_path")
+    if not path:
+        return row
+    file_id = row.get("pending_import_file_id")
+    try:
+        scene = stash_client.find_scene_by_path(path)
+        file = next((f for f in (scene or {}).get("files", []) if f["path"] == path), None)
+        if file is None and file_id:
+            hit = stash_client.scene_of_file_id(file_id)
+            if hit and hit.get("file"):
+                file = hit["file"]
+        if file is not None and file.get("id") and (file["path"] != path or str(file["id"]) != str(file_id)):
+            if file["path"] != path:
+                history.scene("info", "import", "The file of the failed import was moved by another plugin; followed it by its Stash file id",
+                              row["provider"], row["scene_stashdb_id"], details={"was": path, "now": file["path"]})
+            release_repo.set_pending_import_file(db, row["provider"], row["scene_stashdb_id"], file["path"], file["id"])
+            row = {**row, "pending_import_path": file["path"], "pending_import_file_id": str(file["id"])}
+    except Exception:
+        logger.exception("could not look up the file of the failed import (%s)", path)
+    return row
+
+
+def failed_import_row(db, stash_client, provider, stash_id, upgrade=None):
+    """The 'fingerprint_mismatch' row of a scene with its file followed (heal_pending_path), or None. `upgrade`: True = only a failed UPGRADE download."""
+    row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
+                if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")
+                and (upgrade is None or bool(r.get("upgrade_of")) == upgrade)), None)
+    return heal_pending_path(db, stash_client, row) if row else None
 
 
 def _known_release_match(db, provider, stash_id, fps):
@@ -1265,8 +1305,7 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
     Not for upgrade-list scenes or scenes that already have a file. `allow_name`: also a scene only the release NAME points to (v0.273.0, "Other video, keep
     file": the user's own click decides). Returns {"ok", "scene", "title", "organized"} or {"error"}."""
     with _finalize_lock:
-        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        row = failed_import_row(db, stash_client, provider, stash_id)
         if row is None:
             return {"error": "no failed import with a recorded file for this release"}
         found = stored_found(row)
@@ -1281,7 +1320,7 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
             return {"error": f"the library already has this exact file ({twin['path']}, scene {twin['title']!r}): the download is a duplicate -- use \"Fix wrong download\" / remove it instead"}
         scene = _scene_of_file(stash_client, path)
         if scene is None:
-            return {"error": "Stash has no scene for this file (any more)"}
+            return {"error": GONE_FROM_STASH}
         provider_client = _provider_client(provider, stashdb_client, get_provider_client)
         endpoint = _provider_endpoint(provider, stash_client, provider_client)
         other_list = _list_of_scene(db, provider, other)
@@ -1343,8 +1382,7 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
     blocklisted for this scene, and this scene is searched again. A video nobody knows (or a found scene that cannot take the file): the file stays
     named after what the user entered in Stash. Nothing is deleted from the library. Returns {"ok", ...} or {"error"} (then nothing was changed)."""
     with _finalize_lock:
-        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        row = failed_import_row(db, stash_client, provider, stash_id)
     if row is None:
         return {"error": "no failed import with a recorded file for this release"}
     path = row["pending_import_path"]
@@ -1362,13 +1400,13 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
             return {**placed, "placed": True}
         refused = placed["error"]
     with _finalize_lock:
-        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        row = failed_import_row(db, stash_client, provider, stash_id)
         if row is None:
             return {"error": refused or "no failed import with a recorded file for this release"}
+        path = row["pending_import_path"]  # as the file is now (failed_import_row follows it by its Stash file id)
         scene = _scene_of_file(stash_client, path)
         if scene is None:
-            return {"error": "Stash has no scene for this file (any more)"}
+            return {"error": GONE_FROM_STASH}
         if any(s.get("stash_id") == stash_id for s in scene.get("stash_ids") or []):
             return {"error": "the Stash scene carries this release's own id -- use \"File is correct\", or remove the id in Stash first"}
         twin = duplicate_of(stash_client, path)
@@ -1376,8 +1414,9 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
             return {"error": f"the library already has this exact file ({twin['path']}): use \"Fix wrong download\" instead"}
         moved = move_by_own_data_hook(scene["id"], path, row.get("studio_name"))
         if moved.get("error"):
-            return {"error": (f"The file looks like {scene_ref(found)}, but it cannot be used for that scene ({refused}). " if found and refused else
-                              "No scene is known for this file. ") + moved["error"]}
+            # one thing per sentence: that the file is a known scene which could not take it is one fact, why it cannot be named is another
+            return {"error": (f"The file looks like {scene_ref(found)}, but it cannot be used for that scene ({refused}). " if found and refused else "")
+                    + moved["error"]}
         # the scan after the move is not waited for: the hashes are still found under the old path
         if not stored_found(row):
             known_release.record(db, stash_client, provider, stash_id, path, row.get("grabbed_title"), "wrong", _grab_info_of(db, provider, stash_id))
@@ -1393,11 +1432,12 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
         release_repo.forget_search_outcome(db, provider, stash_id)
         import upgrades
         status = "upgrade_wanted" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "sent_to_whisparr"
-        history.scene("info", "wishlist", "Other video, file kept: download blocklisted, "
-                      + ("the upgrade is wanted again" if status == "upgrade_wanted" else "back on the wishlist"),
+        history.scene("info", "wishlist", "Other video, file kept" + (" (named by another renamer plugin)" if moved.get("left_to_renamer") else "")
+                      + ": download blocklisted, " + ("the upgrade is wanted again" if status == "upgrade_wanted" else "back on the wishlist"),
                       provider, stash_id, details={"stash_scene": scene["id"], "old": path, "new": moved["new_path"]})
         _trigger_generate(stash_client, scene["id"])
-    return {"ok": True, "scene": scene["id"], "new_path": moved["new_path"], "blocklisted_title": title, "status": status}
+    return {"ok": True, "scene": scene["id"], "new_path": moved["new_path"], "blocklisted_title": title, "status": status,
+            "left_to_renamer": moved.get("left_to_renamer") or [], "identified": bool(found)}
 
 
 def _reject_same_candidate(db, title, except_scene):
@@ -1427,14 +1467,13 @@ def confirm_mismatched_file(db, stash_client, stashdb_client, provider, stash_id
     if submit and provider != "stashdb":
         return {"error": "fingerprints can only be submitted to StashDB (this release comes from another provider)"}
     with _finalize_lock:
-        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        row = failed_import_row(db, stash_client, provider, stash_id)
         if row is None:
             return {"error": "no failed import with a recorded file for this release"}
         path = row["pending_import_path"]
         scene = stash_client.find_scene_by_path(path)
         if scene is None:
-            return {"error": "Stash has no scene for this file (any more)"}
+            return {"error": GONE_FROM_STASH}
         if row.get("upgrade_of"):
             return _confirm_upgrade(db, stash_client, provider, stash_id, row["upgrade_of"], path, scene, submit)
         provider_client = _provider_client(provider, stashdb_client, get_provider_client)
@@ -1466,11 +1505,94 @@ def confirm_mismatched_file(db, stash_client, stashdb_client, provider, stash_id
         return result
 
 
+def _clock(seconds):
+    seconds = int(round(seconds or 0))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _failed_verdict(found, check, local, downloaded):
+    """ONE short sentence for a failed import (v0.285.0): what the downloaded file is, and its tone ('bad' = a different video, 'warn' = a copy,
+    'info' = unknown / probably the same video in an encode nobody registered). `check` is the stored lookup, `found` the scene it found."""
+    if found and found.get("duplicate_of"):
+        text, tone = f"A copy of a file you already have ({found['duplicate_of'].get('title') or found['duplicate_of'].get('path')}).", "warn"
+    elif found and found.get("source") == "name":
+        text, tone = f"The release name looks like {scene_ref(found)}; the file's hashes do not confirm it.", "warn"
+    elif found:
+        where = {"wishlist": " -- on your wishlist", "upgrade": " -- on your upgrade list"}.get(found.get("list"), "")
+        text, tone = f"A different video: {scene_ref(found)}{where}.", "bad"
+    elif check and check.get("checked"):
+        text = "No other scene is known for this file."
+        if check.get("name_fits") is True:
+            text += " The release name fits the wanted scene: probably an encode nobody has registered."
+        elif check.get("name_fits") is False:
+            text += " The release name does not fit the wanted scene either."
+        tone = "info"
+    else:
+        text, tone = "It is not known yet which scene this file is.", "info"
+    mine, theirs = (local or {}).get("file") or {}, (downloaded or {}).get("file") or {}
+    if mine.get("duration") and theirs.get("duration") and mine["duration"] - theirs["duration"] > 30:
+        text += f" The download is {_clock(mine['duration'] - theirs['duration'])} min shorter than your file."
+    return {"text": text, "tone": tone}
+
+
+def wrong_file_view(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None):
+    """Everything the compare dialog of an Import-failed row shows (v0.285.0): `downloaded` (the Stash scene made from the download, as a card),
+    `local` (the scene already in the library -- the file an upgrade would replace, or the scene that carries this provider id -- or None),
+    `found` (the scene the file really is, with its performers) and a one-sentence `verdict`. Returns {...} or {"error"}."""
+    row = failed_import_row(db, stash_client, provider, stash_id)
+    if row is None:
+        return {"error": "no failed import with a recorded file for this release"}
+    scene = stash_client.find_scene_by_path(row["pending_import_path"])
+    if scene is None:
+        return {"error": GONE_FROM_STASH}
+    downloaded = stash_client.scene_card(scene["id"])
+    if downloaded is not None:
+        downloaded["release_name"] = row.get("grabbed_title") or ""
+    provider_client = _provider_client(provider, stashdb_client, get_provider_client)
+    local = None
+    try:
+        if row.get("upgrade_of"):
+            old = stash_client.find_scene_by_path(row["upgrade_of"])
+            local = stash_client.scene_card(old["id"]) if old else None
+            why = "the file this download would replace"
+        else:
+            endpoint = _provider_endpoint(provider, stash_client, provider_client)
+            in_library = stash_client.stash_ids_in_library(endpoint or stash_client.stashdb_endpoint, [stash_id]).get(stash_id)
+            local = stash_client.scene_card(in_library) if in_library and str(in_library) != str(scene["id"]) else None
+            why = "already in your library"
+        if local:
+            local["why"] = why
+    except Exception:
+        logger.exception("wrong_file_view: looking up the library scene failed")
+        local = None
+    found = stored_found(row)
+    try:
+        check = json.loads(row.get("mismatch_found") or "null")
+    except ValueError:
+        check = None
+    if found and provider_client is not None:
+        try:
+            detail = provider_client.get_scene_detail(found["id"]) or {}
+            found = {**found, "performers": [(p.get("performer") or {}).get("name") for p in detail.get("performers") or [] if (p.get("performer") or {}).get("name")]}
+            found.setdefault("studio", (detail.get("studio") or {}).get("name"))
+            found.setdefault("date", detail.get("date"))
+        except Exception:
+            logger.exception("wrong_file_view: provider lookup of the found scene failed")
+    found_list = (found or {}).get("list")
+    return {
+        "downloaded": downloaded, "local": local, "found": found, "checked": bool(check and (check.get("checked") or check.get("id"))),
+        "verdict": _failed_verdict(found, check, local, downloaded),
+        "is_upgrade": bool(row.get("upgrade_of")), "release_name": row.get("grabbed_title") or "",
+        # which decisions make sense (the dialog hides the others)
+        "can_use_for_found": bool(found and found.get("source") != "name" and not found.get("duplicate_of") and found_list in (None, "wishlist")),
+        "wanted_elsewhere": bool(found and found_list in ("wishlist", "upgrade")),
+    }
+
+
 def upgrade_compare(db, stash_client, provider, stash_id):
     """The numbers behind "File is correct" on a failed UPGRADE download: the library file that would be replaced and the download, each
     {"width", "height", "duration", "size"} (None when Stash doesn't have the file under that path). Returns {"old", "new"} or {"error"}."""
-    row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path") and r.get("upgrade_of")), None)
+    row = failed_import_row(db, stash_client, provider, stash_id, upgrade=True)
     if row is None:
         return {"error": "no failed upgrade download recorded for this release"}
     return {"old": stash_client.file_details(row["upgrade_of"]), "new": stash_client.file_details(row["pending_import_path"])}
@@ -1524,8 +1646,7 @@ def recheck_failed_import(db, stash_client, stashdb_client, provider, stash_id, 
     encode of the same video looks -- reported as a hint only, the import needs an exact match), so the user can decide on "File is correct" with facts.
     Returns {"result": "verified" | "still_mismatch" | "no_fingerprints" | "unknown", "message", ...} or {"error"}."""
     with _finalize_lock:
-        row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                    if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+        row = failed_import_row(db, stash_client, provider, stash_id)
         if row is None:
             return {"error": "no failed import with a recorded file for this release"}
         path = row["pending_import_path"]
@@ -1909,6 +2030,8 @@ def fix_wrong_download(db, stash_client, whisparr_client, provider, scene_stashd
     release = release_repo.get_release(db, provider, scene_stashdb_id, entity_type, entity_stashdb_id)
     if release is None:
         raise ValueError(f"No release found for scene {scene_stashdb_id} / {entity_type} {entity_stashdb_id}")
+    if not file_path and release.get("import_error_code") == "fingerprint_mismatch":
+        release = heal_pending_path(db, stash_client, release)  # a rename plugin may have moved the file: it goes to the recycle bin where it is now
 
     # Is the "wrong" file one we want for ANOTHER scene (wishlist / upgrade list)? Then it is not thrown away unasked (v0.260.14): the answer
     # stored at the mismatch is used, else the provider is asked now; `discard` (the "Discard anyway" click) skips this.
@@ -1994,8 +2117,7 @@ def fix_wrong_download(db, stash_client, whisparr_client, provider, scene_stashd
 
 def identify_failed_import(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None):
     """"Which scene is it?" on an Import-failed row (older rows have no lookup stored): see identify_wrong_file()."""
-    row = next((r for r in release_repo.list_rows_for_scene(db, provider, stash_id)
-                if r.get("import_error_code") == "fingerprint_mismatch" and r.get("pending_import_path")), None)
+    row = failed_import_row(db, stash_client, provider, stash_id)
     if row is None:
         return {"error": "no failed import with a recorded file for this release"}
     found = identify_wrong_file(db, stash_client, _provider_client(provider, stashdb_client, get_provider_client), provider, stash_id,

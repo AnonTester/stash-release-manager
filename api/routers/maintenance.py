@@ -85,16 +85,20 @@ def init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job=Non
 
 # --- Upgrade search (2026-09-26, upgrades.py) ---
 
-@router.get("/upgrades")
-def upgrades_list():
-    from routers.settings import get_setting_value
-    candidates = upgrades.list_candidates(_db, ("wanted", "grabbed", "review", "done", "dismissed", "wishlist", "check"))
-    # Studio + release date for the manual search prefill ("Studio.YY.MM.DD"), from the release rows when the scene has any.
+def _add_scene_info(candidates):
+    """Studio + release date for the manual search prefill ("Studio.YY.MM.DD"), from the release rows when the scene has any."""
     with _db.connect() as conn:
         info = {(r["provider"], r["scene_stashdb_id"]): (r["studio_name"], r["scene_date"]) for r in conn.execute(
             "SELECT provider, scene_stashdb_id, studio_name, scene_date FROM release WHERE studio_name != ''")}
     for c in candidates:
         c["studio_name"], c["scene_date"] = info.get((c.get("provider"), c.get("provider_scene_id")), (None, None))
+
+
+@router.get("/upgrades")
+def upgrades_list():
+    from routers.settings import get_setting_value
+    candidates = upgrades.list_candidates(_db, ("wanted", "grabbed", "review", "done", "dismissed", "wishlist", "check"))
+    _add_scene_info(candidates)
     return {
         "candidates": candidates,
         "enabled": get_setting_value(_db, "upgrade_search_enabled", "false") == "true",
@@ -105,6 +109,16 @@ def upgrades_list():
         "profiles": [{"id": p["id"], "name": p["name"]} for p in quality_profile_repo.list_all(_db)],
         "active_profile_id": get_setting_value(_db, "quality_profile_id", ""),
     }
+
+
+@router.get("/upgrades/{cand_id}")
+def upgrades_get(cand_id: int):
+    """One candidate in the shape of its entry in the list (the page redraws a row after an action without fetching the whole list)."""
+    cand = upgrades.get_candidate(_db, cand_id)
+    if not cand:
+        return {"not_found": True}
+    _add_scene_info([cand])
+    return {"candidate": cand}
 
 
 @router.post("/upgrades/refresh")

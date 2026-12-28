@@ -1027,10 +1027,12 @@ class Importer(Organizer):
 
     # ---------- the file of a scene you already have (v0.268.0) ----------
 
-    def resolve_held(self, root, scene_id, action, force=False, ignore_renamers=False):
+    def resolve_held(self, root, scene_id, action, force=False, ignore_renamers=False, match=None):
         """A file of the folder whose provider scene a library scene holds already. `keep`: the new file goes to the recycle bin and its
         scene entry is removed. `replace`: merged into the library scene (Stash sceneMerge keeps its id, metadata and history, like an
-        upgrade), the old file goes to the recycle bin, the new one is moved to the naming scheme. Only this file is analysed again."""
+        upgrade), the old file goes to the recycle bin, the new one is moved to the naming scheme. Only this file is analysed again.
+        `both` (v0.292.0): merged into the library scene as a second file, nothing is moved or deleted. `match` = (provider, provider scene id):
+        the provider scene the user chose in Review: Identify Scene, used instead of analysing the folder."""
         busy = self.queue_guard(force)
         if busy:
             return busy
@@ -1038,16 +1040,24 @@ class Importer(Organizer):
             conflict = self.renamer_guard(ignore_renamers)
             if conflict:
                 return conflict
-        if action not in ("keep", "replace"):
+        if action not in ("keep", "replace", "both"):
             return {"error": "unknown action"}
         mine = [s for s in self._scenes_in(root) if str(s["id"]) == str(scene_id)]
         if not mine:
             return {"error": "the file is not in this folder any more"}
-        item = self._analyse_scenes(root.rstrip("/"), mine)["items"][0]
+        item = self._match_item(root.rstrip("/"), mine[0], *match) if match else self._analyse_scenes(root.rstrip("/"), mine)["items"][0]
         held_id = item.get("held_id")
         if not held_id:
             return {"error": f"this file is not (or no longer) held by another scene: {item['how']}"}
         held_files = self.stash.scene_files(held_id) or []
+        if action == "both":
+            if str(held_id) == str(scene_id) or not held_files:
+                return {"error": f"the library scene {held_id} has no file -- look at it in Stash"}
+            self._backup_scene(held_id, "import-keep-both")
+            self.stash.merge_scene_into(str(scene_id), str(held_id))
+            history.add("info", "history", "import", f"Second file added to the library scene: {item['path'].rsplit('/', 1)[1]}",
+                        scene_id=str(held_id), scene_title=item["title"], details={"file": item["path"]})
+            return {"done": [item], "failed": []}
         if len(held_files) != 1:
             return {"error": f"the library scene {held_id} has {len(held_files)} files -- sort that out in Stash first"}
         old, new = held_files[0]["path"], item["path"]
@@ -1093,6 +1103,19 @@ class Importer(Organizer):
         history.add("info", "history", "import", f"Library file replaced by {new.rsplit('/', 1)[1]} (old file in the recycle bin)",
                     scene_id=str(held_id), scene_title=item["title"], details={"old": old, "new": target})
         return {"done": [{**item, "scene_id": str(scene_id)}], "failed": []}
+
+    def _match_item(self, root, scene, provider, provider_id):
+        """The import item of ONE file for a provider scene the user picked (not found by the folder analysis), with `held_id` when another
+        local scene carries that id already."""
+        f = scene["files"][0]
+        item = {"scene_id": scene["id"], "file_id": f["id"], "title": scene["title"] or os.path.basename(f["path"]), "path": f["path"],
+                "new_path": None, "kind": "identify", "how": "chosen by you", "provider": provider, "provider_id": provider_id,
+                "stashdb_id": provider_id if provider == "stashdb" else None, "vr": self._is_vr(scene, f, root)}
+        self._plan_target(item, scene, f)
+        other = self.stash.find_scene_by_stashdb_id(provider_id, self.endpoint_of(provider))
+        if other and str(other["id"]) != str(scene["id"]):
+            item["held_id"] = str(other["id"])
+        return item
 
     def _apply_items(self, root_label, items, skipped=()):
         """Adopts (not for movie scenes) and moves the planned items, scans, records. Returns {done, failed, leftovers}."""

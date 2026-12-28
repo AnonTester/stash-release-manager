@@ -28,7 +28,7 @@ _PROBLEMS = {
     "no_download_client": "no download client is configured",
     "client_not_implemented": "this download client type is not supported",
     "grab_failed": "the grab failed",
-    "daily_grab_cap": "the daily grab limit is reached (max_grabs_per_day)",
+    "daily_grab_cap": "the daily grab limit is reached; raise \"Maximum grabs per day\" in Settings > Search & Quality",  # reasons() adds the number
 }
 _HANDLED = {
     "already_downloading": "a download for this scene is already running",
@@ -169,6 +169,8 @@ def reasons(db, scenes, today=None):
             except ValueError:
                 details = None
             group, detail, torrents = classify(row["last_search_result"], details, row["day"], fallback_days, today, limits)
+            if row["last_search_result"] == "daily_grab_cap":
+                detail = indexer_search.grab_cap_text(db)  # with the limit as it is set now
             out[f"{provider}:{sid}"] = {"group": group, "detail": detail, "torrents": torrents,
                                         "too_large": too_large_results((details or {}).get("candidates"), limits)}
     return out

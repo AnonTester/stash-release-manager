@@ -131,11 +131,12 @@
     // Fetched once here instead of once per section builder (each used
     // to call settings_get_all independently -- six redundant round-
     // trips) -- 2026-09-12.
+    // The calls leave together (one batch), the settings ask again whatever is kept (they may have been saved in another tab).
     const [settings, effective] = await Promise.all([
-      window.SRW.runOp('settings_get_all'),
-      window.SRW.runOp('settings_get_effective_connections'),
+      window.SRW.runOp('settings_get_all', {}, { fresh: true }),
+      window.SRW.runOp('settings_get_effective_connections', {}, { fresh: true }),
+      window.SRW.loadProviders(),
     ]);
-    await window.SRW.loadProviders();
     const secretPlaceholder = (isSet) => (isSet ? '(active, from .env — enter here to override)' : '(not set)');
 
     const tabContent = el('div');
@@ -147,6 +148,7 @@
     // not setAttribute -- see the same gotcha noted elsewhere in this
     // file for boolean HTML attributes).
     const panels = {};
+    const lazyPanels = {}; // key -> builder of a panel that is made when its tab is first shown
 
     // General: what to look after and the overall workflow, plus the size of the lists on the Discover page.
     const scopeState = createScopeStateRegistry();
@@ -200,11 +202,16 @@
     if (importParts['History log']) panels.data.appendChild(importParts['History log']);
     panels.data.appendChild(buildTransferSection());
 
-    // Connections: every program with its URL/key/check and the settings that exist only because of it.
-    panels.connections = await buildConnectionsArea(settings, effective, secretPlaceholder, scopeState);
+    // Connections: every program with its URL/key/check and the settings that exist only because of it. Built when its tab is opened (below):
+    // its checks (a few seconds) are of no use to someone who only wants General or Search & Quality, and they never hold the page up.
+    panels.connections = el('div');
+    lazyPanels.connections = async () => { panels.connections.replaceChildren(await buildConnectionsArea(settings, effective, secretPlaceholder, scopeState)); };
 
+    // Search & Quality: three lists to ask for; built when its tab is opened.
     panels.search_quality = el('div');
-    const searchBackendSection = await buildSearchBackendSection();
+    lazyPanels.search_quality = async () => {
+    const [searchBackendSection, indexersSection, profilesSection] = await Promise.all([
+      buildSearchBackendSection(), buildIndexersSection(), buildQualityProfilesSection(settings)]);
     appendSettingRow(searchBackendSection, {
       label: 'Maximum grabs per day (all kinds)', key: 'max_grabs_per_day', value: settings.max_grabs_per_day || '30', min: '1', max: '1000', step: '1',
       hint: 'Hard cap on downloads this sidecar starts per day, whatever triggers them. Protects the indexer account against a runaway loop.',
@@ -220,9 +227,8 @@
       value: settings.studio_platform_names || 'Creator, OF, Fansly, ManyVids, AnalVids, Anal Vids, Pornbox',
       hint: 'Comma-separated. Creators and resold content are often filed under another name than the release carries; a name starting with one of these is always shown.',
     });
-    panels.search_quality.appendChild(searchBackendSection);
-    panels.search_quality.appendChild(await buildIndexersSection());
-    panels.search_quality.appendChild(await buildQualityProfilesSection(settings));
+    panels.search_quality.replaceChildren(searchBackendSection, indexersSection, profilesSection);
+    };
 
     panels.import_naming = el('div');
     panels.import_naming.appendChild(importSection);
@@ -271,15 +277,50 @@
       // router would then drop this page (v0.98.3).
       try { history.replaceState(null, '', `${location.pathname}${location.search}#${key}`); } catch (e) { /* ignore */ }
     });
+    const building = {};
+    // Builds a lazy panel once (a second call gets the same promise); a failure is shown in the panel, and the next visit tries again.
+    function ensurePanel(key) {
+      if (!lazyPanels[key]) return Promise.resolve();
+      if (!building[key]) {
+        panels[key].replaceChildren(el('p', { className: 'srw-hint', textContent: 'loading…' }));
+        building[key] = lazyPanels[key]().then(async () => {
+          applyContentScope({ [key]: panels[key] }, await window.SRW.getContentScope());
+          scopeState.apply(whisparrConfigured ? (settings.whisparr_scope_preset || 'bookkeeping_only') : 'no_whisparr');
+        }).catch((err) => {
+          building[key] = null;
+          panels[key].replaceChildren(el('p', { className: 'srw-hint', textContent: `Could not load this tab: ${err.message || err}. Open it again to retry.` }));
+        });
+      }
+      return building[key];
+    }
     function showTab(key) {
       SETTINGS_TABS.forEach((t) => { panels[t.key].hidden = t.key !== key; });
       side.setActive(key);
+      ensurePanel(key);
     }
     container.appendChild(side.layout(tabContent));
-    const wantedRaw = (location.hash || '').slice(1).split('/')[0];
+    // "#tab" opens a tab; "#tab:setting_key" (from Jump to, v0.285.0) opens the tab that really holds that setting, scrolls to it and marks it
+    const [wantedTab, focusKey] = (location.hash || '').slice(1).split('/')[0].split(':');
+    const wantedRaw = wantedTab;
     if (wantedRaw === 'watchlist') { window.location.replace('/plugins/stash-release-manager/watchlist'); return; } // moved to its own page (v0.147.0)
     const wanted = OLD_TAB_KEYS[wantedRaw] || wantedRaw;
     showTab(SETTINGS_TABS.some((t) => t.key === wanted) ? wanted : SETTINGS_TABS[0].key);
+    if (focusKey) {
+      const findRow = () => SETTINGS_TABS.map((t) => panels[t.key] && panels[t.key].querySelector(`[data-setting-key="${focusKey.replace(/[^a-z0-9_]/gi, '')}"]`)).find(Boolean);
+      (async () => {
+        await ensurePanel(SETTINGS_TABS.some((t) => t.key === wanted) ? wanted : SETTINGS_TABS[0].key);
+        let row = findRow();
+        if (!row) { await Promise.all(Object.keys(lazyPanels).map(ensurePanel)); row = findRow(); } // not where the link said: look in the others
+        const tab = row && SETTINGS_TABS.find((t) => panels[t.key].contains(row));
+        if (row && tab) {
+          showTab(tab.key);
+          for (let d = row.closest('details'); d; d = d.parentElement && d.parentElement.closest('details')) d.open = true;
+          // the label itself is `display: contents` (no box to scroll to or colour): its grid row is the one to show
+          const box = row.closest('.srw-setting-row') || row.parentElement || row;
+          setTimeout(() => { box.scrollIntoView({ block: 'center' }); box.classList.add('srw-setting-flash'); setTimeout(() => box.classList.remove('srw-setting-flash'), 3000); }, 50);
+        }
+      })();
+    }
     watchSettingRows(tabContent);
 
   }
@@ -309,7 +350,7 @@
       placeholder: placeholder || '', value: value || '',
     });
     const status = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, [`${label}: `, input]));
+    section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
     section.appendChild(el('button', {
       className: 'srw-btn', textContent: 'Save',
       onClick: async () => {
@@ -1088,7 +1129,8 @@
       more.replaceChildren(...parts);
       scopeState.apply(effective.whisparr_url ? (settings.whisparr_scope_preset || 'bookkeeping_only') : 'no_whisparr');
     }
-    await paintMore();
+    more.appendChild(el('p', { className: 'srw-hint', textContent: 'loading more settings…' }));
+    paintMore().catch((err) => more.replaceChildren(el('p', { className: 'srw-hint', textContent: `Could not load more settings: ${err.message || err}` }))); // fills `more` when Stash and the sidecar have answered; the connection list above is there at once
     return el('div', { className: 'srw-form-grid' }, [overview.node, more]);
   }
 
@@ -2919,7 +2961,7 @@
       : text ? el('input', { type: 'text', style: 'width: 28rem' }) : el('input', { type: 'number', min, max, step });
     control.value = value;
     const status = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, [`${label}: `, control]));
+    section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, control]));
     section.appendChild(el('button', {
       className: 'srw-btn', textContent: 'Save',
       onClick: async () => {

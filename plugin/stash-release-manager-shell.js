@@ -228,6 +228,12 @@
     const stash = mk('Stash'); const side = mk('Sidecar'); const dev = mk('Dev mode');
     [stash, side, dev].forEach((x) => { x.node = el('span', { className: 'srw-health-item' }, [x.dot, x.label]); });
     dev.node.hidden = true;
+    // "Sidecar v0.x" opens the project page on GitHub (as in the old header, v0.257.0; the click does not also run the health check)
+    const sideLink = el('a', { className: 'srw-status-label srw-status-link', href: SRW.GITHUB_URL, target: '_blank', rel: 'noopener noreferrer', textContent: 'Sidecar',
+      title: 'Open the Release Manager project page on GitHub' });
+    sideLink.addEventListener('click', (e) => e.stopPropagation());
+    side.label.replaceWith(sideLink);
+    side.label = sideLink;
     const pill = el('div', { className: 'srw-health-pill', title: 'Click to check again' }, [stash.node, side.node, dev.node]);
     const paint = (h) => {
       stash.dot.className = `srw-status-dot${h.stash === true ? ' ok' : h.stash === false ? ' down' : ''}`;
@@ -249,8 +255,9 @@
   function hubBadges(hub) {
     const out = [];
     if (hub.key === 'queue') {
-      const running = el('span', { className: 'srw-activity-badge', title: 'Downloads/imports running' });
-      running.hidden = true;
+      // built with the count already in it (kept between pages): an empty hidden badge was filled only by the next live event, so the
+      // blue pill vanished on every page change and came back seconds later (v0.284.1)
+      const running = SRW.activityBadge();
       const attn = el('span', { className: 'srw-attn-badge', title: 'Waiting for a decision from you (review, stuck, failed, file missing)' });
       attn.hidden = true;
       out.push(running, attn);
@@ -269,6 +276,9 @@
     const n = root.querySelector('.srw-hub[data-hub="discover"] .srw-count-badge');
     if (n) { const c = sum(o, ['scenes', 'new'], ['movies', 'suggested']); n.textContent = c > 999 ? '999+' : String(c); n.hidden = !c; }
     if (o.queue && typeof o.queue.running === 'number') SRW.setActivityCount(o.queue.running);
+    // this header may not be in the page yet (setActivityCount only reaches nodes that are), so its own badge is set here too
+    const run = root.querySelector('.srw-activity-badge');
+    if (run && o.queue && typeof o.queue.running === 'number') { run.textContent = String(o.queue.running); run.hidden = !o.queue.running; }
   }
 
   function viewItems(hubKey) { return (VIEWS[hubKey] || []); }
@@ -283,23 +293,33 @@
   const KIND_TOTAL = { discover: (o, k) => num(o, k, k === 'movies' ? 'suggested' : 'new'),
     queue: (o, k) => ['review', 'stuck', 'failed', 'source_missing'].reduce((n, f) => n + num(o, k, f), 0) + (k === 'scenes' ? num(o, 'queue', 'torrent_problems') : 0) };
 
-  function buildKindSwitch(hubKey) {
+  // The switch itself: `onPick(kind)` is told what was clicked; setCounts({scenes, movies}) sets the numbers, setActive(kind) the choice.
+  function kindToggle(active, onPick) {
     const row = el('div', { className: 'srw-kind-switch' });
     const parts = ['scenes', 'movies'].map((k) => {
       const badge = el('span', { className: 'srw-subnav-badge' });
       badge.hidden = true;
-      const b = el('button', { type: 'button', className: `srw-kind${k === (SRW.viewKind || kind()) ? ' active' : ''}` }, [k === 'scenes' ? 'Scenes' : 'Movies', badge]);
-      b.addEventListener('click', () => {
-        if (k === SRW.viewKind) return;
-        setKind(k);
-        mount(document.querySelector('#srw-plugin-root'), { subpath: `/${hubKey}/${state.route.view || ''}` });
-      });
+      const b = el('button', { type: 'button', className: `srw-kind${k === active ? ' active' : ''}` }, [k === 'scenes' ? 'Scenes' : 'Movies', badge]);
+      b.addEventListener('click', () => onPick(k));
       row.appendChild(b);
-      return { k, badge };
+      return { k, b, badge };
     });
     SRW.getContentScope().then((scope) => { row.hidden = scope !== 'both'; });
-    onOverview((o) => parts.forEach(({ k, badge }) => { const n = KIND_TOTAL[hubKey](o, k); badge.hidden = !n; badge.textContent = n > 9999 ? '9999+' : String(n); }), row);
-    return row;
+    return {
+      row,
+      setActive: (key) => parts.forEach(({ k, b }) => b.classList.toggle('active', k === key)),
+      setCounts: (counts) => parts.forEach(({ k, badge }) => { const n = counts[k]; badge.hidden = !n; badge.textContent = n > 9999 ? '9999+' : String(n || ''); }),
+    };
+  }
+
+  function buildKindSwitch(hubKey) {
+    const toggle = kindToggle(SRW.viewKind || kind(), (k) => {
+      if (k === SRW.viewKind) return;
+      setKind(k);
+      mount(document.querySelector('#srw-plugin-root'), { subpath: `/${hubKey}/${state.route.view || ''}` });
+    });
+    onOverview((o) => toggle.setCounts({ scenes: KIND_TOTAL[hubKey](o, 'scenes'), movies: KIND_TOTAL[hubKey](o, 'movies') }), toggle.row);
+    return toggle.row;
   }
 
   function buildSubnav(hubKey, activeView) {
@@ -461,6 +481,29 @@
     ['Data & Backup', 'data', 'recycle bin restore history log retention backup move export import transfer zip restart sidecar'],
     ['Schedules', 'jobs', 'schedule scan interval re-scan upgrade search movie search feed inactive probably job hours review recheck'],
   ];
+  // Single settings that Jump to finds by name or by key (v0.285.0): [tab it normally sits in, key, label]. The settings page looks the row up by its key
+  // and opens the tab that holds it, so the tab here is only the fallback. scripts/test_palette_settings.py checks every row built with
+  // appendSettingRow() is listed.
+  const SETTING_ENTRIES = [
+    ['general', 'film_whisparr_file_auto', 'Tell Whisparr the folder of imported movies'],
+    ['general', 'film_library_auto', 'Use the existing file automatically'],
+    ['search_quality', 'max_grabs_per_day', 'Maximum grabs per day (all kinds)'],
+    ['search_quality', 'studio_gate_enabled', 'Needs review: set aside releases of an unrelated studio'],
+    ['search_quality', 'studio_platform_names', 'Platform names (never judged as a different studio)'],
+    ['jobs', 'upgrade_search_enabled', 'Automatic upgrade search'],
+    ['jobs', 'upgrade_dry_run_button', 'Dry-run button on Upgrade wanted'],
+    ['jobs', 'vr_upgrade_min_mbps', 'VR file below this bitrate is an upgrade candidate (Mbit/s)'],
+    ['jobs', 'upgrade_search_interval_hours', 'Upgrade search: at most every (hours)'],
+    ['jobs', 'upgrade_search_per_run', 'Upgrade search: candidates per run'],
+    ['jobs', 'inactive_after_months', 'Probably inactive: no new scene for (months)'],
+    ['jobs', 'inactive_check_interval_hours', 'Probably inactive: refresh data every (hours)'],
+    ['jobs', 'search_mode', 'Search mode'],
+    ['jobs', 'rss_interval_minutes', 'RSS pull every (minutes)'],
+    ['import_naming', 'sabnzbd_downloads_root_path', 'Completed downloads folder, as the client calls it'],
+    ['import_naming', 'local_downloads_mount', 'Completed downloads folder as this program sees it'],
+    ['connections', 'stash_url', 'Stash URL'],
+    ['connections', 'stash_api_key', 'Stash API key'],
+  ];
   function paletteEntries() {
     const out = [];
     const add = (label, hint, path, extra = '', kind = 'page') => out.push({ label, hint, path, hay: `${label} ${hint} ${extra}`.toLowerCase(), kind });
@@ -476,6 +519,7 @@
     const areas = (window.SRW_Maintenance && window.SRW_Maintenance.areas) || [];
     areas.forEach((a) => add(`Library: ${a.label}`, a.hint || '', `/library/${a.key}`, `maintenance ${a.group || ''}`, 'library'));
     SETTINGS_TARGETS.forEach(([label, key, words]) => add(`Settings: ${label}`, words.split(' ').slice(0, 7).join(', '), `/settings#${key}`, words, 'settings'));
+    SETTING_ENTRIES.forEach(([tab, key, label]) => add(`Setting: ${label}`, key, `/settings#${tab}:${key}`, `${key} ${key.replace(/_/g, ' ')}`, 'settings'));
     add('Settings: Setup guide', 'first steps, step by step', '/setup', 'setup wizard first start');
     return out;
   }
@@ -669,5 +713,5 @@
   window.addEventListener('srw:scan-finished', () => fetchOverview(true));
 
   SRW.getContentScope && SRW.getContentScope();
-  window.SRW_Shell = { menuPages, setKind, HUBS, VIEWS, resolve, mount, go, link, fetchOverview, onOverview, openPalette, observeLinks, state, DEFAULT_VIEW };
+  window.SRW_Shell = { menuPages, kind, kindToggle, setKind, HUBS, VIEWS, resolve, mount, go, link, fetchOverview, onOverview, openPalette, observeLinks, state, DEFAULT_VIEW };
 })();

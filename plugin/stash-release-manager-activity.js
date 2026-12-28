@@ -64,7 +64,199 @@
 
   let shownKinds = { scenes: true, movies: true }; // what the page lists (the Scenes | Movies switch)
 
+  let liveSections = null; // the tabs of the page that is shown, for the in-place update of a quiet check (render())
   let uploadEnabled = false; // Settings > fingerprint_upload_enabled, set by render(), read by buildSection()'s Import failed rows
+
+  // ==================== Import failed: the row and its compare dialog (v0.285.0) ====================
+
+  const wfClock = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}` : '?');
+  const wfSize = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
+
+  // ONE short sentence for the row, from the lookup stored on the release (no request).
+  function failedHeadline(r) {
+    let check = null;
+    try { check = r.mismatch_found ? JSON.parse(r.mismatch_found) : null; } catch (e) { check = null; }
+    const found = check && check.id ? check : null;
+    const ref = (f) => `“${f.title || f.id}”${f.studio || f.date ? ` (${[f.studio, f.date].filter(Boolean).join(', ')})` : ''}`;
+    if (found && found.duplicate_of) return { text: 'A copy of a file you already have.', tone: 'warn' };
+    if (found && found.source === 'name') return { text: `The release name looks like ${ref(found)}; the file does not confirm it.`, tone: 'warn' };
+    if (found) return { text: `A different video: ${ref(found)}${found.list === 'wishlist' ? ' — on your wishlist' : found.list === 'upgrade' ? ' — on your upgrade list' : ''}.`, tone: 'bad' };
+    if (check && check.checked) {
+      return { text: 'The file is not the wanted scene; no other scene is known for it.' + (check.name_fits === true ? ' Probably an unregistered encode of it.' : ''), tone: 'info' };
+    }
+    return { text: 'The downloaded file is not the wanted scene.', tone: 'info' };
+  }
+
+  // The dialog: both videos on one row, the two stash-box scenes under them, the decisions at the bottom.
+  function openFailedImportDialog(r, { uploadEnabled: canSubmit, onChanged }) {
+    const { el, confirmInline, runOp, notify } = window.SRW;
+    const body = el('div', { className: 'srw-wf' }, [el('p', { className: 'srw-hint', textContent: 'Loading both videos…' })]);
+    const players = [];
+    const stopPlayers = () => players.splice(0).forEach((p) => { try { p.video.pause(); p.video.removeAttribute('src'); p.video.load(); } catch (e) { /* gone */ } });
+    const modal = window.SRW.openModal(`Import failed: ${r.title || ''}`, body, { size: 'modal-xl srw-modal-wide', onClose: stopPlayers });
+    const close = () => { stopPlayers(); modal.close(); };
+    const args = { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id };
+
+    const cover = (provider, id, fallback) => {
+      const img = el('img', { className: 'srw-wf-cover', alt: '', loading: 'lazy' });
+      const a = el('a', { href: window.SRW.sceneUrl(provider, id), target: '_blank', rel: 'noopener noreferrer', title: 'Open at the provider' }, [img]);
+      window.SRW.coverImage(img, { kind: 'scene', provider, id, fallback: fallback || '', link: a, onNone: () => a.replaceWith(el('div', { className: 'srw-hint', textContent: 'no cover' })) });
+      return a;
+    };
+    const lines = (rows) => el('div', { className: 'srw-wf-facts' }, rows.filter(Boolean).map(([k, v]) => el('div', {}, [el('span', { className: 'srw-hint', textContent: `${k} ` }), v])));
+    const sceneLink = (card) => el('a', { href: `/scenes/${card.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: card.title || `scene ${card.id}` });
+    const fileFacts = (card) => {
+      const f = card.file || {};
+      const name = (f.path || '').split('/').pop();
+      return lines([
+        ['Scene', sceneLink(card)],
+        ['File', el('span', { title: f.path || '', textContent: name || '?' })],
+        ['Video', document.createTextNode(`${f.width ? `${f.width}×${f.height}` : '?'} · ${wfClock(f.duration)} min · ${wfSize(f.size)}${f.codec ? ` · ${f.codec}` : ''}`)],
+      ]);
+    };
+    const videoCol = (heading, card, hint) => {
+      if (!card) return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: heading }), el('p', { className: 'srw-hint', textContent: hint })]);
+      const { video, note, pl } = window.SRW.buildScenePlayer(card.id, card.file && card.file.path, card.file && card.file.duration);
+      players.push(pl);
+      return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: heading }), video, note, fileFacts(card)]);
+    };
+    const boxCol = (heading, provider, id, fallback, title, rows) => el('div', { className: 'srw-cmp-col srw-wf-box' }, [
+      el('h5', { textContent: heading }),
+      el('div', { className: 'srw-wf-boxbody' }, [id ? cover(provider, id, fallback) : null,
+        el('div', {}, [el('div', { className: 'srw-wf-title', textContent: title }), lines(rows)])].filter(Boolean)),
+    ]);
+
+    function render(v) {
+      const wantedCast = (r.cast_names || '').split('|').filter(Boolean).join(', ');
+      const wantedRows = [['Studio', document.createTextNode(r.studio_name || '—')], ['Date', document.createTextNode(r.scene_date || '—')], wantedCast ? ['Cast', document.createTextNode(wantedCast)] : null];
+      const found = v.found;
+      const status = el('div', { className: 'srw-key-status srw-wf-status' });
+      const each = (fn) => players.forEach((p) => { try { fn(p); } catch (e) { /* not ready yet */ } });
+      const bar = el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
+        window.SRW.iconButton('button', 'faPlay', 'Play both', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => { const pr = p.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
+        window.SRW.iconButton('button', 'faPause', 'Pause both', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => p.video.pause()) }),
+        el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump both to 50 %', title: 'Both to the middle of their own length',
+          onClick: () => each((p) => p.seek(p.total * 0.5)) }),
+        el('span', { className: 'srw-hint', textContent: v.local ? 'Sound comes from whichever player you press play on.' : '' }),
+      ]);
+      if (players.length > 1) players.forEach((p) => p.video.addEventListener('play', () => players.forEach((o) => o.setMuted(o !== p))));
+
+      const top = el('div', { className: 'srw-cmp-grid' }, [
+        v.local ? videoCol(v.is_upgrade ? 'Your file (it would be replaced)' : 'In your library', v.local, '')
+          : el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: 'Not in your library' }), cover(r.provider, r.scene_stashdb_id, r.image_url),
+            el('p', { className: 'srw-hint', textContent: `There is no file of “${r.title || ''}” yet.` })]),
+        videoCol('Downloaded file', v.downloaded, 'Stash no longer has a scene for this file.'),
+      ]);
+      const under = el('div', { className: 'srw-cmp-grid' }, [
+        boxCol('The scene you wanted', r.provider, r.scene_stashdb_id, r.image_url, r.title || '', wantedRows),
+        found ? boxCol(found.source === 'name' ? 'The release name points to' : 'The download matches', r.provider, found.id, '', found.title || found.id,
+          [['Studio', document.createTextNode(found.studio || '—')], ['Date', document.createTextNode(found.date || '—')],
+            (found.performers || []).length ? ['Cast', document.createTextNode(found.performers.join(', '))] : null,
+            found.list ? ['On', document.createTextNode(found.list === 'wishlist' ? 'your wishlist' : 'your upgrade list')] : null])
+          : el('div', { className: 'srw-cmp-col srw-wf-box' }, [el('h5', { textContent: 'The download matches' }),
+            el('p', { className: 'srw-hint', textContent: v.checked ? 'No scene is known for this file at the provider or in your own records.' : 'Not looked up yet — use “Check which scene it is” below.' })]),
+      ]);
+
+      // ---- decisions ----
+      const run = async (label, op, extra, done) => {
+        window.SRW.setBusy(status, `${label}…`);
+        try {
+          const res = await runOp(op, { ...args, ...extra });
+          if (res.error) { status.textContent = ` error: ${res.error}`; notify(label, res.error, 'error'); return; }
+          if (done && done(res) === false) return;
+          close();
+          if (onChanged) onChanged('gone'); // the download left this tab (imported, discarded, taken for another scene ...)
+        } catch (err) { status.textContent = ` error: ${err.message}`; }
+      };
+      const option = (icon, label, text, onClick, cls = 'srw-btn') => el('div', { className: 'srw-wf-option' }, [
+        window.SRW.iconButton('button', icon, label, { className: cls, onClick }), el('div', { className: 'srw-hint', textContent: text })]);
+      const shorter = /shorter than your file/.test(v.verdict.text) ? ` WARNING: ${v.verdict.text.split('. ').pop()}` : '';
+      const renamerNote = (res) => ((res.left_to_renamer || (res.organized && res.organized.left_to_renamer) || []).length
+        ? ` The file is named by ${(res.left_to_renamer || res.organized.left_to_renamer).join(', ')}.` : '');
+      const options = [];
+      options.push(option('srwFileCheck', v.is_upgrade ? 'File is correct: replace my file' : 'File is correct',
+        v.is_upgrade ? `This video IS “${r.title}” (e.g. a re-cut). It replaces your file, which goes to the recycle bin; rating, markers and play history stay.`
+          : `This video IS “${r.title}” (e.g. a re-cut nobody registered). The file stays and counts as imported with this scene's details.`,
+        (e) => confirmInline(e.currentTarget, `Keep the file for “${r.title}” although it matches none of the provider's fingerprints?${v.is_upgrade ? ' Your old file goes to the recycle bin.' : ''}${shorter}`,
+          () => run('File is correct', 'releases_confirm_file', {}, () => { notify('File is correct', `“${r.title}” is imported (marked as confirmed by you).`, 'success'); }), { danger: v.is_upgrade }),
+        'srw-btn srw-btn-primary'));
+      if (r.provider === 'stashdb' && canSubmit) {
+        options.push(option('faCloudArrowUp', 'Correct + submit to StashDB', 'The same, and the file’s fingerprints are sent to StashDB — public, cannot be undone.',
+          (e) => confirmInline(e.currentTarget, `Keep the file for “${r.title}” AND submit its fingerprints to StashDB? That is public and cannot be undone.${shorter}`,
+            () => run('Correct + submit', 'releases_confirm_file', { submit: true }, (res) => {
+              if (res.submit_error) notify('Submit to StashDB', `The file is confirmed, but the submission failed: ${res.submit_error}`, 'error');
+              else notify('File is correct', `“${r.title}” is imported and its fingerprints were submitted to StashDB.`, 'success');
+            }), { danger: true })));
+      }
+      if (v.can_use_for_found) {
+        options.push(option('faArrowRight', `Use for “${found.title}”`, `The file becomes that scene (tagged, renamed and moved). “${r.title}” goes back on the wishlist and this download is blocklisted. Nothing is deleted.`,
+          (e) => confirmInline(e.currentTarget, `Use the file for “${found.title}”, blocklist this download and put “${r.title}” back on the wishlist?${found.list ? '' : ` “${found.title}” is not on your wishlist; it only gets the file if it is not in your library yet.`}`,
+            () => run('Use for that scene', 'releases_place_file', {}, (res) => {
+              const org = res.organized || {};
+              const bad = (org.failed || []).length;
+              const why = (org.not_organized || [])[0];
+              notify('Use for that scene', `The file now belongs to “${res.title}” (imported, tagged; “${r.title}” is back on the wishlist). `
+                + (renamerNote(res).trim() || ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : why ? `It was NOT renamed: ${why.reason || 'see Library > Organize library'}.` : 'It already had the right name.')), bad ? 'error' : 'success');
+            })), 'srw-btn srw-btn-primary'));
+      }
+      options.push(option(['faFilm', 'faCheck'], 'Other video, keep file',
+        found && found.source !== 'name' && !found.duplicate_of ? `Keep the file as “${found.title}” (tagged, named for the library), take the download out of the client, blocklist it and search “${r.title}” again.`
+          : `Keep the file in the library as a video of its own (named after the title, date and studio in Stash), blocklist the download and search “${r.title}” again. Nothing is deleted.`,
+        (e) => confirmInline(e.currentTarget, `Keep the file, remove the download from the download client, blocklist it and search “${r.title}” again? Nothing is deleted from the library.`,
+          () => run('Other video, keep file', 'releases_keep_file', {}, (res) => {
+            const what = res.placed ? `The file now belongs to “${res.title}” (tagged).` : `The file is kept${(res.left_to_renamer || []).length ? '' : ` as ${res.new_path}`}.`;
+            notify('Other video, keep file', `${what}${renamerNote(res)} “${r.title}” is searched again.${res.placed || res.blocklisted_title ? '' : ' The download’s name is unknown, so it could not be blocklisted.'}`,
+              res.placed || res.blocklisted_title ? 'success' : 'error');
+          }))));
+      options.push(option('faRotateRight', v.wanted_elsewhere ? 'Discard anyway' : 'Discard download and search again',
+        `The file goes to the recycle bin (restorable in Settings), the download is blocklisted and ${v.is_upgrade ? 'the upgrade stays wanted' : `“${r.title}” goes back on the wishlist`}.`
+          + (v.wanted_elsewhere ? ` Note: the file is a scene you want (“${found.title}”).` : ''),
+        (e) => confirmInline(e.currentTarget, `Move the file to the recycle bin, blocklist the download and ${v.is_upgrade ? 'keep the upgrade wanted' : `put “${r.title}” back on the wishlist`}?`,
+          () => run('Discard download', 'releases_fix_wrong_download', { entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id, discard: v.wanted_elsewhere }, (res) => {
+            if (res.wanted_elsewhere) { notify('Discard download', `Not discarded: the file is “${res.wanted_elsewhere.title || res.wanted_elsewhere.id}”, a scene you want. Use it for that scene, or discard anyway.`, 'error'); return false; }
+            return true;
+          }), { danger: true }), 'srw-btn srw-btn-danger'));
+      options.push(option('faFingerprint', 'Re-check fingerprints', 'Ask the provider again for this scene’s fingerprints (somebody may have submitted them since): a match imports the file.',
+        async (e) => {
+          const button = e.currentTarget;
+          button.disabled = true; window.SRW.setBusy(status, 'checking…');
+          try {
+            const res = await runOp('releases_recheck_fingerprints', args);
+            if (res.error) { status.textContent = ` error: ${res.error}`; return; }
+            status.textContent = ` ${res.message}`;
+            if (res.result === 'verified') { notify('Re-check fingerprints', `“${r.title}”: ${res.message}`, 'success'); close(); if (onChanged) onChanged('gone'); }
+          } catch (err) { status.textContent = ` error: ${err.message}`; } finally { button.disabled = false; }
+        }));
+      options.push(option('faMagnifyingGlass', v.checked ? 'Check again' : 'Check which scene it is',
+        'Ask the provider which scene this file’s hashes belong to, look them up in your own records and compare the release name with the scenes you want.',
+        async (e) => {
+          const button = e.currentTarget;
+          button.disabled = true; window.SRW.setBusy(status, 'checking…');
+          try {
+            const res = await runOp('releases_identify_file', args);
+            if (res.error) { status.textContent = ` error: ${res.error}`; return; }
+            if (onChanged) onChanged('changed'); // the row stays, what it says about the download changed
+            stopPlayers(); await load();
+          } catch (err) { status.textContent = ` error: ${err.message}`; } finally { button.disabled = false; }
+        }));
+
+      body.replaceChildren(
+        el('div', { className: `srw-wf-verdict srw-wf-${v.verdict.tone}`, textContent: v.verdict.text }),
+        el('div', { className: 'srw-hint', textContent: v.release_name ? `Downloaded release: ${v.release_name}` : '' }),
+        bar, top, under,
+        el('h5', { className: 'srw-wf-decide', textContent: 'What do you want to do?' }),
+        el('div', { className: 'srw-wf-options' }, options), status,
+      );
+    }
+    async function load() {
+      try {
+        const v = await runOp('releases_wrong_file', args);
+        if (v.error) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: v.error })); return; }
+        render(v);
+      } catch (err) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${err.message}` })); }
+    }
+    load();
+  }
 
   async function render(container, quiet = false) {
     const { el } = window.SRW;
@@ -99,7 +291,9 @@
     // on to another page meanwhile (they share `container`).
     const show = () => {
       if (mySeq === renderSeq && container.querySelector('.srw-activity-page')) {
+        const y = window.scrollY;
         container.replaceChildren(...root.childNodes);
+        if (quiet) window.scrollTo(0, y); // a redraw in the background keeps your place
       }
     };
     // Must resolve before any row builds a scene link (sceneUrl() reads
@@ -190,6 +384,29 @@
     // dead end needing a Retry button of its own.
     const sourceMissing = sentGrouped.filter((r) => !r.download_job_id && r.import_error_code === 'source_missing');
 
+    // A quiet check whose only news is rows that came or went (a grab started, a retry, a dismiss): the tabs that are shown take them in without a
+    // rebuild, so nothing else on the page (filters, pages, open panels, the other tabs) is touched. Anything else changed (a review decision, a new
+    // stuck scene that needs its reason, a tab that was empty before) falls through to the full rebuild below.
+    if (quiet && liveSections && liveSections.node.isConnected && container.contains(liveSections.node)
+        && liveSections.reviews === JSON.stringify(reviews || {}) && liveSections.filmsReview === filmsReview.map((f) => `${f.id}:${f.status}`).join()) {
+      const S = liveSections;
+      const stuckWas = new Set(S.stuck._rowKeys ? S.stuck._rowKeys() : []);
+      const mr = (list) => movieRows(list, S.progressElements, container);
+      // [tab, its rows, its movies]: a tab that was empty has no list to update (it was drawn as a bare note): fine while it stays empty
+      const tabs = [[S.downloading, downloading, filmsDownloading], [S.stuck, stuck, filmsStuck], [S.failed, window.SRW.groupByScene(failed), filmsFailed],
+        [S.failed && S.failed._missing, sourceMissing, filmsMissing]];
+      const fits = !stuck.some((r) => !stuckWas.has(sceneKey(r)))
+        && tabs.every(([g, rows, films]) => (g && g._setRows) || !(rows.length || films.length));
+      if (fits) {
+        tabs.forEach(([g, rows, films]) => { if (g && g._setRows) g._setRows(rows, mr(films)); });
+        lastActivityKeys = keys;
+        locallyRemoved.clear();
+        liveDetach = previousDetach; // the subscription goes on
+        progressRequest.then((data) => { if (data && !data.error && mySeq === renderSeq) applyProgressData(S.progressElements, container, data); });
+        return;
+      }
+    }
+
     // Every open "possible match" decision in one place (2026-09-28, user
     // request) -- before: wishlist ones only inside the Releases page's
     // collapsed "On Wishlist" rows, upgrade ones nowhere at all.
@@ -239,6 +456,7 @@
             movieRows: movieRows(filmsMissing, progressElements, container),
           });
           missing.open = true;
+          group._missing = missing; // the quiet check updates it in place (see above)
           group.appendChild(missing);
         }
         return group;
@@ -248,6 +466,9 @@
     // The sections are tabs (v0.102.2), like on the Releases page: [Needs review (4)] [Downloading & importing (0)] ...
     // Their long headings stay on the sections themselves (hidden by CSS) and carry the live numbers into the tab labels.
     sections.forEach(([, , g]) => { g.open = true; g.classList.add('srw-panel-flat'); });
+    const byKey = Object.fromEntries(sections.map(([key, , g]) => [key, g]));
+    liveSections = { node: wrap, downloading: byKey.downloading, stuck: byKey.stuck, failed: byKey.failed, progressElements,
+      reviews: JSON.stringify(reviews || {}), filmsReview: filmsReview.map((f) => `${f.id}:${f.status}`).join() };
     wrap.classList.add('srw-activity-tabbed');
     wrap.appendChild(window.SRW.buildPaneTabs(
       sections.map(([key, short, g]) => ({ key, label: () => window.SRW.sectionTabLabel(g, short), pane: g, watch: g.querySelector('summary') })),
@@ -494,14 +715,17 @@
     } = window.SRW;
     // Movies of the Movies wishlist are items of the SAME list as the scenes (v0.128.4): one filter bar, one pager, one sort order.
     // `movieRows` = the finished <li> of movieRows() below, each carrying its movie in `li._film`.
-    const movieItems = movieRows.map((li) => {
-      const f = li._film || {};
-      return { _filmLi: li, title: f.title, studio_name: f.studio_name || '', scene_date: (f.release_date || '').slice(0, 10),
-               _when: f.imported_at || f.last_search_at || f.grabbed_at || '' };
-    });
-    let sorted = (sortBy
-      ? [...releases, ...movieItems].sort((a, b) => ((b[sortBy] || b._when || '')).localeCompare((a[sortBy] || a._when || '')))
-      : [...releases, ...movieItems]);
+    const sortedOf = (rows, lis) => {
+      const movieItems = lis.map((li) => {
+        const f = li._film || {};
+        return { _filmLi: li, title: f.title, studio_name: f.studio_name || '', scene_date: (f.release_date || '').slice(0, 10),
+                 _when: f.imported_at || f.last_search_at || f.grabbed_at || '' };
+      });
+      return (sortBy
+        ? [...rows, ...movieItems].sort((a, b) => ((b[sortBy] || b._when || '')).localeCompare((a[sortBy] || a._when || '')))
+        : [...rows, ...movieItems]);
+    };
+    let sorted = sortedOf(releases, movieRows);
     const summaryEl = el('summary', { textContent: `${label} — ${sorted.length}` });
     const group = el('details', { className: 'srw-date-group' }, [summaryEl]);
     // Open/closed remembered per browser (2026-09-25), `collapsed` is
@@ -542,7 +766,7 @@
         li.push(el('span', {
           className: 'srw-search-status',
           title: r.last_search_at ? `Last checked: ${r.last_search_at.slice(0, 16).replace('T', ' ')}` : '',
-          textContent: r._why ? r._why.detail : window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result),
+          textContent: r._why ? r._why.detail : window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result, r.own_search_from),
         }));
       }
       // A result the size limit refused (v0.264.2): "Accept anyway" downloads the smallest of them (the sizes and the limit are in the reason text; the
@@ -564,7 +788,7 @@
                 if (result.error) { askStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Accept anyway', result.error, 'error'); return; }
                 if (!result.grab) { askStatus.textContent = ` not grabbed: ${String(result.result || 'refused').replace(/_/g, ' ')}`; return; }
                 window.SRW.notify('Accept anyway', `"${r.title}" is downloading: ${refused.title}`, 'success');
-                if (onChanged) onChanged();
+                rowGone(r); // it is a download now: the row leaves this tab, nothing else on the page is redrawn
               } catch (err) { askStatus.textContent = ` error: ${err.message}`; }
             }),
         }));
@@ -572,7 +796,7 @@
       }
       // The same search actions as on the Releases page's On Wishlist rows (v0.106.9): Last search (what was searched and why
       // nothing was taken), Search via Whisparr, and Search… (own query + Grab).
-      if (showSearchActions) li.push(window.SRW.buildSearchActions(r, () => (onChanged ? onChanged() : null)));
+      if (showSearchActions) li.push(window.SRW.buildSearchActions(r, () => rowGone(r))); // called when a grab started: the row leaves this tab
       // A Dismiss takes its row out of this list at once (no page rebuild): the answer of the sidecar is not read again (see liveChanged()); its Undo asks for a redraw.
       if (showSearchActions && r.status === 'sent_to_whisparr' && !r.download_job_id) {
         li.push(window.SRW.buildWishlistDismiss(r, (release, change) => {
@@ -614,7 +838,7 @@
           title: r.import_error_detail || 'Imported without fingerprint verification -- re-checked automatically',
         }));
       }
-      if (showImportError && r.import_error_detail) {
+      if (showImportError && r.import_error_detail && r.import_error_code !== 'fingerprint_mismatch') {
         li.push(el('span', { className: 'srw-search-status', textContent: r.import_error_detail }));
         // When that download was grabbed (2026-09-26): a second wrong
         // download otherwise reads exactly like the first one.
@@ -635,7 +859,7 @@
       }
       // Look at the downloaded video before deciding (v0.106.4): the scene Stash created from the imported file, as a real link
       // (new tab; never blocked like a popup). The scene is looked up when the row is drawn; no file in Stash -> no link.
-      if (r.status === 'import_failed' && r.pending_import_path) {
+      if (r.status === 'import_failed' && r.pending_import_path && r.import_error_code !== 'fingerprint_mismatch') {
         const openLink = window.SRW.iconButton('a', 'faPlay', 'Open file in Stash', {
           target: '_blank', rel: 'noopener noreferrer', hidden: true,
           title: 'Open the downloaded file (the scene Stash created from it) in a new tab to play it',
@@ -657,7 +881,7 @@
               const result = await window.SRW.runOp('releases_retry_encode', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
               if (result.error) { actStatus.textContent = ` error: ${result.error}`; return; }
               window.SRW.notify('Retry the encode', `"${r.title}" is queued again.`, 'success');
-              if (onChanged) onChanged();
+              rowGone(r);
             },
           }));
         }
@@ -671,7 +895,7 @@
               });
               if (result.error) { actStatus.textContent = ` error: ${result.error}`; return; }
               window.SRW.notify('Search again', `"${r.title}" is back on the wishlist.`, 'success');
-              if (onChanged) onChanged();
+              rowGone(r);
             },
           }));
         }
@@ -682,221 +906,22 @@
               provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
             });
             if (result && result.error) { actStatus.textContent = ` error: ${result.error}`; return; }
-            window.SRW.releaseDismissedNotice(r, result, () => { if (onChanged) onChanged(); });
-            if (onChanged) onChanged();
+            window.SRW.releaseDismissedNotice(r, result, () => { if (onChanged) onChanged(); }); // Undo: the page is read again
+            rowGone(r);
           },
         }));
         li.push(actStatus);
       }
-      // "Fix wrong download" retry (2026-09-23) -- ONLY for
-      // 'fingerprint_mismatch' (a release this sidecar itself imported
-      // that turned out not to match StashDB's own fingerprints).
-      // 'scene_gone' gets no retry at all (permanent, nothing to fix);
-      // 'source_missing' never reaches this section in the first place
-      // (see render()'s own section split above). See
-      // routers/releases.py's fix_wrong_download() for the full
-      // sequence this triggers.
+      // A downloaded file that is not the wanted scene (fingerprint_mismatch): ONE sentence and ONE button (v0.285.0). Everything that can be done
+      // about it, with both videos to look at, is in the dialog (openFailedImportDialog).
       if (showFixWrongDownload && r.import_error_code === 'fingerprint_mismatch') {
-        const fixStatus = el('span', { className: 'srw-key-status' });
-        // The wrong file may be a scene we want (v0.260.14): then nothing is thrown away unasked -- the button says "Discard anyway".
-        let known = null;
-        try { known = r.mismatch_found ? JSON.parse(r.mismatch_found) : null; } catch (e) { known = null; }
-        const wantedElsewhere = Boolean(known && known.id && (known.list === 'wishlist' || known.list === 'upgrade'));
-        const fixBtn = el('button', {
-          className: wantedElsewhere ? 'srw-btn srw-btn-danger' : 'srw-btn srw-btn-primary',
-          textContent: wantedElsewhere ? 'Discard anyway' : 'Fix wrong download',
-          onClick: (e) => {
-            confirmInline(e.currentTarget,
-              wantedElsewhere
-                ? `The file is "${known.title || known.id}", which is on your ${known.list === 'upgrade' ? 'upgrade list' : 'wishlist'}. Move it to the recycle bin anyway, blocklist the download and ${r.upgrade_of ? `keep the upgrade of "${r.title}" wanted` : `put "${r.title}" back on the wishlist`}?`
-                : r.upgrade_of
-                  ? `Move the wrong download for "${r.title}" to the recycle bin and blocklist it? Your file in the library stays, the upgrade is wanted again.`
-                  : `Move the wrong file for "${r.title}" to the recycle bin, blocklist that download, and put the scene back on the wishlist for a new search?`,
-              async () => {
-                fixStatus.textContent = ' fixing...';
-                try {
-                  const result = await window.SRW.runOp('releases_fix_wrong_download', {
-                    provider: r.provider, entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id,
-                    scene_stashdb_id: r.scene_stashdb_id, discard: wantedElsewhere,
-                  });
-                  if (result.error) { fixStatus.textContent = ` error: ${result.error}`; return; }
-                  if (result.wanted_elsewhere) { // nothing was changed: the lookup found that we want this file for another scene
-                    const w = result.wanted_elsewhere;
-                    window.SRW.notify('Fix wrong download', `Not discarded: the file is "${w.title || w.id}", which is on your ${w.list === 'upgrade' ? 'upgrade list' : 'wishlist'}.`
-                      + (w.list === 'wishlist' ? ' Use it for that scene, or discard it anyway.' : ' Discard it anyway if you do not need it.'), 'error');
-                    if (onChanged) onChanged();
-                    return;
-                  }
-                  if (onChanged) onChanged();
-                } catch (err) {
-                  fixStatus.textContent = ` error: ${err.message}`;
-                }
-              },
-              { danger: true },
-            );
-          },
-        });
-        // Re-check fingerprints (v0.235.0): somebody may have submitted fingerprints to the provider since the download was judged.
-        const recheckBtn = window.SRW.iconButton('button', 'faFingerprint', 'Re-check fingerprints', {
-          title: 'Ask the provider for the scene\'s fingerprints again and compare them with the file: a match imports it, otherwise it tells how close the file is',
-          onClick: async (e) => {
-            const button = e.currentTarget;
-            button.disabled = true;
-            window.SRW.setBusy(fixStatus, 'checking...');
-            try {
-              const result = await window.SRW.runOp('releases_recheck_fingerprints', {
-                provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
-              });
-              if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Re-check fingerprints', result.error, 'error'); return; }
-              fixStatus.textContent = ` ${result.message}`;
-              if (result.result === 'verified') {
-                window.SRW.notify('Re-check fingerprints', `"${r.title}": ${result.message}`, 'success');
-                if (onChanged) onChanged();
-              }
-            } catch (err) {
-              fixStatus.textContent = ` error: ${err.message}`;
-            } finally {
-              button.disabled = false;
-            }
-          },
-        });
-        // An UPGRADE download replaces a library file: the question names both files first, and says so when the new one is shorter.
-        const upgradeQuestion = async () => {
-          const cmp = await window.SRW.runOp('releases_upgrade_compare', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
-          if (cmp.error) throw new Error(cmp.error);
-          const clock = (s) => (s ? `${Math.floor(s / 60)}:${String(Math.round(s) % 60).padStart(2, '0')}` : '?');
-          const fmt = (f) => (f ? `${f.width}x${f.height}, ${clock(Math.round(f.duration || 0))} min, ${f.size ? `${(f.size / 1e9).toFixed(2)} GB` : '? GB'}` : 'not in Stash');
-          const missing = cmp.old && cmp.new ? Math.round((cmp.old.duration || 0) - (cmp.new.duration || 0)) : 0;
-          const warning = missing > 30 ? `WARNING: the new file is ${clock(missing)} min SHORTER than yours. ` : '';
-          return `${warning}Replace your file of "${r.title}" with this download? Yours: ${fmt(cmp.old)}. New: ${fmt(cmp.new)}. `
-            + 'The old file goes to the recycle bin; rating, markers and play history stay with the scene.';
-        };
-        // Asks (upgrades: after fetching both files' numbers), then runs `action`.
-        const askConfirm = async (button, question, action, options) => {
-          if (!r.upgrade_of) { confirmInline(button, question, action, options); return; }
-          button.disabled = true;
-          fixStatus.textContent = ' comparing the files...';
-          try {
-            const upgradeText = await upgradeQuestion();
-            fixStatus.textContent = '';
-            button.disabled = false;
-            confirmInline(button, upgradeText + (options && options.suffix ? ` ${options.suffix}` : ''), action, { ...options, danger: true });
-          } catch (err) {
-            button.disabled = false;
-            fixStatus.textContent = ` error: ${err.message}`;
-          }
-        };
-        const confirmBtn = window.SRW.iconButton('button', 'srwFileCheck', 'File is correct', {
-          title: 'The video IS this scene (e.g. a re-cut nobody registered a fingerprint for): keep the file and count it as imported',
-          onClick: (e) => askConfirm(e.currentTarget,
-            `Keep the file for "${r.title}" although it doesn't match the fingerprints? The scene gets this release's metadata and counts as imported.`,
-            async () => {
-              fixStatus.textContent = ' applying...';
-              const result = await window.SRW.runOp('releases_confirm_file', {
-                provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
-              });
-              if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('File is correct', result.error, 'error'); return; }
-              window.SRW.notify('File is correct', `"${r.title}" is imported (marked as confirmed by you).`, 'success');
-              if (onChanged) onChanged();
-            }),
-        });
-        // + Upload (v0.106.7): the same, and afterwards the file's fingerprints go to StashDB (public). StashDB releases only; hidden
-        // while Settings > Schedule & Import > "Allow submitting fingerprints" is off.
-        let uploadBtn = null;
-        if (r.provider === 'stashdb' && uploadEnabled) { // hidden while submitting is off (Settings > Schedule & Import)
-          uploadBtn = window.SRW.iconButton('button', 'faCloudArrowUp', 'Correct + submit to StashDB', {
-            title: 'Like "File is correct", and the fingerprints of the file are submitted to StashDB (public, cannot be undone)',
-            onClick: (e) => askConfirm(e.currentTarget,
-              `Keep the file for "${r.title}" AND submit its fingerprints to StashDB? That is public and cannot be undone.`,
-              async () => {
-                fixStatus.textContent = ' applying...';
-                const result = await window.SRW.runOp('releases_confirm_file', {
-                  provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, submit: true,
-                });
-                if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('File is correct', result.error, 'error'); return; }
-                if (result.submit_error) window.SRW.notify('Submit to StashDB', `The file is confirmed, but the submission failed: ${result.submit_error}`, 'error');
-                else window.SRW.notify('File is correct', `"${r.title}" is imported and its fingerprints were submitted to StashDB.`, 'success');
-                if (onChanged) onChanged();
-              }, { danger: true, suffix: 'The fingerprints are also submitted to StashDB: public, cannot be undone.' }),
-          });
-        }
-        // Which scene the wrong file really is (v0.260.0): found at the mismatch (older rows: "Which scene is it?"). On the wishlist -> the file can be used for it.
-        let check = null; // what the lookup stored: a scene ({id, title, list, source}) or an empty check ({id: null, checked, name_fits})
-        try { check = r.mismatch_found ? JSON.parse(r.mismatch_found) : null; } catch (e) { check = null; }
-        const found = check && check.id ? check : null;
-        const foundNote = el('div', { className: 'srw-muted' });
-        const extra = [];
-        const listName = (l) => (l === 'wishlist' ? 'your wishlist' : l === 'upgrade' ? 'your upgrade list' : '');
-        if (found) {
-          const where = found.list ? ` — which is on ${listName(found.list)}${found.list === 'upgrade' ? ' (not placed automatically)' : ''}.` : ' — not one you are looking for.';
-          // The scene's name opens it at the provider (stash-box), its studio is named next to it -- the same title can belong to another studio.
-          const sceneLink = () => el('a', { href: sceneUrl(r.provider, found.id), target: '_blank', rel: 'noopener noreferrer', textContent: `"${found.title || found.id}"` });
-          const studioPart = (found.studio || found.date) ? ` (${[found.studio, found.date].filter(Boolean).join(', ')})` : '';
-          foundNote.replaceChildren(...(found.source === 'name'
-            ? ['The release name looks like the scene ', sceneLink(), studioPart + (found.list ? `, which is on ${listName(found.list)}` : '') + ' — the hashes of the file do not confirm it.']
-            : ['The file is the scene ', sceneLink(), studioPart + where + (found.source === 'known' ? ' (same hashes as a release we already know)' : '')]));
-        } else if (check && check.checked) {
-          foundNote.textContent = `Checked ${check.checked}: no other scene is known for this file (provider and our own records). `
-            + (check.name_fits === true ? 'The release name fits this scene, so this is probably an encode nobody has registered — "File is correct" keeps it.'
-              : check.name_fits === false ? 'The release name does not fit this scene either.' : '');
-        }
-        if (found && found.duplicate_of) {
-          foundNote.append(document.createElement('br'), `The library has this exact file already: "${found.duplicate_of.title}" (${found.duplicate_of.path}). The download is a duplicate, so it is not offered for that scene.`);
-        }
-        if (found && (found.list === 'wishlist' || !found.list) && found.source !== 'name' && !found.duplicate_of) {
-          extra.push(window.SRW.iconButton('button', 'faArrowRight', 'Use for that scene', {
-            title: 'Tag the file as that scene, rename and move it to the naming scheme, count that wishlist scene as imported; this scene goes back on the wishlist and the wrong download is blocklisted',
-            onClick: (e) => confirmInline(e.currentTarget,
-              `Use the file for "${found.title}" (renamed + moved), blocklist this download and put "${r.title}" back on the wishlist? Nothing is deleted.` + (found.list ? '' : ` "${found.title}" is not on your wishlist; it only gets the file if it is not in your library yet.`),
-              async () => {
-                window.SRW.setBusy(fixStatus, 'placing...');
-                try {
-                  const result = await window.SRW.runOp('releases_place_file', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
-                  if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Use for that scene', result.error, 'error'); return; }
-                  const org = result.organized || {};
-                  const bad = (org.failed || []).length;
-                  const notOrg = (org.not_organized || [])[0];
-                  window.SRW.notify('Use for that scene', `The file now belongs to "${result.title}" (marked as imported, tagged, "${r.title}" is back on the wishlist). ` +
-                    ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : notOrg ? `It was NOT renamed: ${notOrg.reason || 'see Library > Organize library'}.` : 'It already had the right name.'), bad ? 'error' : 'success');
-                  if (onChanged) onChanged();
-                } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
-              }),
-          }));
-        }
-        // The wrong download, kept (v0.272.0, v0.273.0): as the scene the file really is (looked up when needed), else as a video of its own.
-        extra.push(window.SRW.iconButton('button', ['faFilm', 'faCheck'], 'Other video, keep file', {
-          title: 'Other video, keep file: the file stays in the library as the scene it really is (looked up at the provider by its hashes, else by the release name): that scene\'s details and performers are added in Stash and the file is renamed and moved. A video no provider knows is named after the title, date and studio you entered in Stash. The download is removed from the download client and blocklisted, and this scene is searched again',
-          onClick: (e) => confirmInline(e.currentTarget,
-            `Keep the file as the scene it really is${found ? ` ("${found.title}")` : ' (looked up now; a video nobody knows is named after the data entered in Stash)'}, remove the download from the download client, blocklist it and search "${r.title}" again? Nothing is deleted from the library.`,
-            async () => {
-              window.SRW.setBusy(fixStatus, 'looking up and moving...');
-              try {
-                const result = await window.SRW.runOp('releases_keep_file', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
-                if (result.error) { fixStatus.textContent = ` error: ${result.error}`; window.SRW.notify('Other video, keep file', result.error, 'error'); return; }
-                const what = result.placed ? `The file now belongs to "${result.title}" (tagged, renamed / moved).` : `Kept as ${result.new_path}.`;
-                window.SRW.notify('Other video, keep file', `${what} "${r.title}" is searched again.`
-                  + (result.placed || result.blocklisted_title ? '' : ' The download\'s name is unknown, so it could not be blocklisted.'), result.placed || result.blocklisted_title ? 'success' : 'error');
-                if (onChanged) onChanged();
-              } catch (err) { fixStatus.textContent = ` error: ${err.message}`; }
-            }),
+        const head = failedHeadline(r);
+        li.push(el('span', { className: `srw-wf-headline srw-wf-${head.tone}`, textContent: head.text }));
+        li.push(window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', {
+          className: 'srw-btn srw-btn-primary',
+          title: 'Play the library file and the download side by side, see which scene the download is, and choose what to do with it',
+          onClick: () => openFailedImportDialog(r, { uploadEnabled, onChanged: (what) => (what === 'gone' ? rowGone(r) : (onChanged ? onChanged() : null)) }),
         }));
-        // The lookup, an icon button like its neighbours (v0.260.17): the provider's registered hashes, our own known releases, then the release name.
-        extra.push(window.SRW.iconButton('button', 'faMagnifyingGlass', check ? 'Check again' : 'Check which scene it is', {
-          title: (check ? 'Check again: ' : 'Check which scene it is: ') + 'ask the provider which scene the hashes of this file are registered at, look the hashes up in our own known releases and compare the release name with the scenes you are looking for',
-          onClick: async (e) => {
-            const button = e.currentTarget;
-            button.disabled = true;
-            window.SRW.setBusy(fixStatus, 'checking...');
-            try {
-              const result = await window.SRW.runOp('releases_identify_file', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
-              if (result.error) { fixStatus.textContent = ` error: ${result.error}`; return; }
-              if (onChanged) onChanged(); // the row shows the result
-            } catch (err) { fixStatus.textContent = ` error: ${err.message}`; } finally { button.disabled = false; }
-          },
-        }));
-        if (foundNote.textContent) li.push(foundNote);
-        li.push(...extra);
-        li.push(recheckBtn, confirmBtn, ...(uploadBtn ? [uploadBtn] : []), fixBtn, fixStatus);
       }
       return window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item', 'data-scene-id': r.scene_stashdb_id }, li), r);
     }
@@ -911,6 +936,9 @@
       view.reload(); // the list is in the browser: no request
       bar.update();
     }
+    // One row left this tab (a grab started, a retry, a dismiss ...): only that row is taken out and the next entry comes in at the end of the page.
+    // The other tabs catch up with the quiet check that follows the sidecar's push (8 s after an own change, see liveChanged()).
+    const rowGone = (r) => { if (view) removeRows([r]); else if (onChanged) onChanged(); };
     const dismissible = (r) => !r._filmLi && r.status === 'sent_to_whisparr' && !r.download_job_id;
     let shownItems = [];
     let shownFiltered = false;
@@ -957,6 +985,10 @@
       perPage: 40,
       showFilterBarFrom: 10,
       fetchPage: window.SRW.localPageFetcher(() => sorted, fields),
+      // Rows that stay the same stay the same elements. Not for the Downloading tab: its rows register their progress bars while they are built.
+      reuseRows: !showProgress && !openScene,
+      rowKey: (r) => (r._filmLi ? `film:${(r._filmLi._film || {}).id}` : sceneKey(r)),
+      rowSig: (r) => (r._filmLi ? JSON.stringify(r._filmLi._film || null) : `${dismissible(r) && bar.isSelected(r) ? 1 : 0}${uploadEnabled ? 1 : 0}`),
       onTotal: (total, active) => { shownFiltered = active; if (drawReasonButtons) drawReasonButtons(); },
       renderItems: (items) => {
         shownItems = items;
@@ -984,6 +1016,18 @@
     if (hasDismiss && sorted.some(dismissible)) group.appendChild(bar.node);
     group.appendChild(view.node);
     await view.reset(); // rows (and their progress bars) exist before the poll below starts
+    // The quiet check of the page (render(), a live push) brings new rows in without building the page again: this tab keeps its filter, its page,
+    // its open panels; only the rows that differ are touched (reuseRows). The reason of a stuck scene is kept for the rows that were there.
+    group._rowKeys = () => releases.map(sceneKey);
+    group._setRows = (newRows, newMovieLis) => {
+      const had = new Map(releases.map((x) => [sceneKey(x), x]));
+      newRows.forEach((x) => { const o = had.get(sceneKey(x)); if (o && o._why && !x._why) x._why = o._why; });
+      releases = newRows;
+      sorted = sortedOf(newRows, newMovieLis);
+      summaryEl.textContent = `${label} — ${sorted.length}`;
+      view.reload(); // the list is in the browser: no request
+      bar.update();
+    };
     return group;
   }
 

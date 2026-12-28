@@ -231,6 +231,12 @@ def unidentified_apply(body: dict):
     return {"results": results}
 
 
+@router.post("/unidentified/accept")
+def unidentified_accept(body: dict):
+    """Marks scenes as good without a StashDB id (a tag in Stash), or takes the mark back."""
+    return _compare().unidentified_accept([str(x) for x in (body.get("scene_ids") or [])], bool(body.get("accepted", True)))
+
+
 @router.post("/review/{scene_id}/add")
 def review_add(scene_id: str):
     """Sends a scene to Review > Identify Scene: ADDS the review tag, nothing else on the scene changes."""
@@ -277,6 +283,14 @@ def run_recheck(dry_run=False):
 @router.get("/review/{scene_id}")
 def review_scene(scene_id: str):
     return _compare().scene(scene_id)
+
+
+@router.post("/review/{scene_id}/held")
+def review_held(scene_id: str, body: dict):
+    """The file is the same scene as one you have: {provider, provider_id, action: keep | replace | both}."""
+    if not body.get("provider") or not body.get("provider_id") or body.get("action") not in ("keep", "replace", "both"):
+        raise HTTPException(400, "provider, provider_id and action (keep | replace | both) are required")
+    return _compare().review_held(scene_id, body["provider"], body["provider_id"], body["action"])
 
 
 @router.post("/review/{scene_id}/status")

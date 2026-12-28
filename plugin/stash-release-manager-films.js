@@ -431,6 +431,7 @@
           () => films.filter((f) => viewKey(f) === key && !(key === 'wanted' && inReviewOrStuck(f)) && passesFilter(f, S)).sort((a, b) => (key === 'suggested' ? classRank(a) - classRank(b) : (key === 'late' ? String(b.release_date || '').localeCompare(String(a.release_date || '')) : 0))
             || (a.title || '').localeCompare(b.title || '')),
           {}),
+        reuseRows: true, rowSig: (f) => `${bulkRef && bulkRef.isSelected && bulkRef.isSelected(f) ? 1 : 0}${whisparrOff ? 1 : 0}`,
         renderItems: (items) => { shown = items; const ul = el('ul', { className: 'srw-release-list' }, items.map((f) => buildRow(f, bulkRef ? bulkRef.checkbox(f) : null))); if (bulkRef) bulkRef.update(); return ul; },
       });
       const barSlot = el('div');

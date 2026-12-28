@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.284.0';
+  const PLUGIN_VERSION = '0.295.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -66,7 +66,110 @@
   window.addEventListener('pagehide', leaving);
   window.addEventListener('pageshow', () => { pageLeaving = false; }); // back/forward cache: the page is alive again
 
-  async function runOp(mode, args = {}) {
+  // opcache begin
+  // Short-lived memory for the reads the pages make (v0.285.1). Every operation costs Stash a Python process start (~150 ms) however little the
+  // sidecar has to do, and switching between pages used to repeat the same 15-20 operations each time. Three kinds of operation:
+  //   cached reads  (TTL below)  : answered from memory while fresh; the same read issued twice at once is one call; the misses issued within
+  //                                the same few milliseconds travel together in one `batch` call (one process instead of many)
+  //   neutral reads (NEUTRAL)    : status polls and the like, passed through untouched, they neither use nor clear the memory
+  //   everything else            : a write (or an unknown mode): passed through, and the memory is emptied before and after, so a new or
+  //                                forgotten mode can never leave a page looking at old data
+  // `{ fresh: true }` skips the memory for one read (the Reload buttons). Answers are handed out as copies: callers sort and edit them.
+  function makeOpCache({ now = () => Date.now(), batchMs = 10 } = {}) {
+    const TTL = {};
+    const setTtl = (ms, modes) => modes.split(' ').forEach((m) => { TTL[m] = ms; });
+    setTtl(3000, 'scan_status'); // asked by every page to see whether a scan runs; a few seconds old is fine
+    setTtl(60000, 'settings_get_all settings_get_effective_connections settings_search_backend setup_status metadata_providers_list '
+      + 'metadata_providers_registry download_clients_list indexers_list quality_profiles_list muted_studios_list watchlist_list');
+    setTtl(20000, 'releases_query releases_library_status releases_local_scenes releases_reviews releases_stuck_reasons '
+      + 'indexer_search_stuck_preview films_stuck_preview watchlist_inactive_list watchlist_pending_decisions maintenance_counts '
+      + 'maintenance_counts_slow unknown_quality_list upgrades_list covers');
+    const NEUTRAL = new Set(('torrents_health releases_download_progress indexer_search_progress file_import_status sidecar_health health '
+      + 'upgrades_library_check_status upgrades_duration_status maintenance_check_status vr_check_status duration_check_status compare_status '
+      + 'organize_recount_status ui_overview connections_check download_clients_check sanity_check history_list films_list films_groups releases_list '
+      + 'convert_list convert_queue convert_history recycle_bin_files sabnzbd_history scene_page_status search_entity_state search_tags '
+      + 'search_scenes_by_tag watchlist_watch_state upgrades_get').split(' '));
+    // Only the heavy answers travel alone (a 2 MB list would hold the small ones back). The sidecar itself answers all the other reads in a few
+    // milliseconds; what made them slow was a Python process per read, six at a time competing for the CPU of the server.
+    const SLOW = new Set(['upgrades_list', 'covers']);
+    const store = new Map();
+    const inflight = new Map();
+    let epoch = 0;
+    let queue = [];
+    let timer = null;
+
+    const copy = (v) => (v && typeof v === 'object' ? JSON.parse(JSON.stringify(v)) : v);
+    const sorted = (k, v) => (v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map((x) => [x, v[x]])) : v);
+    const keyOf = (mode, args) => `${mode}\u0000${JSON.stringify(args || {}, sorted)}`;
+    function clear() { epoch += 1; store.clear(); inflight.clear(); }
+
+    function flush(send, sendBatch) {
+      const items = queue;
+      queue = [];
+      timer = null;
+      if (items.length === 1) { send(items[0].mode, items[0].args).then(items[0].resolve, items[0].reject); return; }
+      sendBatch(items.map((i) => ({ mode: i.mode, args: i.args }))).then((results) => {
+        items.forEach((it, n) => {
+          if (results && results[n] !== undefined) it.resolve(results[n]);
+          else send(it.mode, it.args).then(it.resolve, it.reject);
+        });
+      }, () => { // an older backend without `batch`, or a hiccup: every read on its own, as before
+        items.forEach((it) => send(it.mode, it.args).then(it.resolve, it.reject));
+      });
+    }
+    function fetchOne(mode, args, send, sendBatch) {
+      if (!sendBatch || SLOW.has(mode)) return send(mode, args);
+      return new Promise((resolve, reject) => {
+        queue.push({ mode, args, resolve, reject });
+        if (!timer) timer = setTimeout(() => flush(send, sendBatch), batchMs);
+      });
+    }
+
+    function run(mode, args, opts, send, sendBatch) {
+      const ttl = TTL[mode];
+      if (ttl === undefined) {
+        const harmless = NEUTRAL.has(mode) || (mode === 'stash_sync' && !(args && (args.add || args.overwrite)));
+        if (harmless) return send(mode, args);
+        clear();
+        const p = send(mode, args);
+        p.then(clear, clear);
+        return p;
+      }
+      const key = keyOf(mode, args);
+      const fresh = !!(opts && opts.fresh);
+      if (!fresh) {
+        const hit = store.get(key);
+        if (hit && now() - hit.at < ttl) return Promise.resolve(copy(hit.value));
+        const pending = inflight.get(key);
+        if (pending) return pending.then((r) => copy(r.pristine));
+      }
+      const started = epoch;
+      const shared = fetchOne(mode, args, send, sendBatch).then((v) => {
+        const pristine = copy(v);
+        if (epoch === started && !(v && v.error)) store.set(key, { at: now(), value: pristine });
+        return { v, pristine };
+      });
+      inflight.set(key, shared);
+      const done = () => { if (inflight.get(key) === shared) inflight.delete(key); };
+      shared.then(done, done);
+      return shared.then((r) => r.v);
+    }
+    return { run, clear };
+  }
+  // opcache end
+
+  const opCache = makeOpCache();
+  window.addEventListener('srw:counts-changed', () => opCache.clear());
+  window.addEventListener('srw:scan-finished', () => opCache.clear());
+  const runOp = (mode, args = {}, opts = {}) => opCache.run(mode, args, opts, rawRunOp, rawBatch);
+  async function rawBatch(ops) {
+    const r = await rawRunOp('batch', { ops });
+    if (!r || r.error || !Array.isArray(r.results)) throw new Error((r && r.error) || 'Batch failed');
+    return r.results;
+  }
+
+  async function rawRunOp(mode, args = {}) {
     const settings = await getSettings();
     const query = `
       mutation RunPluginOperation($plugin_id: ID!, $args: Map!) {
@@ -694,6 +797,47 @@
     ]);
     triggerButton.after(prompt);
     if (generic) placeConfirm(triggerButton, prompt);
+    keepConfirmVisible(prompt);
+  }
+
+  // The question must be fully visible and pressable: not below the viewport and not behind a fixed bar (the mobile footer / top bar of Stash).
+  // The bars are found by looking at what is on top at the question's own edges, so no bar has to be known by name. First the page scrolls
+  // by the missing amount; what the page cannot scroll (end of the page) the question is moved up/down with the independent `translate` property.
+  function keepConfirmVisible(prompt) {
+    const MARGIN = 8;
+    const vh = window.innerHeight;
+    const coverAt = (x, y) => {
+      const hit = document.elementFromPoint(x, y);
+      if (!hit || prompt.contains(hit)) return null;
+      for (let n = hit; n && n !== document.body; n = n.parentElement) {
+        const pos = getComputedStyle(n).position;
+        if (pos === 'fixed' || pos === 'sticky') return n.getBoundingClientRect();
+      }
+      return null;
+    };
+    const limits = () => {
+      const r = prompt.getBoundingClientRect();
+      let top = 0; let bottom = vh;
+      const xs = [0.15, 0.5, 0.85].map((f) => Math.min(Math.max(r.left + r.width * f, 1), window.innerWidth - 1));
+      const ys = [Math.min(r.bottom - 2, vh - 2), Math.max(r.top + 2, 1)];
+      ys.forEach((y) => xs.forEach((x) => {
+        const c = coverAt(x, y);
+        if (!c) return;
+        if (c.top + c.bottom > vh) bottom = Math.min(bottom, c.top); else top = Math.max(top, c.bottom);
+      }));
+      return { r, top, bottom };
+    };
+    const need = () => {
+      const { r, top, bottom } = limits();
+      if (r.bottom > bottom - MARGIN) return r.bottom - (bottom - MARGIN); // sticks out at the bottom: the buttons are what counts
+      if (r.top < top + MARGIN) return r.top - (top + MARGIN); // sticks out at the top (negative)
+      return 0;
+    };
+    const dy = need();
+    if (!dy) return;
+    window.scrollBy(0, dy);
+    const rest = need(); // what the page could not scroll (end of the page)
+    if (rest) prompt.style.translate = `0 ${-Math.round(rest)}px`;
   }
 
   // Lays the question over the trigger's place: absolute (see .srw-confirm-overlay), at the trigger's top, anchored to the side of its containing
@@ -1262,6 +1406,77 @@
     return `${short}${m ? ` (${m[1].trim()})` : ''}`;
   }
 
+  // ==================== Scene player + frames (shared by Compare scenes, Review and the failed-import dialog, v0.285.0) ====================
+
+  // A player for a Stash scene: the file as it is (Stash's /scene/<id>/stream), else Stash's transcode (a container a browser cannot play, or a
+  // failed native start). Seeking in a transcoded stream = reload from a start time. Returns {video, note, pl}: `note` is a line for messages,
+  // `pl` = {video, total, seek(s), time(), transcoded} for players that are driven together. No poster: Stash's screenshot is the provider's cover.
+  // "Muted" is remembered in the browser (v0.295.0). What the code itself mutes (two videos side by side) is not remembered.
+  const MUTED_KEY = 'srw:muted';
+  const prefMuted = () => { try { return localStorage.getItem(MUTED_KEY) === '1'; } catch (e) { return false; } };
+  function buildScenePlayer(sceneId, path, duration) {
+    const ext = ((path || '').split('.').pop() || '').toLowerCase();
+    const NATIVE_OK = ['mp4', 'm4v', 'webm', 'mov', 'mkv'];
+    const video = el('video', { className: 'srw-cmp-video', controls: 'controls', preload: 'metadata', playsinline: 'playsinline' });
+    const note = el('div', { className: 'srw-hint' });
+    const pl = {
+      video, total: duration || 0, transcoded: false, offset: 0,
+      // muted by the page: the user's "muted" wins unless they chose this player's sound themselves (`force`)
+      setMuted(muted, force = false) { const v = force ? muted : muted || prefMuted(); video._srwMuted = v; video.muted = v; },
+      url(start) { return `/scene/${sceneId}/stream.mp4?resolution=STANDARD${start ? `&start=${Math.floor(start)}` : ''}`; },
+      time() { return this.offset + (video.currentTime || 0); },
+      seek(to) {
+        const tt = Math.max(0, Math.min(this.total || to, to));
+        if (!this.transcoded) { video.currentTime = tt; return; }
+        const wasPlaying = !video.paused;
+        const wasMuted = video.muted;
+        this.offset = tt; video.src = this.url(tt); video.muted = wasMuted; video.load();
+        if (wasPlaying) { const pr = video.play(); if (pr && pr.catch) pr.catch(() => {}); }
+      },
+      useTranscode(msg) {
+        this.transcoded = true; this.offset = 0; video.src = this.url(0); video.load();
+        note.textContent = msg || 'Played through Stash’s transcode (lower quality). Use the buttons above to jump; the player’s own bar only covers what is loaded.';
+      },
+    };
+    pl.setMuted(false);
+    video.addEventListener('volumechange', () => {
+      if (video.muted === video._srwMuted) return; // our own change, or only the volume
+      video._srwMuted = video.muted;
+      try { localStorage.setItem(MUTED_KEY, video.muted ? '1' : '0'); } catch (e) { /* no storage */ }
+    });
+    if (NATIVE_OK.includes(ext)) {
+      video.src = `/scene/${sceneId}/stream`;
+      video.addEventListener('error', () => {
+        if (pl.transcoded) { note.textContent = 'Stash’s transcode failed too -- open the scene in Stash.'; return; }
+        note.replaceChildren('The browser can not play this file directly. ',
+          iconButton('button', 'faTv', 'Play through Stash’s transcode', { className: 'srw-btn srw-btn-sm', onClick: () => pl.useTranscode() }));
+      });
+    } else {
+      pl.useTranscode(`.${ext || '?'} is not playable in a browser -- played through Stash’s transcode (lower quality, starts slower). `
+        + 'Use the buttons above to jump; the player’s own bar only covers what is loaded.');
+      video.addEventListener('error', () => { note.textContent = 'Stash’s transcode failed -- open the scene in Stash.'; });
+    }
+    return { video, note, pl };
+  }
+
+  // Five real frames cut from THIS file: a decision made by looking needs them.
+  function buildSceneFrames(sceneId) {
+    const strip = el('div', { className: 'srw-cmp-frames' });
+    const btn = iconButton('button', 'faImages', 'Show frames from the file', { className: 'srw-btn srw-btn-sm',
+      title: 'Five frames cut from THIS file (10/30/50/70/90 %). Stash’s own screenshot is only the provider’s cover image.',
+      onClick: async () => {
+        btn.disabled = true; strip.textContent = 'cutting frames…';
+        const r = await runOp('compare_frames', { scene_id: sceneId });
+        btn.disabled = false;
+        if (r.error) { strip.textContent = `error: ${r.error}`; return; }
+        strip.replaceChildren(...(r.frames || []).map((f) => el('figure', { className: 'srw-cmp-frame' }, [
+          f.data_url ? el('img', { src: f.data_url, alt: '' }) : el('div', { className: 'srw-hint', textContent: 'no frame' }),
+          el('figcaption', { className: 'srw-hint', textContent: `${Math.floor(f.t / 60)}:${String(f.t % 60).padStart(2, '0')}` }),
+        ])));
+      } });
+    return el('div', {}, [el('div', { className: 'srw-toolbar' }, [btn, el('span', { className: 'srw-hint', textContent: 'Stash’s cover image is the provider’s picture, not from this file.' })]), strip]);
+  }
+
   // ==================== Activity indicator ====================
   //
   // A number on the Activity tab and a dot on this plugin's entry in Stash's top bar while downloads/imports run.
@@ -1318,7 +1533,7 @@
     // 2026-09-28: one download per scene; same scene imported via another provider.
     already_downloading: 'a download for this scene is already running',
     duplicate_download: 'the same release was already sent to SABnzbd (queue or history) -- not fetched again',
-    daily_grab_cap: 'the daily grab limit is reached (setting max_grabs_per_day)',
+    daily_grab_cap: 'the daily grab limit is reached; raise “Maximum grabs per day” in Settings > Search & Quality',
     already_in_library: 'already in the library (via another provider)',
     maybe_in_library: 'probably in the library already (same title, date and studio): not downloaded by itself, Search > Grab takes one anyway',
     needs_review: 'possible match — needs review',
@@ -1332,8 +1547,17 @@
   // later re-check might have found something after an earlier miss
   // was recorded, and the job id is the more current/authoritative
   // signal of the two.
-  function searchStatusLabel(downloadJobId, lastSearchResult) {
+  // `ownSearchFrom` (ISO time, v0.287.0): in RSS mode a release is matched against the feed only until its own indexer search is due -- the feed leaves
+  // no trace when it has nothing, so "not searched yet" read as if nobody had looked.
+  function searchStatusLabel(downloadJobId, lastSearchResult, ownSearchFrom = null) {
     if (downloadJobId) return 'grabbed';
+    if (!lastSearchResult && ownSearchFrom) {
+      const at = new Date(ownSearchFrom);
+      const two = (n) => String(n).padStart(2, '0');
+      return at.getTime() > Date.now()
+        ? `not in the RSS feed yet — own search from ${two(at.getDate())}.${two(at.getMonth() + 1)}. ${two(at.getHours())}:${two(at.getMinutes())}`
+        : 'not in the RSS feed yet — own search with the next run';
+    }
     if (!lastSearchResult) return 'not searched yet';
     return SEARCH_RESULT_LABEL[lastSearchResult] || lastSearchResult;
   }
@@ -2774,7 +2998,9 @@
       count.textContent = active.length ? String(active.length) : '';
       count.hidden = !active.length;
       chipsBox.replaceChildren(...shown.map((a) => el('span', { className: `srw-fb-chip${a.quiet ? ' srw-fb-chip-quiet' : ''}` }, [
-        el('span', { textContent: a.label }),
+        // `toggle` (v0.288.0): a click on the chip's words changes the filter instead of removing it (Find & add: require / leave out a tag)
+        a.toggle ? el('button', { type: 'button', className: 'srw-fb-chip-toggle', title: a.title || '', textContent: a.label, onClick: a.toggle })
+          : el('span', { textContent: a.label }),
         el('button', { type: 'button', className: 'srw-fb-chip-x', title: 'Remove this filter', 'aria-label': `Remove: ${a.label}`, textContent: '×', onClick: a.clear }),
       ])));
       chipsBox.hidden = !shown.length;
@@ -2793,7 +3019,7 @@
     let debounce = null;
     if (filters.includes('search')) {
       search = el('input', {
-        type: 'search', placeholder: filters.includes('description') ? 'Search title or studio…' : 'Search…',
+        type: 'search', placeholder: (opts.extra && opts.extra.placeholder) || (filters.includes('description') ? 'Search title or studio…' : 'Search…'),
         value: state.search, className: 'srw-search-input',
         oninput: (e) => {
           state.search = e.target.value;
@@ -2922,7 +3148,7 @@
     };
     shell = buildFilterShell({
       key: state, storeKey: `filters:${filters.join('+')}`, search, toggles,
-      clusters: [{ label: 'What', nodes: opts.extra && opts.extra.nodes ? [...opts.extra.nodes(change), ...what] : what }, { label: 'When', nodes: when }, { label: 'Source', nodes: source }, { label: 'Also show', nodes: opts.extra && opts.extra.also ? [...also, ...opts.extra.also(change)] : also }],
+      clusters: [{ label: (opts.extra && opts.extra.label) || 'What', nodes: opts.extra && opts.extra.nodes ? [...opts.extra.nodes(change), ...what] : what }, { label: 'When', nodes: when }, { label: 'Source', nodes: source }, { label: 'Also show', nodes: opts.extra && opts.extra.also ? [...also, ...opts.extra.also(change)] : also }],
       describe, hasText: () => Boolean((state.search || '').trim()) || state.description || state.tags,
       onClear: () => {
         Object.assign(state, { ...defaultFilterState(), pairingOptions: state.pairingOptions, castOptions: state.castOptions, reasonOptions: state.reasonOptions, ageOptions: state.ageOptions });
@@ -3058,7 +3284,7 @@
       }
     }
     update();
-    return { node, update, checkbox };
+    return { node, update, checkbox, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
   }
 
   // ---- the selection bar, menu style (v0.253.18) ----
@@ -3291,8 +3517,25 @@
       }
     }
     update();
-    return { node, update, checkbox };
+    // forget(items): take rows the caller has handled out of the selection
+    return { node, update, checkbox, forget: (items) => { items.forEach((x) => sel.delete(keyOf(x))); update(); }, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
   }
+
+  // reconcile begin
+  // Which rows of the list shown now can stay when the list is drawn again (v0.285.3). `oldList` / `newList` = [{ key, sig }] in row order: a row stays when
+  // the same key is there with the same signature. Without a usable key for every row (missing or twice) nothing can be matched: ok = false and the
+  // caller draws the list from scratch. Result: keep[i] = index in oldList to keep for new row i, or null for a row that is built new.
+  function planReconcile(oldList, newList) {
+    const unusable = (list) => list.some((e) => e.key === undefined || e.key === null || e.key === '') || new Set(list.map((e) => e.key)).size !== list.length;
+    if (unusable(oldList) || unusable(newList)) return { ok: false, keep: [] };
+    const at = new Map(oldList.map((e, i) => [e.key, i]));
+    const keep = newList.map((e) => {
+      const i = at.get(e.key);
+      return i !== undefined && oldList[i].sig !== undefined && oldList[i].sig === e.sig ? i : null;
+    });
+    return { ok: true, keep };
+  }
+  // reconcile end
 
   function buildFilteredPagedList({
     filters = [], fetchPage, renderItems, perPage = 40,
@@ -3302,6 +3545,11 @@
     // for again (back to a page, a filter seen before) and re-read quietly behind it (drawn again only when it differs); patchItems() changes the
     // page that is shown without any request. itemSig(item) = what decides how a row looks.
     keep = false, itemSig = null, bulkBar = null,
+    // reuseRows: true (v0.285.3): drawing the same page again (a row was removed, a status changed, the list was read again) changes only the rows that differ:
+    // a row whose item is unchanged stays the very same element (open panels, focus, a playing video stay), a gone row is removed, a new one comes in at its
+    // place (the next entry, at the end of the page). rowKey(item) names a row (default: id / provider+scene), rowSig(item) adds what else decides how it
+    // looks (a ticked box ...). Not for lists whose rows register their own elements while they are built (progress bars): those draw from scratch.
+    reuseRows = false, rowKey = null, rowSig = null,
     // filters of this list alone, behind the funnel with chips like the others: { nodes(changed) -> [control], also(changed) -> [control], describe(add), clear() } (the log, v0.281.2)
     extraFilters = null,
   }) {
@@ -3330,8 +3578,44 @@
     let shownSig = null;
     let shownKey = null;
 
+    // The parts of the last full list draw, kept for reuseRows: { ctx, ul, toolbar, pager, entries: [{ key, sig, node }], prefix }.
+    let shownParts = null;
+    const keyOfItem = (it) => {
+      if (rowKey) return rowKey(it);
+      if (it.id !== undefined && it.id !== null) return `id:${it.id}`;
+      if (it.provider && it.scene_stashdb_id) return `${it.provider}:${it.scene_stashdb_id}`;
+      if (it.scene_id !== undefined && it.scene_id !== null) return `scene:${it.scene_id}`;
+      return it.key;
+    };
+    const sigOfItem = (it) => {
+      try { return `${JSON.stringify(it)}|${rowSig ? rowSig(it) : ''}`; } catch (e) { return undefined; } // not plain data: such a row is always built new
+    };
+    // The row elements of what renderItems() returned: one child per item after `prefix` leading extras ("select this page" ...). null = they do not match.
+    function entriesOf(root, items) {
+      const prefix = root.children.length - items.length;
+      if (prefix < 0) return null;
+      return { prefix, list: items.map((it, i) => ({ key: keyOfItem(it), sig: sigOfItem(it), node: root.children[prefix + i] })) };
+    }
+    // `ul` (shown) takes the rows of `root` (just built): kept rows are not touched, the others come from `root`, leftovers go.
+    function applyReconcile(ul, root, entries, prev, plan) {
+      const fresh = [...root.children];
+      const desired = fresh.slice(0, entries.prefix); // the leading extras are always the new ones (they hold the caller's live controls)
+      entries.list.forEach((e, i) => { e.node = plan.keep[i] !== null ? prev.entries.list[plan.keep[i]].node : fresh[entries.prefix + i]; desired.push(e.node); });
+      let ref = ul.firstElementChild;
+      desired.forEach((node) => { if (node === ref) ref = ref.nextElementSibling; else ul.insertBefore(node, ref); });
+      while (ref) { const next = ref.nextElementSibling; ref.remove(); ref = next; }
+    }
+    const swapPart = (oldPart, newPart, ul, where) => {
+      if (oldPart && newPart) oldPart.replaceWith(newPart);
+      else if (oldPart) oldPart.remove();
+      else if (newPart) (where === 'before' ? ul.before(newPart) : ul.after(newPart));
+    };
+
     function draw(result, targetPage) {
-      listArea.innerHTML = '';
+      const ctx = reuseRows ? keyFor(targetPage) : null;
+      const prev = reuseRows && result && !result.error && result.items && result.items.length && shownParts && shownParts.ctx === ctx && shownParts.ul.isConnected
+        ? shownParts : null;
+      if (!prev) { listArea.innerHTML = ''; shownParts = null; }
       if (!result || result.error) {
         listArea.appendChild(el('p', { textContent: `Error: ${(result && result.error) || 'unknown'}` }));
         return false;
@@ -3359,9 +3643,25 @@
         return true;
       }
       const topPager = totalPages > 1 ? buildPagerControls(page, totalPages, result.total, load, perPage) : null;
-      if (bulkNode || topPager) listArea.appendChild(el('div', { className: 'srw-list-toolbar' }, [bulkNode || el('span'), topPager || el('span')]));
-      listArea.appendChild(renderItems(result.items));
-      if (totalPages > 1) listArea.appendChild(buildPagerControls(page, totalPages, result.total, load, perPage));
+      const toolbar = (bulkNode || topPager) ? el('div', { className: 'srw-list-toolbar' }, [bulkNode || el('span'), topPager || el('span')]) : null;
+      const root = renderItems(result.items);
+      const bottomPager = totalPages > 1 ? buildPagerControls(page, totalPages, result.total, load, perPage) : null;
+      const entries = reuseRows ? entriesOf(root, result.items) : null;
+      if (prev && entries && prev.prefix === entries.prefix && prev.ul.tagName === root.tagName && prev.ul.className === root.className) {
+        const plan = planReconcile(prev.entries.list, entries.list);
+        if (plan.ok) { // the shown list stays; only the rows that differ are touched
+          applyReconcile(prev.ul, root, entries, prev, plan);
+          swapPart(prev.toolbar, toolbar, prev.ul, 'before');
+          swapPart(prev.pager, bottomPager, prev.ul, 'after');
+          shownParts = { ctx, ul: prev.ul, toolbar, pager: bottomPager, entries, prefix: entries.prefix };
+          return true;
+        }
+      }
+      if (prev) listArea.innerHTML = '';
+      if (toolbar) listArea.appendChild(toolbar);
+      listArea.appendChild(root);
+      if (bottomPager) listArea.appendChild(bottomPager);
+      shownParts = reuseRows && entries ? { ctx, ul: root, toolbar, pager: bottomPager, entries, prefix: entries.prefix } : null;
       return true;
     }
 
@@ -3601,6 +3901,7 @@
       clearTimeout(hintTimer);
     }
     const unsubscribe = subscribeLive((msg) => {
+      if (msg.type === 'release_changed' || msg.type === 'hello') opCache.clear(); // what the pages read may have changed
       if (gone()) { detach(); return; }
       if (msg.type === 'live') {
         if (hint) { // shown only when the stream stays down for a few seconds (a reconnect or a page change is no reason to flash it)
@@ -3653,7 +3954,7 @@
   window.SRW = {
     PLUGIN_ID, PLUGIN_NAME, PLUGIN_VERSION, ICON_BASE, GITHUB_URL, installPageIcons, applyActivityCount,
     getContentScope, resetContentScope, scopeAllows, pageScope, pageAllows, viewKind: null,
-    getSettings, runOp, sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
+    getSettings, runOp, invalidateOps: () => opCache.clear(), sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
     getRoute, onNavigate, initNavigationWatcher,
     el, waitForElement, entityIcon, buildPageHeader,
     watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
@@ -3663,7 +3964,7 @@
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
-    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
+    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
   };
   startActivityWatch();
   loadProviders();

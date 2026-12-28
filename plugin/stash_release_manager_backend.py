@@ -32,8 +32,37 @@ def main():
     # Stash's own API key, StashDB/ThePornDB keys and the other stash-boxes are read from Stash here and handed to the sidecar
     # (see _sync_from_stash()); the page's first calls (setup status, header connection check) carry it, so a new installation
     # needs nothing typed in.
+    if mode == "batch":
+        print(json.dumps({"output": run_batch(input_data, args, sidecar_url)}))
+        return
     sync_report = _sync_from_stash(sidecar_url, input_data, args) if mode in _SYNC_MODES else None
+    print(json.dumps({"output": run_mode(mode, args, sidecar_url, sync_report)}))
 
+
+def run_batch(input_data, args, sidecar_url):
+    """Several read operations in ONE process (v0.285.1): every operation costs Stash a Python process start (about 150 ms) whatever the sidecar
+    does, so the page collects the reads it makes at the same moment and sends them together. `args["ops"]` = [{"mode", "args"}]; the answer is
+    {"results": [value | {"error"}]} in the same order. The sync with Stash (setup_status / connections_check) is done once for the whole batch."""
+    from concurrent.futures import ThreadPoolExecutor
+    ops = args.get("ops") or []
+    shared = {k: v for k, v in args.items() if k not in ("ops", "mode")}
+    sync_report = None
+    first_sync = next((o for o in ops if o.get("mode") in _SYNC_MODES), None)
+    if first_sync is not None:
+        sync_report = _sync_from_stash(sidecar_url, input_data, {**shared, **(first_sync.get("args") or {})})
+
+    def one(op):
+        op_mode = op.get("mode", "")
+        try:
+            return run_mode(op_mode, {**shared, **(op.get("args") or {}), "mode": op_mode}, sidecar_url, sync_report if op_mode in _SYNC_MODES else None)
+        except Exception as e:  # one failing operation must not take the others down
+            return {"error": f"{type(e).__name__}: {e}"}
+    with ThreadPoolExecutor(max_workers=max(1, min(8, len(ops)))) as pool:
+        return {"results": list(pool.map(one, ops))}
+
+
+def run_mode(mode, args, sidecar_url, sync_report=None):
+    """The answer of one operation (the dispatch of `mode` to the sidecar)."""
     if mode == "stash_sync":
         result = sync_report
     elif mode == "health":
@@ -162,6 +191,8 @@ def main():
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/place-file", {}, timeout=600)
     elif mode == "releases_keep_file":
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/keep-file", {}, timeout=600)
+    elif mode == "releases_wrong_file":
+        result = _get(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/wrong-file", timeout=60)
     elif mode == "releases_upgrade_compare":
         result = _get(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/upgrade-compare", timeout=60)
     elif mode == "releases_recheck_fingerprints":
@@ -519,6 +550,9 @@ def main():
     elif mode == "compare_search":
         result = _post(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}/search",
                        {"scene_id": args.get("scene_id"), "query": args.get("query")}, timeout=180)
+    elif mode == "compare_review_held":
+        result = _post(sidecar_url, f"/maintenance/compare/review/{args.get('scene_id')}/held",
+                       {k: args.get(k) for k in ("provider", "provider_id", "action")}, timeout=3600)
     elif mode == "compare_adopt":
         result = _post(sidecar_url, f"/maintenance/compare/pair/{args.get('id')}/adopt",
                        {k: args.get(k) for k in ("scene_id", "provider", "provider_id", "organize")}, timeout=300)
@@ -614,6 +648,8 @@ def main():
         result = _post(sidecar_url, "/maintenance/convert/" + mode.split("_", 1)[1], body, timeout=60)
     elif mode == "upgrades_list":
         result = _get(sidecar_url, "/maintenance/upgrades", timeout=30)
+    elif mode == "upgrades_get":
+        result = _get(sidecar_url, f"/maintenance/upgrades/{int(args.get('id'))}", timeout=15)
     elif mode == "upgrades_refresh":
         result = _post(sidecar_url, "/maintenance/upgrades/refresh", {}, timeout=300)
     elif mode == "upgrades_bulk":
@@ -764,6 +800,9 @@ def main():
         result = _post(sidecar_url, "/maintenance/compare/unidentified/check", {"scene_ids": args.get("scene_ids") or []}, timeout=300)
     elif mode == "compare_unidentified_apply":
         result = _post(sidecar_url, "/maintenance/compare/unidentified/apply", {"scene_ids": args.get("scene_ids") or []}, timeout=300)
+    elif mode == "compare_unidentified_accept":
+        result = _post(sidecar_url, "/maintenance/compare/unidentified/accept",
+                       {"scene_ids": args.get("scene_ids") or [], "accepted": bool(args.get("accepted", True))}, timeout=120)
     elif mode == "compare_unorganized":
         result = _get(sidecar_url, "/maintenance/compare/unorganized" + ("?refresh=true" if args.get("refresh") else ""), timeout=120)
     elif mode == "compare_unorganized_preview":
@@ -990,7 +1029,7 @@ def main():
     else:
         result = {"error": f"Unknown mode: {mode}"}
 
-    print(json.dumps({"output": result}))
+    return result
 
 
 def _handle_hook(input_data, args):
@@ -1165,10 +1204,21 @@ def _err(prefix, e):
     return {"error": f"{prefix}: {e}"}
 
 
+def _http_error(resp):
+    """The sidecar's own sentence ({"detail": "..."}) in full; anything else as HTTP status + the start of the body."""
+    try:
+        detail = resp.json().get("detail")
+    except (ValueError, AttributeError):
+        detail = None
+    if isinstance(detail, str) and detail:
+        return detail
+    return f"HTTP {resp.status_code}: {resp.text[:300]}"
+
+
 def _get(sidecar_url, path, timeout=30):
     try:
         resp = requests.get(f"{sidecar_url}{path}", timeout=timeout)
-        return resp.json() if resp.ok else {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
+        return resp.json() if resp.ok else {"error": _http_error(resp)}
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
 
@@ -1176,7 +1226,7 @@ def _get(sidecar_url, path, timeout=30):
 def _post(sidecar_url, path, data, timeout=30):
     try:
         resp = requests.post(f"{sidecar_url}{path}", json=data, timeout=timeout)
-        return resp.json() if resp.ok else {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
+        return resp.json() if resp.ok else {"error": _http_error(resp)}
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
 
@@ -1184,7 +1234,7 @@ def _post(sidecar_url, path, data, timeout=30):
 def _put(sidecar_url, path, data, timeout=30):
     try:
         resp = requests.put(f"{sidecar_url}{path}", json=data, timeout=timeout)
-        return resp.json() if resp.ok else {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
+        return resp.json() if resp.ok else {"error": _http_error(resp)}
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
 
@@ -1192,7 +1242,7 @@ def _put(sidecar_url, path, data, timeout=30):
 def _delete(sidecar_url, path, timeout=30):
     try:
         resp = requests.delete(f"{sidecar_url}{path}", timeout=timeout)
-        return resp.json() if resp.ok else {"error": f"HTTP {resp.status_code}: {resp.text[:300]}"}
+        return resp.json() if resp.ok else {"error": _http_error(resp)}
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
 

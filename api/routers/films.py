@@ -312,7 +312,7 @@ _GRAB_MESSAGES = {
     indexer_search.RESULT_NO_DOWNLOAD_CLIENT: "no download client is configured for this release's protocol (Settings > Download clients)",
     indexer_search.RESULT_CLIENT_NOT_IMPLEMENTED: "this download client type is not supported yet",
     indexer_search.RESULT_DUPLICATE_DOWNLOAD: "the download client already has this release (queue or history)",
-    indexer_search.RESULT_DAILY_CAP: "the daily grab cap is reached (setting max_grabs_per_day)",
+    indexer_search.RESULT_DAILY_CAP: "the daily grab limit is reached; raise \"Maximum grabs per day\" in Settings > Search & Quality",
     indexer_search.RESULT_GRAB_FAILED: "the download client accepted the request but returned no job",
 }
 
@@ -332,7 +332,7 @@ def _grab_film(film, candidate, as_scene=False):
     sent = indexer_search.send_to_download_client(
         _db, candidate, lambda msg: history.event("warning", "movies", f"{film['title']}: {msg}", details={"release": candidate.get("title")}))
     if sent["result"] != indexer_search.RESULT_GRABBED:
-        raise HTTPException(400, _GRAB_MESSAGES.get(sent["result"], sent["result"]))
+        raise HTTPException(400, indexer_search.grab_cap_text(_db) if sent["result"] == indexer_search.RESULT_DAILY_CAP else _GRAB_MESSAGES.get(sent["result"], sent["result"]))
     film_repo.update(_db, film_id, status="grabbed", download_client_id=sent["client_row"]["id"], download_job_id=sent["nzo_id"],
                      grabbed_title=candidate.get("title"), grabbed_at=film_repo.now(), last_search_result="grabbed", import_error=None,
                      review_candidate=None, as_scene=1 if as_scene else 0, upgrading=1 if upgrade else 0)

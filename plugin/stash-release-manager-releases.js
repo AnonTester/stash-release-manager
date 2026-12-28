@@ -1451,7 +1451,7 @@
         li.push(el('span', {
           className: 'srw-search-status',
           title: r.last_search_at ? `Last checked: ${r.last_search_at.slice(0, 16).replace('T', ' ')}` : '',
-          textContent: window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result),
+          textContent: window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result, r.own_search_from),
         }));
         // Backend-aware (2026-09-25, stage 3) -- see core.js's
         // buildSearchActions(): Whisparr fallback only with Whisparr

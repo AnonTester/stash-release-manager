@@ -6,6 +6,19 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.287.0 - 0.295.1
+Rebuild the sidecar container and reload the plugin. One database table is rebuilt at the first start (Review marks): make a backup first.
+- **Find & add** looks and works like the other lists (tabs, filter bar, pager, tick boxes) and has saved searches next to the search field.
+- **Unidentified scenes:** two tabs (no id / StashDB id missing), the fingerprint result as a mark on its own line, "Good as it is" takes a scene off the list.
+- **Review: Identify** (new name): "No source yet" status, several scenes at once, a date filter; hits are explained in words; a scene you already have can be compared and decided; "Not this one" is remembered.
+- **Films under Review:** Scenes | Movies switch, the Group is shown, ThePornDB is searched when you open the film and fitting titles come first, a single-scene fingerprint hit is explained.
+- The players remember "muted". The Stash-Sense 2 hint appears only when that plugin is installed.
+- **Fix:** "Identify by fingerprint" answered HTTP 500.
+- Includes AnonTester's 0.285.2, 0.285.3, 0.286.0 and 0.286.1. Thank you!
+
+## 0.285.0 - 0.286.0 (includes AnonTester's 0.285.0 and 0.285.1)
+- Import failed rows have one button "Compare and decide"; a rename plugin moving a file no longer breaks the failed import; faster pages; Jump to finds single settings.
+
 ## 0.284.0
 - **Plugin Menu 0.7.0:** the Release Manager lists its pages there, folded out under its entry. Without Plugin Menu nothing changes.
 

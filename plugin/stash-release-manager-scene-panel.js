@@ -10,6 +10,7 @@
   let token = 0;
   let observer = null;
   let timer = null;
+  let onVisible = null;
 
   const STATES = {
     downloading: { tone: 'busy', path: '/queue/downloading', label: (s) => `Downloading${s.percentage != null ? ` ${Math.round(s.percentage)}%` : ''}`,
@@ -26,6 +27,7 @@
     token += 1;
     if (observer) { observer.disconnect(); observer = null; }
     if (timer) { clearTimeout(timer); timer = null; }
+    if (onVisible) { document.removeEventListener('visibilitychange', onVisible); onVisible = null; }
     document.getElementById(BOX_ID)?.remove();
   }
 
@@ -70,7 +72,14 @@
     if (my !== token || !sub) return;
 
     let last = null;
+    let stale = false;
+    let loadedAt = 0;
     async function load() {
+      // A tab in the background does not ask: browsers slow its timers down anyway, and it would show the state of the last visit. It asks as soon
+      // as the tab is shown again (so the button does not claim "Search now" for a scene whose upgrade was done meanwhile).
+      if (document.hidden) { stale = true; return; }
+      stale = false;
+      loadedAt = Date.now();
       let status;
       try { status = await runOp('scene_page_status', { scene_id: route.id }); } catch (e) { return; }
       if (my !== token || !status || status.error) return;
@@ -99,6 +108,8 @@
       if (timer) clearTimeout(timer);
       load();
     }
+    onVisible = () => { if (!document.hidden && my === token && (stale || Date.now() - loadedAt > 15000)) { if (timer) clearTimeout(timer); load(); } };
+    document.addEventListener('visibilitychange', onVisible);
     await load();
     // Stash redraws the header when the scene changes or is saved: put the status back
     const host = document.querySelector('.scene-tabs') || sub.parentElement;
