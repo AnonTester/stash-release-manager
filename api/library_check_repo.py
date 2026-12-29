@@ -107,6 +107,13 @@ def set_finding_status(db, finding_id, status, applied_title=None, error=None):
         )
 
 
+def close_for_scene(db, scene_id, applied_title):
+    """The open finding of a scene was settled outside the Fingerprint check (e.g. "This is the whole film")."""
+    with db.connect() as conn:
+        conn.execute("UPDATE library_check_finding SET status = 'applied', applied_title = ?, resolved_at = datetime('now') WHERE scene_id = ? AND status = 'pending'",
+                     (applied_title, str(scene_id)))
+
+
 def delete_finding(db, finding_id):
     """A finding that is no longer true (the re-check found the scene matches after all): gone, not 'resolved' -- the status column only knows
     pending / applied / failed / dismissed."""

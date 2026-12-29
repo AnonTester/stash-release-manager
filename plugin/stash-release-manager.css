@@ -2611,6 +2611,7 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 
 /* Import folder: the subfolders to analyse (v0.269.0) -- its own line below the source row */
 .srw-import-folders { flex-basis: 100%; width: 100%; }
+.srw-release-item > .srw-maintenance-paths { flex-basis: 100%; width: 100%; }
 .srw-tree, .srw-tree ul { list-style: none; margin: 0; padding: 0; }
 .srw-tree ul { padding-left: 1.6rem; }
 .srw-tree-row { display: flex; align-items: center; gap: 0.4rem; min-height: 1.6rem; }
@@ -2676,3 +2677,9 @@ button.srw-tree-toggle { cursor: pointer; }
 /* Unidentified / Not organized (v0.299.0) */
 .srw-match-cover { width: 160px; max-height: 110px; object-fit: cover; border-radius: 3px; flex: 0 0 auto; }
 .srw-ready-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.srw-fp-meta { flex-basis: 100%; }
+
+/* The videos of a movie folder without a group, and what can be done with them (v0.312.0) */
+.srw-group-tools { flex-basis: 100%; width: 100%; }
+.srw-group-video { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.15rem 0; }
+.srw-group-video label { margin: 0; overflow-wrap: anywhere; }

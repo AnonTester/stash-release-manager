@@ -70,11 +70,33 @@ class Movies:
             return os.path.dirname(path), True
         return path, False
 
+    @staticmethod
+    def _words(text):
+        return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+    @classmethod
+    def fitting_groups(cls, title, year, groups):
+        """The groups whose name is the folder's title or its beginning (or begins with it), for "Add to that group": the exact title first, then the
+        longest match, then the same year; at most five."""
+        words, hits = cls._words(title), []
+        for g in groups:
+            name = cls._words(g["name"])
+            n = min(len(name), len(words))
+            if n and name[:n] == words[:n] and len("".join(name[:n])) >= 4:
+                rank = (name == words, n, bool(year) and (g.get("date") or "")[:4] == year)
+                hits.append((rank, {"id": g["id"], "name": g["name"], "date": g.get("date"), "scenes": g.get("scene_count")}))
+        hits.sort(key=lambda h: h[0], reverse=True)
+        return [g for _rank, g in hits[:5]]
+
     def videos_without_group(self):
         scenes = self.stash._graphql(_NO_GROUP_QUERY, {})["findScenes"]["scenes"]
         by_title = defaultdict(list)  # normalized title -> existing groups (an empty one is a ready-made target)
+        by_word = defaultdict(list)  # first word of the name -> groups, for fitting_groups()
         for g in self.stash._graphql(_ALL_GROUPS_QUERY, {})["findGroups"]["groups"]:
             by_title[self._norm(g["name"])].append(g)
+            words = self._words(g["name"])
+            if words:
+                by_word[words[0]].append(g)
         folders = defaultdict(list)
         meta = {}
         roots = self.movie_roots()
@@ -109,7 +131,8 @@ class Movies:
                       "scenes": cands[0]["scene_count"]} if cands else None)
             rows.append({"folder": key[len(root):] if key.startswith(root) else key, "root": root.rstrip("/"),
                          "title": title, "year": year, "minutes": total, "videos": vids, "flags": flags,
-                         "existing_group": match})
+                         "existing_group": match,
+                         "groups": self.fitting_groups(title, year, by_word.get((self._words(title) or [""])[0], []))})
         rows.sort(key=lambda r: (r["root"], r["folder"].lower()))
         return rows
 
@@ -377,17 +400,33 @@ class Movies:
 
     @staticmethod
     def tpdb_search(client, query, minutes=None):
-        """ThePornDB movie search (one request): [{id, title, year, minutes, site, performers, length_ok, url}]. `minutes` = the length
-        of the film's file(s); a hit within 10 % of it is marked length_ok."""
-        resp = client._get("/movies", params={"q": query, "per_page": 10})
-        resp.raise_for_status()
+        """ThePornDB movie search: [{id, title, year, minutes, site, performers, length_ok, url}]. `minutes` = the length of the film's
+        file(s); a hit within 10 % of it is marked length_ok; `image` = the front cover. ThePornDB lists a short title's namesakes in no
+        useful order, so up to 4 pages are read (v0.313.2) and the hits sorted: the searched title with a fitting length, the searched
+        title, a fitting length, the rest as ThePornDB gave them."""
+        found = []
+        for page in range(1, 5):
+            resp = client._get("/movies", params={"q": query, "per_page": 25, "page": page})
+            if page > 1 and getattr(resp, "status_code", None) == 429:
+                break  # the pages read so far are shown rather than nothing
+            resp.raise_for_status()
+            body = resp.json()
+            found.extend(body.get("data") or [])
+            if page >= ((body.get("meta") or {}).get("last_page") or 1):
+                break
+
+        def plain(text):
+            return "".join(ch for ch in str(text or "").casefold() if ch.isalnum())
+
+        wanted = plain(query)
         out = []
-        for d in resp.json().get("data") or []:
+        for d in found:
             dm = (d.get("duration") or 0) / 60
             out.append({"id": d["id"], "title": d.get("title"), "year": int((d.get("date") or "0")[:4] or 0), "minutes": round(dm, 1),
                         "site": (d.get("site") or {}).get("name"), "performers": len(d.get("performers") or []),
-                        "length_ok": bool(dm and minutes and abs(dm / minutes - 1) <= 0.10),
+                        "length_ok": bool(dm and minutes and abs(dm / minutes - 1) <= 0.10), "image": d.get("image") if isinstance(d.get("image"), str) else None,
                         "url": f"https://theporndb.net/movies/{d['slug']}" if d.get("slug") else d.get("url"), "source_url": d.get("url")})
+        out.sort(key=lambda h: (plain(h["title"]) != wanted, not h["length_ok"]))  # stable: ties keep ThePornDB's order
         return out
 
     def link_group_to_tpdb(self, movie, group_id, link_needle="theporndb.net/movies/"):

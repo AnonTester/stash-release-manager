@@ -22,6 +22,7 @@ import time
 import requests
 
 import history
+import library_check_repo
 import library_check
 import release_repo
 import scene_alias
@@ -76,6 +77,17 @@ def add_pairs(db, pairs):
             conn.execute("INSERT INTO compare_pair (scene_a, scene_b, label) VALUES (?, ?, ?)", (a, b, p.get("label")))
             added += 1
     return added
+
+
+def open_pair(db, a, b):
+    """The id of the stored pair of these two scenes, in either order; a finished one is opened again (the user asked to compare them)."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT id, status FROM compare_pair WHERE (scene_a = ? AND scene_b = ?) OR (scene_a = ? AND scene_b = ?)", (a, b, b, a)).fetchone()
+        if row is None:
+            return None
+        if row["status"] == "done":
+            conn.execute("UPDATE compare_pair SET status = 'pending', resolved_at = NULL WHERE id = ?", (row["id"],))
+        return row["id"]
 
 
 _FULL_DATE = re.compile(r"(?<!\d)(?:((?:19[7-9]|20[0-4])\d)[-._ ](0[1-9]|1[0-2])[-._ ](0[1-9]|[12]\d|3[01])|(0[1-9]|[12]\d|3[01])\.(0[1-9]|1[0-2])\.((?:19[7-9]|20[0-4])\d))(?!\d)")
@@ -1411,6 +1423,7 @@ class SceneCompare:
             return {"error": f"failed while {step}: {type(e).__name__}: {str(e)[:300]}"}
         set_review_mark(self.db, scene_id, None)
         duration_check.forget(self.db, scene_id)
+        library_check_repo.close_for_scene(self.db, scene_id, "Whole film")
         unid_invalidate(self.db)
         history.add("info", "history", "compare", f"Whole film: scene reset, Group {title!r} {'kept (the scene was in it)' if existing else 'made'} ({len(ids)} scene(s))",
                     scene_id=str(scene_id), scene_title=full["title"], details={"group": res["group_id"], "tpdb": tpdb_id, "scenes": ids,
@@ -1419,6 +1432,24 @@ class SceneCompare:
                 "reused": bool(existing)}
 
     UNMATCHED_DIR = "/scenes/_UNMATCHED"
+
+    def park(self, scene_id):
+        """Park a file of a list that is not the Review list (Import folder, Unidentified scenes): the review tag the move needs is added and
+        taken off by the move itself. Nothing is touched while Stash's job queue is busy, and a move that fails takes the added tag off
+        again (v0.315.2; before, the scene stayed tagged although the file had not moved)."""
+        busy = self.get_importer().queue_guard()
+        if busy:
+            return busy
+        added = self.review_add(scene_id)
+        if added.get("error"):
+            return added
+        result = self.move_unmatched(scene_id)
+        if result.get("error") and not added.get("already") and not result["error"].startswith("moved on disk"):
+            try:
+                self._remove_review_tag(scene_id, self.scene(scene_id, with_provider=False), f"Parking failed, tag '{self.REVIEW_TAG}' removed again")
+            except Exception as e:  # noqa: BLE001
+                result["error"] += f" (the scene keeps the tag '{self.REVIEW_TAG}': {e})"
+        return result
 
     def move_unmatched(self, scene_id):
         """Parks the scene's file in <root>/scenes/_UNMATCHED/<its old sub folders>/ until it can be identified. The Stash scene

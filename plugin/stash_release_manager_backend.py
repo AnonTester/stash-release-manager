@@ -709,7 +709,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         else:  # a long folder choice does not fit into a URL
             result = _post(sidecar_url, "/maintenance/import/analyse", {"root": args.get("root"), "folders": only}, timeout=1800)
     elif mode == "import_saved":
-        result = _get(sidecar_url, f"/maintenance/import/saved?root={quote(str(args.get('root')))}", timeout=60)
+        result = _get(sidecar_url, f"/maintenance/import/saved?root={quote(str(args.get('root')))}", timeout=300)
     elif mode == "import_saved_put":
         result = _post(sidecar_url, "/maintenance/import/saved", {k: args.get(k) for k in ("root", "r", "at")}, timeout=120)
     elif mode == "import_group_files":
@@ -839,6 +839,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, "/system/restart", {}, timeout=15)
     elif mode == "transfer_import_apply":
         result = _post(sidecar_url, "/transfer/import/apply", {"name": args.get("name"), "groups": args.get("groups")}, timeout=600)
+    elif mode == "compare_park":
+        result = _post(sidecar_url, f"/maintenance/compare/park/{quote(str(args.get('scene_id')))}", {}, timeout=900)
     elif mode == "compare_review_add":
         result = _post(sidecar_url, f"/maintenance/compare/review/{quote(str(args.get('scene_id')))}/add", {}, timeout=60)
     elif mode == "vr_check_frame":
@@ -847,6 +849,12 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, f"/maintenance/vr-check/findings/{args.get('finding_id')}/dismiss", {}, timeout=15)
     elif mode == "vr_check_fix":
         result = _post(sidecar_url, f"/maintenance/vr-check/findings/{args.get('finding_id')}/fix", {}, timeout=120)
+    elif mode == "maintenance_check_details":
+        result = _get(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/details", timeout=60)
+    elif mode == "maintenance_check_group":
+        result = _get(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/group", timeout=120)
+    elif mode == "maintenance_check_choose":
+        result = _post(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/choose", {"candidate_id": args.get("candidate_id")}, timeout=120)
     elif mode == "maintenance_check_recheck":
         result = _post(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/recheck", {}, timeout=120)
     elif mode == "maintenance_check_confirm":

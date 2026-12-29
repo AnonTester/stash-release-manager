@@ -31,7 +31,39 @@
     document.getElementById(BOX_ID)?.remove();
   }
 
-  function build(status, onUpgrade) {
+  // "Compare with…" (v0.308.0): a pair of this scene and another one, opened right here in the Compare dialog.
+  function sceneIdFrom(text) {
+    const t = String(text || '').trim();
+    const m = t.match(/scenes\/(\d+)/) || t.match(/^#?(\d+)$/);
+    return m ? m[1] : null;
+  }
+
+  function askCompare(sceneId) {
+    const { el } = window.SRW;
+    const input = el('input', { type: 'text', placeholder: 'Scene number or link', style: 'width: 18rem; max-width: 100%' });
+    const status = el('p', { className: 'srw-hint' });
+    let modal = null;
+    const start = async () => {
+      const other = sceneIdFrom(input.value);
+      if (!other) { status.textContent = 'Enter the number of the other scene, or paste the address of its page.'; return; }
+      if (other === String(sceneId)) { status.textContent = 'That is this scene.'; return; }
+      status.textContent = 'adding…';
+      const r = await window.SRW.runOp('compare_add', { a: String(sceneId), b: other });
+      if (r.error || !r.id) { status.textContent = `error: ${r.error || 'the pair could not be added'}`; return; }
+      modal.close();
+      window.SRW_Maintenance.openCompare(r.id);
+    };
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') start(); });
+    const node = el('div', {}, [
+      el('p', { className: 'srw-hint', textContent: 'Which scene do you want to compare this one with? The pair also appears under Library > Compare scenes until you mark it done.' }),
+      el('div', { className: 'srw-toolbar' }, [input, el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Compare', onClick: start })]),
+      status,
+    ]);
+    modal = window.SRW.openModal('Compare with…', node, { size: 'modal-md' });
+    input.focus();
+  }
+
+  function build(status, onUpgrade, sceneId) {
     const { el } = window.SRW;
     const box = el('span', { id: BOX_ID, className: 'srw-scene-status' });
     const def = STATES[status.state];
@@ -51,7 +83,10 @@
       btn.addEventListener('click', () => onUpgrade(btn));
       box.appendChild(btn);
     }
-    return box.childNodes.length ? box : null;
+    box.appendChild(el('button', {
+      type: 'button', className: 'srw-scene-upgrade', textContent: 'Compare with…', title: 'SRM: play this scene side by side with another one', onClick: () => askCompare(sceneId),
+    }));
+    return box;
   }
 
   function place(box) {
@@ -85,7 +120,7 @@
       if (my !== token || !status || status.error) return;
       last = status;
       document.getElementById(BOX_ID)?.remove();
-      place(build(status, upgrade));
+      place(build(status, upgrade, route.id));
       // while something is going on the status follows it
       const active = ['downloading', 'importing', 'problem'].includes(status.state);
       timer = setTimeout(load, active ? 8000 : 60000);
@@ -115,7 +150,7 @@
     const host = document.querySelector('.scene-tabs') || sub.parentElement;
     if (host && my === token) {
       observer = new MutationObserver(() => {
-        if (my === token && last && !document.getElementById(BOX_ID) && document.querySelector('.scene-subheader')) place(build(last, upgrade));
+        if (my === token && last && !document.getElementById(BOX_ID) && document.querySelector('.scene-subheader')) place(build(last, upgrade, route.id));
       });
       observer.observe(host, { childList: true, subtree: true });
     }

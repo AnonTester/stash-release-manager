@@ -6,6 +6,22 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.315.2
+- **Import folder:** rows can be ticked to import, park, send to Review or check several files at once. It loads much faster on large libraries (Stash narrows the scenes by folder).
+- "Park in _UNMATCHED" touches nothing while Stash's job queue is busy, and a failed move leaves no tag behind.
+- Rebuild the sidecar container and reload the plugin.
+
+## 0.314.0
+- **Import folder** shows only what the last analysis looked at, has the usual filters plus one for the reason, icon buttons, and "Search by name" compares the matches next to the player.
+- One folder tree and one match dialog for all pages that use them.
+
+## 0.309.0 - 0.313.3
+- **Fingerprint check:** one list of findings with filters and bulk actions, Scenes | Movies, matches compared next to the player, "Add to group" and "This is the whole film" for movie scenes.
+- ThePornDB movie search shows covers and all hits, the fitting one first; "too many requests" is waited out.
+
+## 0.308.0 - 0.308.1
+- Compare scenes reworked; Fingerprint check shows when it last ran and picks folders from a tree.
+
 ## 0.307.0
 - **Video encoder can be switched off** (Settings > Search & Quality > Video encoder). A 2160p release taken as a last resort is then imported as it is (the 2160p size limit applies to it), and Library > Convert is off.
 - **The Organized hook leaves a file in a movie folder without a group where it is**, instead of moving it among the single scenes.

@@ -544,6 +544,8 @@ def import_saved(root: str):
         row = conn.execute("SELECT value FROM maintenance_state WHERE key = ?", (_saved_key(root),)).fetchone()
     saved = json.loads(row["value"]) if row else None
     removed = _prune_saved(root, saved) if saved else 0
+    if saved:
+        _add_scene_fields(saved["r"].get("items") or [])
     return {"saved": saved, "removed": removed}
 
 
@@ -571,6 +573,7 @@ def import_reanalyse(body: dict):
             counts[i["kind"]] = counts.get(i["kind"], 0) + 1
         saved["r"]["counts"] = counts
         _save_analysis(root, saved["r"], saved.get("at"))
+    _add_scene_fields(res["items"])
     return res
 
 
@@ -618,6 +621,7 @@ def import_analyse(root: str, folders: str | None = None):
     except (ValueError, TypeError):
         raise HTTPException(status_code=400, detail="folders must be a JSON list")
     result = importer.analyse(root, chosen)
+    result["scope"] = None if chosen is None else sorted(set(chosen))  # what THIS run looked at: the page shows these rows
     if chosen is not None:  # a part of the source: the rows of the other folders stay from the kept analysis, these are replaced
         with _db.connect() as conn:
             row = conn.execute("SELECT value FROM maintenance_state WHERE key = ?", (_saved_key(root),)).fetchone()
@@ -636,6 +640,7 @@ def import_analyse(root: str, folders: str | None = None):
             result["folders"] = sorted(set(old.get("folders") or []) | mine) if old.get("folders") is not None else None
     result["saved_at"] = int(time.time() * 1000)
     _save_analysis(root, result, result["saved_at"])
+    _add_scene_fields(result["items"])  # for the list's filters; read fresh each time, not kept
     return result
 
 
@@ -737,7 +742,7 @@ def import_finish(body: dict):
 
 @router.get("/movies/no-group")
 def movies_no_group(refresh: bool = False):
-    folders, at = kept_lists.get(_db, "movies_no_group", lambda: _movies().videos_without_group(), refresh)
+    folders, at = kept_lists.get(_db, "movies_no_group2", lambda: _movies().videos_without_group(), refresh)
     return {"folders": folders, "kept_at": at}
 
 
@@ -839,7 +844,7 @@ def movies_compare_groups(refresh: bool = False):
     """Film folders without a group next to the empty groups they may belong to (suggestions only, group_compare.py). The two lists it is made
     from are the kept ones of Movies & groups (v0.241.7); the pairing itself is quick and always uses the current "Not this" choices."""
     m = _movies()
-    folders, at1 = kept_lists.get(_db, "movies_no_group", lambda: m.videos_without_group(), refresh)
+    folders, at1 = kept_lists.get(_db, "movies_no_group2", lambda: m.videos_without_group(), refresh)
     groups, at2 = kept_lists.get(_db, "movies_groups_empty", lambda: m.groups_without_files(), refresh)
     return {**group_compare.build(_db, folders, groups), "kept_at": min(at1, at2)}
 
@@ -916,7 +921,7 @@ def slow_counts():
         ("unidentified", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s.get("has"))),
         # Movies & groups: the videos in the movie folders that are in no group yet (v0.241.8), from the kept list of that page. (Compare groups is
         # a tab of that page since v0.242.0; its number is in the tab.)
-        ("movies", lambda: len(kept_lists.get(_db, "movies_no_group", lambda: _movies().videos_without_group())[0])),
+        ("movies", lambda: len(kept_lists.get(_db, "movies_no_group2", lambda: _movies().videos_without_group())[0])),
         # Not organized (v0.248.0; since v0.299.0 without the untitled scenes that have no id -- those are on Unidentified scenes only)
         ("untitled", lambda: len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
     ):
@@ -1266,12 +1271,50 @@ def status():
         "mismatch_count": run["mismatch_count"],
         "unverifiable_count": run["unverifiable_count"],
         "error": run["error"],
+        "started_at": run["started_at"],
+        "finished_at": run["finished_at"],
+        "scope_paths": json.loads(run.get("scope_paths") or "[]"),
     }
 
 
 @router.get("/library-check/findings")
 def findings(status: str = "pending", kind: str | None = None):
-    return {"findings": library_check_repo.list_findings(_db, status=status, kind=kind)}
+    rows = library_check_repo.list_findings(_db, status=status, kind=kind)
+    _add_scene_fields(rows)
+    return {"findings": rows}
+
+
+def _movie_folder_roots():
+    from routers import compare as compare_router
+    try:
+        return compare_router._compare()._movie_roots()
+    except Exception:  # not set up: only the groups tell
+        logging.getLogger(__name__).warning("movie folders not read", exc_info=True)
+        return []
+
+
+def _add_scene_fields(rows):
+    """What the list works on (v0.309.2): date, studio, description and tags of each finding's scene, and whether it is a movie scene (v0.310.0, as on Not
+    organized: it has a group or lies in a movie folder). One request (an alias per id, so a deleted scene answers null); without Stash the list comes
+    without them."""
+    ids = sorted({str(r["scene_id"]) for r in rows if str(r["scene_id"]).isdigit()})
+    if not ids:
+        return
+    try:
+        data = _get_stash_client()._graphql(
+            "query {" + " ".join(f's{i}: findScene(id: "{i}") {{ date details studio {{ name }} performers {{ name }} tags {{ name }} groups {{ group {{ name }} }} files {{ path duration }} }}' for i in ids) + " }", {})
+    except Exception:
+        logging.getLogger(__name__).warning("scene fields of the library check findings not read", exc_info=True)
+        return
+    roots = _movie_folder_roots()
+    for r in rows:
+        sc = data.get(f"s{r['scene_id']}") or {}
+        groups = [g["group"]["name"] for g in sc.get("groups") or []]
+        r.update(groups=groups, movie=bool(groups) or scene_compare._in_folders(sc.get("files"), roots),
+                 seconds=next((f.get("duration") for f in sc.get("files") or []), None))
+        r.update(scene_date=sc.get("date"), scene_studio=(sc.get("studio") or {}).get("name"), scene_details=sc.get("details"),
+                 scene_tags=", ".join(t["name"] for t in sc.get("tags") or []),
+                 scene_performers=", ".join(p["name"] for p in sc.get("performers") or []))
 
 
 @router.post("/library-check/findings/{finding_id}/apply")
@@ -1293,6 +1336,92 @@ def apply_finding(finding_id: int):
     except Exception as e:
         library_check_repo.set_finding_status(_db, finding_id, "failed", error=str(e))
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _finding_provider(finding):
+    """(lookup client, provider row, endpoint for Stash calls -- None = StashDB) of the run that made a finding."""
+    key = library_check_repo.provider_of_finding(_db, finding)
+    lookup, prow = _resolve_provider(key)
+    return lookup, prow, None if key == "stashdb" else prow["endpoint"]
+
+
+@router.get("/library-check/findings/{finding_id}/details")
+def finding_details(finding_id: int):
+    """What a row shows besides the stored finding (v0.309.0): the scene's studio, date and length, and per candidate its cover, length, whether the scene carries that id now
+    and which other scene has it."""
+    finding = library_check_repo.get_finding(_db, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="finding not found")
+    lookup, prow, endpoint = _finding_provider(finding)
+    stash = _get_stash_client()
+    sc = stash._graphql("query($id: ID!) { findScene(id: $id) { date studio { name } files { duration } stash_ids { endpoint stash_id } } }",
+                        {"id": str(finding["scene_id"])})["findScene"]
+    if not sc:
+        return {"missing": True, "candidates": []}
+    current = next((i["stash_id"] for i in sc["stash_ids"] if i["endpoint"] == prow["endpoint"]), None)
+    candidates = []
+    for c in finding["candidates"]:
+        try:
+            d = lookup.get_scene_detail(c["id"]) or {}
+        except Exception:  # the row still shows what the run stored
+            logging.getLogger(__name__).warning("details of candidate %s not read", c["id"], exc_info=True)
+            d = {}
+        other = stash.find_scene_by_stashdb_id(c["id"], endpoint)
+        candidates.append({"id": c["id"], "title": d.get("title") or c.get("title"), "date": d.get("date") or d.get("release_date") or c.get("date"),
+                           "studio": ((d.get("studio") or c.get("studio")) or {}).get("name"),
+                           "image_url": d.get("image_url") or next((i.get("url") for i in d.get("images") or []), None),
+                           "minutes": round(d["duration"] / 60) if d.get("duration") else None, "current": c["id"] == current,
+                           "held_by": str(other["id"]) if other and str(other["id"]) != str(finding["scene_id"]) else None})
+    seconds = next((f.get("duration") for f in sc["files"]), None)
+    return {"studio": (sc.get("studio") or {}).get("name"), "date": sc.get("date"), "minutes": round(seconds / 60) if seconds else None,
+            "seconds": seconds, "current_id": current, "candidates": candidates}
+
+
+def _movies_tool():
+    from routers import compare as compare_router
+    return compare_router._compare()._movies()
+
+
+@router.get("/library-check/findings/{finding_id}/group")
+def finding_group(finding_id: int):
+    """"Add to group" on a movie scene without a group (v0.311.0): its movie folder as Movies & groups lists it (videos without a group, fitting groups).
+    Adding is movies/create-group."""
+    finding = library_check_repo.get_finding(_db, finding_id)
+    if not finding:
+        raise HTTPException(status_code=404, detail="finding not found")
+    film = next((r for r in _movies_tool().videos_without_group() if any(str(v["scene_id"]) == str(finding["scene_id"]) for v in r["videos"])), None)
+    if not film:
+        return {"error": "this scene is in a group by now, or its file lies in no movie folder"}
+    return film
+
+
+@router.post("/library-check/findings/{finding_id}/choose")
+def choose_candidate(finding_id: int, body: dict):
+    """"That's it" on one candidate of a finding (v0.309.0): the id the scene already has closes the finding, another one is taken over like "Apply". A failure
+    leaves the finding open. body {"candidate_id": ...}"""
+    finding = library_check_repo.get_finding(_db, finding_id)
+    if not finding or finding.get("status") != "pending":
+        raise HTTPException(status_code=404, detail="no open finding with this id")
+    target = str(body.get("candidate_id") or "")
+    if target not in [c["id"] for c in finding["candidates"]]:
+        raise HTTPException(status_code=400, detail="this is not one of the finding's candidates")
+    _lookup, prow, endpoint = _finding_provider(finding)
+    stash = _get_stash_client()
+    scene = stash.scene_for_fingerprint_check(finding["scene_id"])
+    if scene is None:
+        raise HTTPException(status_code=400, detail="Stash has no scene with this id any more")
+    if any(i["endpoint"] == prow["endpoint"] and i["stash_id"] == target for i in scene["stash_ids"]):
+        library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title="Confirmed by you")
+        history.event("info", "maintenance", f"Fingerprint check: \"{finding.get('scene_title')}\" keeps its id (confirmed by the user)", details={"scene": finding.get("scene_id")})
+        return {"ok": True, "changed": False}
+    try:
+        result = library_check.apply_fix(stash, finding["scene_id"], target, endpoint=endpoint, keep_other_endpoints=endpoint is not None)
+    except Exception as e:
+        logging.getLogger(__name__).warning("choosing %s for scene %s failed", target, finding["scene_id"], exc_info=True)
+        raise HTTPException(status_code=400, detail=str(e))
+    library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title=result["title"])
+    history.event("info", "maintenance", f"Fingerprint check: \"{finding.get('scene_title')}\" is now \"{result['title']}\"", details={"scene": finding.get("scene_id")})
+    return {"ok": True, "changed": True, "title": result["title"]}
 
 
 @router.post("/library-check/findings/{finding_id}/recheck")

@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.307.0';
+  const PLUGIN_VERSION = '0.315.2';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -806,6 +806,8 @@
   // The bars are found by looking at what is on top at the question's own edges, so no bar has to be known by name. First the page scrolls
   // by the missing amount; what the page cannot scroll (end of the page) the question is moved up/down with the independent `translate` property.
   function keepConfirmVisible(prompt) {
+    // In a dialog only the dialog scrolls (v0.313.1: the search for bars below took the fixed dialog itself for one and pushed the question out of sight).
+    if (prompt.closest('.srw-modal')) { prompt.scrollIntoView({ block: 'nearest' }); return; }
     const MARGIN = 8;
     const vh = window.innerHeight;
     const coverAt = (x, y) => {

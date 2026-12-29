@@ -55,10 +55,41 @@ class Client:
     def _get(self, path, params=None): self.last = (path, params); return Resp()  # noqa: E702
 c = Client()
 res = Movies.tpdb_search(c, "some film", 90)
-check("search: one request, hits within 10 % of the file length are marked", c.last[0] == "/movies" and res[0]["length_ok"] and not res[1]["length_ok"] and res[0]["year"] == 2012 and res[1]["year"] == 0)
+check("search: one request for one page, hits within 10 % of the file length are marked", c.last[0] == "/movies" and res[0]["length_ok"] and not res[1]["length_ok"] and res[0]["year"] == 2012 and res[1]["year"] == 0)
 
 check("search: Preview points to the ThePornDB page, not to the shop page", res[0]["url"] == "https://theporndb.net/movies/t1" and res[0]["source_url"] == "https://shop.example/t1"
       and res[1]["url"] is None)
+
+class Paged:
+    calls = []
+    def _get(self, path, params=None):
+        page = params["page"]; self.calls.append(page)  # noqa: E702
+        data = {1: [{"id": "1", "title": "Example Films", "duration": 5400}, {"id": "2", "title": "Other", "duration": 10800}], 2: [{"id": "3", "title": "Example Film", "duration": 3000}],
+                3: [{"id": "4", "title": "EXAMPLE FILM", "duration": 10800}]}[page]
+        class R(Resp):
+            def json(self): return {"data": data, "meta": {"last_page": 3}}
+        return R()
+p = Paged()
+res = Movies.tpdb_search(p, "Example Film", 180)
+check("search: all pages are read, the searched title with a fitting length comes first", p.calls == [1, 2, 3] and [h["id"] for h in res] == ["4", "3", "2", "1"])
+
+import theporndb_client as tc  # noqa: E402
+
+class Limit(Resp):
+    def __init__(self, status, headers=None): self.status_code, self.headers = status, headers or {}  # noqa: E704
+slept, answers = [], [Limit(429, {"Retry-After": "7"}), Limit(429), Limit(200)]
+tc.time.sleep = slept.append
+client = tc.ThePornDBClient("https://example.invalid", "k")
+client.session.get = lambda url, **kw: answers.pop(0)
+check("429: waits as named, then as set, and returns the good answer", client._get("/movies").status_code == 200 and slept == [7, 15])
+slept.clear()
+answers[:] = [Limit(429), Limit(429), Limit(429)]
+check("429: gives up after two waits", client._get("/movies").status_code == 429 and slept == [5, 15])
+
+class Cut(Paged):
+    def _get(self, path, params=None):
+        return Limit(429) if params["page"] == 2 else super()._get(path, params)
+check("search: a limit on a later page keeps the hits read so far", [h["id"] for h in Movies.tpdb_search(Cut(), "Example Film", 180)] == ["2", "1"])
 
 print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall ok")
 sys.exit(1 if FAILS else 0)

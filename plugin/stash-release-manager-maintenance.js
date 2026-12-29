@@ -7,7 +7,7 @@
  * permanently in the plugin itself (2026-09-16 request), instead of
  * only being runnable by hand from the terminal. A "Library Check"
  * (full library, or scoped to one or more directories picked via
- * Stash's own real directory browser -- see buildDirectoryPicker()
+ * Stash's own real directory browser -- see buildFolderTree()
  * below) checks every local scene carrying a StashDB stash_id against
  * StashDB's own registered fingerprints (api/library_check.py,
  * api/routers/maintenance.py). Confirmed mismatches (exactly one
@@ -19,7 +19,6 @@
 (function () {
   'use strict';
 
-  let selectedIds = new Set();
   let pollTimer = null;
 
   // Maintenance areas (2026-10-04, UI review): every tool is its own page with its own address
@@ -288,10 +287,10 @@
       hint.textContent = `Compares the fingerprints of your files with the ones ${n} has registered and finds scenes whose ${n} ID is wrong `
         + `-- a local scene pointing at the wrong ${n} scene -- and says what the file really is. A wrong ID can be corrected here (title, `
         + 'date, performers, studio and tags are taken over from the right scene); files and Whisparr are never touched. '
-        + `Scenes ${n} cannot judge (no fingerprints registered yet, or several candidates) are listed under "Needs manual review".`;
+        + `Scenes ${n} cannot judge (no fingerprints registered yet, or several candidates) are listed as “Unclear”.`;
       slowNote.hidden = chosen().batch !== false;
       slowNote.textContent = `${n} is asked one file at a time, so a check of the whole library takes long (about one request per second per file). `
-        + 'Pick directories below to check a part, or re-check single scenes from "Needs manual review".';
+        + 'Pick directories below to check a part, or re-check single scenes listed as “Unclear”.';
     };
     fillTexts();
     providerSelect.addEventListener('change', fillTexts);
@@ -307,14 +306,18 @@
     const progressWrap = el('div', { className: 'srw-maintenance-progress' });
     const resultsWrap = el('div', { className: 'srw-maintenance-results' });
 
-    const picker = buildDirectoryPicker();
+    const picker = buildFolderTree();
     content.appendChild(picker.el);
     content.appendChild(el('div', { className: 'srw-toolbar' }, [startBtn]));
     content.appendChild(progressWrap);
     content.appendChild(resultsWrap);
 
     startBtn.addEventListener('click', async () => {
-      const scopedPaths = picker.getScopePaths();
+      const scopedPaths = picker.getSelection();
+      if (!scopedPaths) {
+        progressWrap.replaceChildren(el('span', { className: 'srw-release-mismatch-warning', textContent: 'Tick at least one folder, or choose “All folders”.' }));
+        return;
+      }
       startBtn.disabled = true;
       resultsWrap.innerHTML = '';
       try {
@@ -348,139 +351,182 @@
       pollStatus(progressWrap, resultsWrap, startBtn);
     } else if (status.phase === 'done' || status.phase === 'failed') {
       renderProgress(progressWrap, status);
-      const counts = await renderFindings(resultsWrap);
+      const counts = await renderFindings(resultsWrap, (c) => renderProgress(progressWrap, status, c));
       renderProgress(progressWrap, status, counts);
     }
   }
 
-  // Mirrors Stash's own native "Select folders" dialog (the one
-  // behind Scan/Clean/Generate's "Selective..." buttons) as closely
-  // as possible, using the exact same server-side directory browse
-  // (stash_client.browse_directory(), confirmed live 2026-09-16 via
-  // schema introspection to be the real `directory(path)` query Stash
-  // itself uses) -- replaces an earlier flat "all 7 configured
-  // top-level paths, checked by default" checkbox design that
-  // couldn't pick a subdirectory at all.
-  //
-  // Interaction, same as Stash's own dialog: a "File path" box shows
-  // the currently browsed directory; clicking a subdirectory row
-  // navigates into it; "Up a directory" goes to its parent; "+ Add"
-  // commits the CURRENTLY BROWSED path into a selected-paths list
-  // (shown as removable chips) -- distinct from "the path you're
-  // looking at right now". Quick-jump buttons for Stash's own
-  // configured top-level library paths sit above the browser so
-  // starting from e.g. /data/Scenes doesn't require manually
-  // navigating there from the filesystem root every time.
-  function buildDirectoryPicker() {
+  // The one folder tree of the plugin (v0.314.0; before: three of its own). Fingerprint check, the sources of Import folder and "Add folder" use it.
+  //  folders = null  -> read from Stash, one level per opened folder; the roots are Stash's library folders
+  //  folders = list  -> a fixed list [{name: "a/b" below the source ("" = the source itself), scenes}], with file counts
+  //  single  = true  -> one folder is picked (radio), from the file system root (also folders Stash does not know yet)
+  // Returns {el, getSelection()}: [] = everything, a list = the chosen folders, null = "Selected folders" with nothing ticked.
+  // A lazy tree answers with path prefixes (a tick takes everything below), a fixed list with exactly the folders that hold files.
+  let treeSeq = 0;
+  function buildFolderTree({ folders = null, single = false, onPick = null, storageKey = null, openKeys = new Set(), keyPrefix = '' } = {}) {
     const { el } = window.SRW;
-    let mode = 'full'; // 'full' | 'selective'
-    let selectedPaths = [];
-    let libraryPaths = [];
-    let browsePath = null;
-    let browseParent = null;
-    let browseDirs = [];
+    const fixed = Array.isArray(folders);
+    const group = `srw-tree-${treeSeq += 1}`;
+    const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+    let kept = {};
+    try { kept = (storageKey && JSON.parse(window.localStorage.getItem(storageKey) || 'null')) || {}; } catch (e) { kept = {}; }
+    const keptOn = new Set(kept.ticked || []);
+    let mode = single ? 'selective' : (kept.mode || 'full');
+    const summary = el('p', { className: 'srw-hint' });
+    const treeList = el('ul', { className: 'srw-tree' });
+    const roots = [];
+    let asked = false;
 
-    const fullRadio = el('input', { type: 'radio', name: 'srw-maint-scope' });
-    fullRadio.checked = true;
-    const selectiveRadio = el('input', { type: 'radio', name: 'srw-maint-scope' });
-
-    const shortcutsWrap = el('div', { className: 'srw-maintenance-shortcuts' });
-    const chipsWrap = el('div', { className: 'srw-maintenance-chips' });
-    const browserWrap = el('div', { className: 'srw-maintenance-browser' });
-    const selectiveDetail = el('div', { className: 'srw-maintenance-selective', hidden: true }, [
-      shortcutsWrap, chipsWrap, browserWrap,
-    ]);
-
-    const wrap = el('div', { className: 'srw-maintenance-paths' }, [
-      el('div', { className: 'srw-hint' }, ['Library scope:']),
-      el('label', { className: 'srw-maintenance-path-label' }, [fullRadio, ' Full library']),
-      el('label', { className: 'srw-maintenance-path-label' }, [selectiveRadio, ' Select directories…']),
-      selectiveDetail,
-    ]);
-
-    function setMode(next) {
-      mode = next;
-      selectiveDetail.hidden = mode !== 'selective';
+    const newNode = (path, name, extra = {}) => ({ path, name, on: false, kids: null, open: false, box: null, scenes: null, ...extra });
+    const isFull = (n) => (n.kids && n.kids.length ? n.kids.every(isFull) : n.on);
+    const isSome = (n) => (n.kids && n.kids.length ? n.kids.some(isSome) : n.on);
+    const setAll = (n, on) => { n.on = on; (n.kids || []).forEach((k) => setAll(k, on)); };
+    const leaves = () => { const out = []; const walk = (n) => (n.kids ? n.kids.forEach(walk) : out.push(n)); roots.forEach(walk); return out; };
+    const picked = () => {
+      if (fixed) return leaves().filter((n) => n.on).map((n) => n.path);
+      const out = [];
+      const walk = (n) => { if (isFull(n)) out.push(n.path); else (n.kids || []).forEach(walk); };
+      roots.forEach(walk);
+      return out;
+    };
+    const keep = () => {
+      if (!storageKey) return;
+      try { window.localStorage.setItem(storageKey, JSON.stringify({ mode, ticked: picked() })); } catch (e) { /* blocked: not remembered */ }
+    };
+    function show() {
+      if (single) { summary.textContent = ''; return; }
+      const walk = (n) => {
+        if (n.box) { n.box.checked = isFull(n); n.box.indeterminate = !n.box.checked && isSome(n); }
+        (n.kids || []).forEach(walk);
+      };
+      roots.forEach(walk);
+      const n = picked().length;
+      const files = fixed ? leaves().filter((x) => x.on).reduce((sum, x) => sum + x.scenes, 0) : null;
+      summary.textContent = n ? `${n} folder(s) chosen${fixed ? `, ${files} file(s)` : ''}. A tick takes everything below the folder.` : 'Tick the folders. A tick takes everything below the folder.';
     }
-    fullRadio.addEventListener('change', () => { if (fullRadio.checked) setMode('full'); });
-    selectiveRadio.addEventListener('change', () => { if (selectiveRadio.checked) setMode('selective'); });
 
-    function renderChips() {
-      chipsWrap.innerHTML = '';
-      selectedPaths.forEach((p) => {
-        const removeBtn = el('button', { className: 'srw-chip-remove', textContent: '×', title: 'Remove' });
-        removeBtn.addEventListener('click', () => {
-          selectedPaths = selectedPaths.filter((x) => x !== p);
-          renderChips();
-        });
-        chipsWrap.appendChild(el('span', { className: 'srw-chip' }, [p, removeBtn]));
+    function row(node) {
+      const toggle = el('button', { type: 'button', className: 'srw-tree-toggle' });
+      const list = el('ul', {});
+      const note = el('span', { className: 'srw-release-date', textContent: node.scenes === null ? '' : String(node.scenes) });
+      if (single) {
+        node.box = el('input', { type: 'radio', name: group });
+        node.box.addEventListener('change', () => { if (node.box.checked && onPick) onPick(node.path); });
+      } else {
+        node.box = el('input', { type: 'checkbox' });
+        node.box.addEventListener('change', () => { setAll(node, node.box.checked); show(); keep(); });
+      }
+      const key = `${keyPrefix}${node.path}`;
+      const none = () => { toggle.textContent = ''; toggle.disabled = true; };
+      const draw = () => {
+        list.style.display = node.open ? '' : 'none';
+        toggle.textContent = node.open ? '▾' : '▸';
+        toggle.title = node.open ? 'Close' : 'Open';
+        toggle.setAttribute('aria-expanded', String(node.open));
+      };
+      node.openNow = async () => {
+        if (node.kids === null) {
+          if (fixed) return;
+          note.textContent = 'loading…';
+          let dirs;
+          try {
+            const res = await window.SRW.runOp('maintenance_directory_browse', { path: node.path });
+            if (res.error) throw new Error(res.error);
+            dirs = res.directories || [];
+          } catch (e) { note.textContent = `could not be read: ${e.message}`; return; }
+          note.textContent = '';
+          node.kids = dirs.map((d) => newNode(d, d.split('/').filter(Boolean).pop() || d, { on: node.on })).sort(byName);
+          node.kids.forEach((k) => list.appendChild(row(k)));
+          show();
+          if (!node.kids.length) { none(); note.textContent = 'no subfolders'; return; }
+        }
+        node.open = true;
+        openKeys.add(key);
+        draw();
+      };
+      toggle.addEventListener('click', () => {
+        if (node.open) { node.open = false; openKeys.delete(key); draw(); } else node.openNow();
       });
+      if (fixed && !node.kids) none(); else { node.open = fixed && openKeys.has(key); draw(); }
+      if (node.kids) node.kids.forEach((k) => list.appendChild(row(k)));
+      return el('li', {}, [el('div', { className: 'srw-tree-row' }, [toggle, el('label', {}, [node.box, ` ${node.name}`]), note]), list]);
     }
 
-    async function browseTo(path) {
-      browserWrap.innerHTML = '';
-      browserWrap.appendChild(busyNote('span', 'Loading…'));
-      try {
-        const res = await window.SRW.runOp('maintenance_directory_browse', path ? { path } : {});
-        browsePath = res.path;
-        browseParent = res.parent;
-        browseDirs = res.directories || [];
-      } catch (e) {
-        browserWrap.innerHTML = '';
-        browserWrap.appendChild(el('span', { className: 'srw-release-mismatch-warning', textContent: `Failed to browse: ${e.message}` }));
+    // The fixed list as a tree: a folder that has files of its own AND subfolders gets an entry for its own files.
+    function fixedRoots() {
+      const top = { name: '', path: '', kids: new Map(), own: null };
+      folders.forEach((f) => {
+        let node = top;
+        (f.name ? f.name.split('/') : []).forEach((part) => {
+          if (!node.kids.has(part)) node.kids.set(part, { name: part, path: node.path ? `${node.path}/${part}` : part, kids: new Map(), own: null });
+          node = node.kids.get(part);
+        });
+        node.own = f;
+      });
+      const build = (node) => {
+        if (!node.kids.size) return newNode(node.path, node.name, { scenes: node.own.scenes, on: keptOn.has(node.path) });
+        const kids = [...node.kids.values()].map(build).sort(byName);
+        if (node.own) kids.unshift(newNode(node.path, '(files directly in this folder)', { scenes: node.own.scenes, on: keptOn.has(node.path) }));
+        const count = (n) => (n.kids ? n.kids.reduce((sum, k) => sum + count(k), 0) : n.scenes);
+        const made = newNode(node.path, node.name, { kids });
+        made.scenes = count(made);
+        return made;
+      };
+      const all = build(top);
+      return all.kids || [{ ...all, name: '(files directly in this folder)' }];
+    }
+
+    async function loadRoots() {
+      if (asked) return;
+      asked = true;
+      if (fixed) {
+        fixedRoots().forEach((n) => { roots.push(n); treeList.appendChild(row(n)); });
+        show();
         return;
       }
-      renderBrowser();
-    }
-
-    function renderBrowser() {
-      browserWrap.innerHTML = '';
-      const pathBox = el('input', { type: 'text' });
-      pathBox.value = browsePath || '';
-      pathBox.readOnly = true;
-      const addBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: '+ Add' });
-      addBtn.addEventListener('click', () => {
-        if (browsePath && !selectedPaths.includes(browsePath)) {
-          selectedPaths = [...selectedPaths, browsePath];
-          renderChips();
-        }
-      });
-      browserWrap.appendChild(el('div', { className: 'srw-maintenance-browse-row' }, [pathBox, addBtn]));
-
-      const list = el('ul', { className: 'srw-maintenance-browse-list' });
-      if (browseParent) {
-        const upBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: '↑ Up a directory' });
-        upBtn.addEventListener('click', () => browseTo(browseParent));
-        list.appendChild(el('li', {}, [upBtn]));
-      }
-      browseDirs.forEach((d) => {
-        const name = d.split('/').filter(Boolean).pop() || d;
-        const dirBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: `📁 ${name}` });
-        dirBtn.addEventListener('click', () => browseTo(d));
-        list.appendChild(el('li', {}, [dirBtn]));
-      });
-      browserWrap.appendChild(list);
-    }
-
-    (async () => {
+      summary.textContent = 'loading…';
+      let paths = [];
+      let library = null;
       try {
-        const res = await window.SRW.runOp('maintenance_library_paths');
-        libraryPaths = res.paths || [];
-      } catch (e) {
-        libraryPaths = [];
+        paths = (await window.SRW.runOp('maintenance_library_paths')).paths || [];
+        if (single) { library = paths[0] || null; paths = (await window.SRW.runOp('maintenance_directory_browse', { path: '/' })).directories || []; }
+      } catch (e) { paths = []; }
+      if (!paths.length) { summary.textContent = 'Stash’s folders could not be read.'; asked = false; return; }
+      paths.forEach((p) => { const node = newNode(p, single ? p.split('/').filter(Boolean).pop() || p : p); roots.push(node); treeList.appendChild(row(node)); });
+      show();
+      // one folder to pick: open the way to the first library folder
+      let level = roots;
+      while (library) {
+        const next = level.find((n) => library === n.path || library.startsWith(`${n.path.replace(/\/$/, '')}/`));
+        if (!next || next.path === library) break;
+        await next.openNow();
+        level = (next.kids || []).filter((k) => k.path.length > next.path.length); // always deeper, so it ends
       }
-      shortcutsWrap.appendChild(el('span', { className: 'srw-hint', textContent: 'Jump to: ' }));
-      libraryPaths.forEach((p) => {
-        const btn = el('button', { className: 'srw-btn srw-btn-sm', textContent: p });
-        btn.addEventListener('click', () => browseTo(p));
-        shortcutsWrap.appendChild(btn);
-      });
-      await browseTo(libraryPaths[0] || null);
-    })();
+    }
+
+    const box = el('div', { className: 'srw-import-folders' }, [treeList]);
+    const detail = el('div', { className: 'srw-maintenance-selective' }, [summary, box]);
+    let wrap = detail;
+    if (!single) {
+      const radio = (value, text) => {
+        const input = el('input', { type: 'radio', name: `${group}-mode` });
+        input.checked = mode === value;
+        input.addEventListener('change', () => { if (input.checked) { setMode(value); keep(); } });
+        return el('label', { className: 'srw-maintenance-path-label' }, [input, ` ${text}`]);
+      };
+      wrap = el('div', { className: 'srw-maintenance-paths' }, [radio('full', 'All folders'), radio('selective', 'Selected folders…'), detail]);
+    }
+    function setMode(next) {
+      mode = next;
+      detail.hidden = mode !== 'selective';
+      if (mode === 'selective') loadRoots();
+    }
+    setMode(mode);
 
     return {
       el: wrap,
-      getScopePaths: () => (mode === 'full' ? [] : selectedPaths),
+      // null: nothing ticked (an empty list would mean everything). A fixed tree that is not built yet has its kept ticks.
+      getSelection: () => { if (mode === 'full') return []; const p = picked(); return p.length ? p : null; },
     };
   }
 
@@ -500,22 +546,27 @@
     const { el } = window.SRW;
     progressWrap.innerHTML = '';
     if (!status.phase || status.phase === 'idle') return;
-    const pct = status.total ? Math.round((status.current / status.total) * 100) : 0;
-    let label;
+    // The bar belongs to a running check only; afterwards one line says when the last one ran, over what and what came out (v0.308.1).
     if (status.phase === 'running') {
-      label = `Checking... ${status.current}/${status.total}`;
-    } else if (status.phase === 'failed') {
-      label = `Failed: ${status.error || 'unknown error'}`;
+      const pct = status.total ? Math.round((status.current / status.total) * 100) : 0;
+      progressWrap.appendChild(el('div', { className: 'srw-progress-track' }, [el('div', { className: 'srw-progress-fill', style: `width: ${pct}%` })]));
+      progressWrap.appendChild(busyNote('div', `Checking... ${status.current}/${status.total}`));
+      return;
+    }
+    const stamp = status.finished_at || status.started_at;
+    const when = stamp ? new Date(`${stamp.replace(' ', 'T')}Z`).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+    const scope = status.scope_paths ? (status.scope_paths.length ? status.scope_paths.join(', ') : 'full library') : null;
+    const name = (fpProviders[status.provider] || {}).name || null;
+    let label;
+    if (status.phase === 'failed') {
+      label = [`Last check failed${when ? ` (${when})` : ''}: ${status.error || 'unknown error'}`, name, scope].filter(Boolean).join(' · ');
     } else {
       const mismatchCount = pendingCounts ? pendingCounts.mismatchCount : status.mismatch_count;
       const reviewCount = pendingCounts ? pendingCounts.reviewCount : status.unverifiable_count;
-      label = `Done: ${status.match_count} match (this run). Pending: ${mismatchCount} mismatch, `
-        + `${reviewCount} need review`;
+      label = `${[`Last check: ${when || 'unknown date'}`, name, scope, `${status.total} file(s), ${status.match_count} match`].filter(Boolean).join(' · ')}. `
+        + `Still open: ${mismatchCount} wrong ID, ${reviewCount} unclear.`;
     }
-    progressWrap.appendChild(el('div', { className: 'srw-progress-track' }, [
-      el('div', { className: 'srw-progress-fill', style: `width: ${pct}%` }),
-    ]));
-    progressWrap.appendChild(status.phase === 'running' ? busyNote('div', label) : el('div', { className: 'srw-hint', textContent: label }));
+    progressWrap.appendChild(el('div', { className: 'srw-hint', textContent: label }));
   }
 
   function pollStatus(progressWrap, resultsWrap, startBtn) {
@@ -532,7 +583,7 @@
         clearInterval(pollTimer);
         pollTimer = null;
         startBtn.disabled = false;
-        const counts = await renderFindings(resultsWrap);
+        const counts = await renderFindings(resultsWrap, (c) => renderProgress(progressWrap, status, c));
         renderProgress(progressWrap, status, counts);
       }
     }, 2000);
@@ -545,21 +596,103 @@
   let fpProviders = {}; // Fingerprint check: provider key -> {key, name, batch, submit}, set by renderLibraryCheck()
   const fpName = (key) => (fpProviders[key || 'stashdb'] || {}).name || (key === 'theporndb' ? 'ThePornDB' : 'StashDB');
   let uploadEnabled = false; // Settings > fingerprint_upload_enabled, set by renderFindings(), read by the Needs-manual-review rows
-  async function renderFindings(resultsWrap) {
+  // The jump buttons over the player of a compare dialog, the same as in Review: Identify.
+  function playerBar(scene) {
     const { el } = window.SRW;
-    resultsWrap.innerHTML = '';
-    selectedIds = new Set();
+    const jump = (fn) => { try { fn(scene.pl); } catch (e) { /* not ready yet */ } };
+    return el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
+      window.SRW.iconButton('button', 'faPlay', 'Play', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
+      window.SRW.iconButton('button', 'faPause', 'Pause', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => pl.video.pause()) }),
+      ...[['−10 s', -10], ['+10 s', 10], ['+60 s', 60]].map(([text, by]) => el('button', { className: 'srw-btn srw-btn-sm', textContent: text, onClick: () => jump((pl) => pl.seek(pl.time() + by)) })),
+      el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump to 50 %', onClick: () => jump((pl) => pl.seek(pl.total * 0.5)) }),
+    ]);
+  }
 
-    let mismatches = [];
-    let others = [];
+  // "Compare and decide", one dialog for every list that offers matches for a file (v0.314.0: Unidentified scenes, Fingerprint check, Import
+  // folder): your file plays on the left, the matches stand on the right as cards.
+  function openMatchDialog(title, subtitle, waiting = 'Asking the providers about the matches…') {
+    const { el } = window.SRW;
+    const body = el('div', {}, [busyNote('p', waiting)]);
+    let player = null;
+    const modal = window.SRW.openModal(title, body, { size: 'modal-xl srw-modal-wide', subtitle,
+      onClose: () => { if (player) { player.video.pause(); player.video.removeAttribute('src'); player.video.load(); } } });
+    // show(): player and file on the left; returns the right column, for the cards
+    const show = ({ sceneId, path, seconds, facts = null }) => {
+      const scene = window.SRW.buildScenePlayer(sceneId, path, seconds || 0);
+      player = scene;
+      const right = el('div', { className: 'srw-cmp-split-right' });
+      body.replaceChildren(playerBar(scene), el('div', { className: 'srw-cmp-col srw-cmp-split' }, [
+        el('div', { className: 'srw-cmp-split-left' }, [
+          el('h5', {}, ['Your file: ', el('a', { href: `/scenes/${sceneId}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sceneId} open in Stash` })]),
+          ...[scene.video, scene.note, facts ? el('div', { className: 'srw-hint', textContent: facts }) : null,
+            el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: path }), window.SRW.buildSceneFrames(sceneId)].filter(Boolean)]),
+        right,
+      ]));
+      return right;
+    };
+    return { modal, body, show };
+  }
+
+  const plainTitle = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+  // What speaks for and against a match; `own` = {minutes, date, title, studio, file}
+  function matchVerdicts(m, own) {
+    const out = [];
+    const minutes = m.minutes ? Math.round(m.minutes) : 0;
+    if (!minutes) out.push(['unknown', 'Length not given there']);
+    else if (own.minutes && Math.abs(m.minutes / own.minutes - 1) <= 0.1) out.push(['good', `Length fits (${minutes} min)`]);
+    else if (own.minutes) out.push(['bad', `Length differs: ${minutes} min there, your file ${Math.round(own.minutes)} min`]);
+    if (m.date && m.date === own.date) out.push(['good', 'Same release date']);
+    if (m.studio && plainTitle(m.studio) === plainTitle(own.studio)) out.push(['good', 'Same studio']);
+    if (plainTitle(m.title).trim().length >= 4 && plainTitle(m.title) === plainTitle(own.title)) out.push(['good', 'Same title']);
+    else if (plainTitle(m.title).trim().length >= 4 && plainTitle(own.file).includes(plainTitle(m.title))) out.push(['good', 'Title fits the file name']);
+    return out;
+  }
+
+  function matchCard({ provider, url, image, title, meta, verdicts, notes = [], actions }) {
+    const { el } = window.SRW;
+    const link = (child) => (url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open this scene at ${window.SRW.providerLabel(provider)} (new tab)` }, [child]) : child);
+    return el('div', { className: 'srw-cmp-id srw-movie-hit' }, [
+      link(image ? el('img', { className: 'srw-match-cover', src: window.SRW.imageSrc(image), loading: 'lazy', alt: '' })
+        : el('span', { className: 'srw-match-cover srw-film-thumb-empty', textContent: '🎬' })),
+      el('div', {}, [
+        el('div', {}, [window.SRW.providerBadge(provider, url), ' ', link(el('strong', { textContent: title }))]),
+        el('div', { className: 'srw-hint', textContent: meta }),
+        el('div', { className: 'srw-verdicts' }, verdicts.map(([tone, text]) => el('span', { className: `srw-verdict srw-verdict-${tone}`, textContent: text }))),
+        ...notes.filter(Boolean),
+        el('div', { className: 'srw-toolbar' }, actions),
+      ]),
+    ]);
+  }
+
+  // The open findings of all runs as ONE list, like the other review lists (v0.309.0; before: two folding boxes with text rows): All | Wrong ID | Unclear,
+  // the filter bar, the bulk bar, the pager. Every candidate is a card of its own with "That's it". `onCounts` keeps the line above in step.
+  let fpKind = 'all';
+  let fpReason = '';
+  const FP_REASONS = [['mismatch', 'wrong ID'], ['ambiguous', 'several matches'], ['unverifiable', 'no match']];
+  async function renderFindings(resultsWrap, onCounts) {
+    const { el, confirmInline } = window.SRW;
+    if (onCounts) resultsWrap.srwOnCounts = onCounts;
+    resultsWrap.innerHTML = '';
+    const items = [];
+    const details = new Map(); // finding id -> what the sidecar says about scene and candidates (asked when a row is first shown)
+    const notes = new Map(); // finding id -> result text of its last action
+    const picked = new Map();
+    const selection = {
+      has: (k) => picked.has(k), add: (k, item) => picked.set(k, item), delete: (k) => picked.delete(k), clear: () => picked.clear(),
+      items: () => [...picked.values()], get size() { return picked.size; },
+    };
+    const counts = () => {
+      const mismatchCount = items.filter((f) => f.kind === 'mismatch').length;
+      return { mismatchCount, reviewCount: items.length - mismatchCount };
+    };
+    const read = async () => {
+      const res = await Promise.all(['mismatch', 'ambiguous', 'unverifiable'].map((kind) => window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind })));
+      items.splice(0, items.length, ...res.flatMap((r) => r.findings || []));
+      const open = new Set(items.map((f) => String(f.id)));
+      [...picked.keys()].forEach((k) => { if (!open.has(k)) picked.delete(k); });
+    };
     try {
-      const [mRes, aRes, uRes] = await Promise.all([
-        window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind: 'mismatch' }),
-        window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind: 'ambiguous' }),
-        window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind: 'unverifiable' }),
-      ]);
-      mismatches = mRes.findings || [];
-      others = [...(aRes.findings || []), ...(uRes.findings || [])];
+      await read();
       // Settings > Schedule & Import: may the fingerprints of a confirmed file be submitted to StashDB?
       const appSettings = await window.SRW.runOp('settings_get_all').catch(() => ({}));
       uploadEnabled = !!appSettings && appSettings.fingerprint_upload_enabled === 'true';
@@ -567,19 +700,287 @@
       resultsWrap.appendChild(el('span', { className: 'srw-release-mismatch-warning', textContent: `Failed to load findings: ${e.message}` }));
       return { mismatchCount: 0, reviewCount: 0 };
     }
-
-    if (!mismatches.length && !others.length) {
+    if (!items.length) {
       resultsWrap.appendChild(el('p', { className: 'srw-hint', textContent: 'No issues found.' }));
-      return { mismatchCount: 0, reviewCount: 0 };
+      return counts();
     }
 
-    if (mismatches.length) {
-      resultsWrap.appendChild(buildMismatchSection(mismatches, resultsWrap));
+    // Scenes | Movies above the page, as on the other pages: a movie scene has a group or lies in a movie folder.
+    const scope = await window.SRW.getContentScope();
+    let side = scope === 'both' ? window.SRW_Shell.kind() : scope;
+    const onSide = (f) => Boolean(f.movie) === (side === 'movies');
+    const folderOf = (f) => ((f.file_paths || [])[0] || '').split('/').slice(0, -1).pop() || '';
+    const movieText = (f) => ((f.groups || []).length ? `Movie: ${f.groups.join(', ')}` : `no group · folder ${folderOf(f)}`);
+    const sideItems = () => {
+      const list = items.filter(onSide);
+      // the parts of one movie stand together
+      return side === 'movies' ? list.sort((a, b) => (a.file_paths || [''])[0].localeCompare((b.file_paths || [''])[0], undefined, { numeric: true })) : list;
+    };
+    const inKind = (f) => (fpKind === 'all' || (fpKind === 'wrong') === (f.kind === 'mismatch')) && (!fpReason || f.kind === fpReason);
+    const kindButtons = [['all', 'All'], ['wrong', 'Wrong ID'], ['unclear', 'Unclear']].map(([value, label]) => {
+      const b = el('button', { className: 'srw-btn srw-btn-sm' });
+      b.addEventListener('click', () => { fpKind = value; fpReason = ''; if (reasonSel) reasonSel.value = ''; picked.clear(); view.reset(); drawKinds(); });
+      return { value, label, b };
+    });
+    let sideSwitch = null;
+    const drawKinds = () => {
+      const list = items.filter(onSide);
+      const wrong = list.filter((f) => f.kind === 'mismatch').length;
+      const numbers = { all: list.length, wrong, unclear: list.length - wrong };
+      if (sideSwitch) {
+        sideSwitch.setActive(side);
+        const movies = items.filter((f) => f.movie).length;
+        sideSwitch.setCounts({ scenes: items.length - movies, movies });
+      }
+      kindButtons.forEach((k) => { k.b.textContent = `${k.label} (${numbers[k.value]})`; k.b.classList.toggle('srw-btn-primary', k.value === fpKind); });
+    };
+    let view = null;
+    let bulk = null;
+    let pageRows = [];
+    const refresh = async () => {
+      await read();
+      drawKinds();
+      view.reload(); // the list is in the browser: page and search stay
+      bulk.update();
+      if (resultsWrap.srwOnCounts) resultsWrap.srwOnCounts(counts());
+    };
+    const fields = {
+      text: (f) => `${f.scene_title} ${f.scene_studio || ''} ${(f.groups || []).join(' ')} ${(f.candidates || []).map((c) => c.title).join(' ')} ${(f.file_paths || []).join(' ')} ${f.reason || ''}`,
+      description: (f) => f.scene_details, tags: (f) => f.scene_tags, date: (f) => f.scene_date, provider: (f) => f.provider || 'stashdb',
+    };
+    // Behind the funnel, as on Not organized: why a finding is there.
+    let reasonSel = null;
+    const extraFilters = {
+      label: 'Result',
+      nodes: (apply) => {
+        reasonSel = el('select', { title: 'Why the scene is listed', onChange: (e) => { fpReason = e.target.value; fpKind = 'all'; drawKinds(); picked.clear(); apply(); } },
+          [['', 'all'], ...FP_REASONS].map(([v, t]) => el('option', { value: v, textContent: v ? `${t} (${items.filter((f) => onSide(f) && f.kind === v).length})` : t })));
+        reasonSel.value = fpReason;
+        return [reasonSel];
+      },
+      describe: (add) => { if (fpReason) add(FP_REASONS.find(([v]) => v === fpReason)[1], () => { fpReason = ''; }); },
+      clear: () => { fpReason = ''; },
+    };
+    const shownFindings = () => sideItems().filter(inKind);
+    const matching = () => window.SRW.filterLocally(shownFindings(), view.state, fields);
+
+    bulk = window.SRW.buildBulkDismissBar({
+      getPage: () => pageRows, getTotal: () => (view ? matching().length : 0), loadAll: async () => matching(), noun: 'findings', selection,
+      keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id, kind: f.kind }),
+      dismissChunk: (chunk) => window.SRW.runOp('check_bulk_dismiss', { ids: chunk.map((x) => x.id) }),
+      undo: (rows) => window.SRW.runOp('check_bulk_restore', { rows }),
+      redraw: () => view.reload(), onDone: async () => { await refresh(); },
+      extraActions: [{
+        label: (n) => `Apply ${n}`, icon: 'faSquareCheck', primary: true, accepts: (it) => it.kind === 'mismatch', skippedWhy: 'only a wrong ID can be applied, not the',
+        title: 'Correct the ticked wrong IDs',
+        run: (rows, btn) => confirmInline(btn, `Correct ${rows.length} scene(s)? Title, date, details, studio, performers, tags and id are taken over from the matched scene. `
+          + 'Only Stash metadata changes, never a file or Whisparr.', async () => {
+          btn.style.display = '';
+          btn.disabled = true;
+          const failures = [];
+          for (let i = 0; i < rows.length; i += 1) {
+            const f = items.find((x) => x.id === rows[i].id);
+            window.SRW.setBusy(btn, `Correcting... (${i + 1}/${rows.length})`);
+            try {
+              const result = await window.SRW.runOp('maintenance_check_apply', { finding_id: rows[i].id });
+              if (result.error) failures.push(`${f ? f.scene_title : rows[i].id}: ${result.error}`);
+            } catch (e) { failures.push(`${f ? f.scene_title : rows[i].id}: ${e.message}`); }
+          }
+          if (failures.length) window.SRW.notify('Fingerprint check', `Corrected ${rows.length - failures.length} of ${rows.length} scene(s). ${failures.length} failed:\n\n${failures.join('\n')}`, 'warning');
+          picked.clear();
+          await refresh();
+        }, { danger: true }),
+      }],
+    });
+
+    const loadDetails = (f) => {
+      if (!details.has(f.id)) {
+        details.set(f.id, window.SRW.runOp('maintenance_check_details', { finding_id: f.id }).then((d) => (d.error ? null : d)).catch(() => null));
+      }
+      return details.get(f.id);
+    };
+    const reasonText = (f) => {
+      if (f.kind === 'mismatch') return 'Wrong ID: the file is registered at another scene than the one your scene has.';
+      const t = (f.reason || '').replace(/^ambiguous: /, '');
+      return t ? t[0].toUpperCase() + t.slice(1) : '';
+    };
+
+    const plain = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+    const card = (f, c, d, done) => {
+      const provider = f.provider || 'stashdb';
+      const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it' });
+      take.addEventListener('click', () => confirmInline(take, c.current
+        ? `“${f.scene_title}” keeps its id and the finding closes. Correct?`
+        : `Give “${f.scene_title}” the id of “${c.title || c.id}”? Title, date, details, studio, performers and tags are taken over; files are not touched.`, async () => {
+        take.style.display = '';
+        take.disabled = true;
+        const res = await window.SRW.runOp('maintenance_check_choose', { finding_id: f.id, candidate_id: c.id });
+        if (res.error) { take.disabled = false; window.SRW.notify('Fingerprint check', res.error, 'error'); return; }
+        window.SRW.notify('Fingerprint check', res.changed ? `"${f.scene_title}" is now "${res.title}".` : `"${f.scene_title}" keeps its id.`, 'success');
+        done();
+        await refresh();
+        // The finding is gone with its "Add to group" button: a movie scene without a group is offered one right here (v0.312.1).
+        if (f.movie && !(f.groups || []).length) addToGroup(f);
+      }));
+      if (c.held_by) { take.disabled = true; take.textContent = `held by scene #${c.held_by}`; }
+      return matchCard({ provider, url: window.SRW.sceneUrl(provider, c.id), image: c.image_url, title: c.title || c.id,
+        meta: [c.studio, c.date].filter(Boolean).join(' · '),
+        verdicts: matchVerdicts(c, { minutes: d.minutes, date: d.date, studio: d.studio, title: f.scene_title }),
+        notes: [c.current ? el('span', { className: 'srw-unid-state srw-unid-held', textContent: 'your scene has this id' }) : null,
+          c.held_by ? el('div', { className: 'srw-held-note' }, ['Another scene of yours has this id: ',
+            el('a', { href: `/scenes/${c.held_by}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${c.held_by} open in Stash` })]) : null],
+        actions: [take] });
+    };
+
+    // "Compare and decide", as on Unidentified scenes: your file plays on the left, the candidates stand on the right.
+    async function compare(f) {
+      const { modal, body, show } = openMatchDialog(f.kind === 'mismatch' ? 'Wrong ID: is it this one?' : 'Several matches: which one is it?', f.scene_title, 'Asking the provider about the matches…');
+      const d = await loadDetails(f);
+      if (!d || d.missing) {
+        details.delete(f.id);
+        body.replaceChildren(el('p', { className: 'srw-hint', textContent: d ? 'Stash has no scene with this id any more.' : 'The matches could not be read.' }));
+        return;
+      }
+      const right = show({ sceneId: f.scene_id, path: (f.file_paths || [])[0] || '', seconds: d.seconds, facts: [d.studio, d.date, d.minutes ? `${d.minutes} min` : null].filter(Boolean).join(' · ') });
+      right.append(...[
+        el('div', { className: 'srw-hint', textContent: `${d.candidates.length} match(es). Play the video and check the performers; at most one is right.` }),
+        f.movie ? el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-hint', textContent: longMovie(f) ? `${Math.round(f.seconds / 60)} min: probably the whole film.` : 'Not one scene but the whole film?' }),
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'This is the whole film', onClick: () => { modal.close(); wholeFilmDialog(f); } })]) : null,
+        ...d.candidates.map((c) => card(f, c, d, () => modal.close()))].filter(Boolean));
     }
-    if (others.length) {
-      resultsWrap.appendChild(buildInfoSection(others, resultsWrap));
+
+    // "Add to group" for a movie scene without one: the same tools as on Movies & groups, for its movie folder.
+    async function addToGroup(f) {
+      const body = el('div', {}, [busyNote('p', 'Looking at the movie folder…')]);
+      window.SRW.openModal('Add to group', body, { size: 'modal-lg', subtitle: folderOf(f) });
+      let r;
+      try { r = await window.SRW.runOp('maintenance_check_group', { finding_id: f.id }); } catch (e) { r = { error: e.message }; }
+      if (r.error) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: r.error })); return; }
+      const titleInput = el('input', { type: 'text', value: r.title, className: 'srw-input' });
+      body.replaceChildren(
+        el('div', { className: 'srw-toolbar' }, [titleInput, el('span', { className: 'srw-release-date', textContent: `${r.year || 'no year'} · ${r.videos.length} video(s) · ${r.minutes} min` }),
+          ...(r.flags || []).map((x) => el('span', { className: 'srw-history-category', textContent: x }))]),
+        buildGroupTools({ videos: r.videos, groups: r.groups || [], titleInput, onDone: () => refresh() }));
     }
-    return { mismatchCount: mismatches.length, reviewCount: others.length };
+
+    // "This is the whole film": the same part as on Duration: movie scenes. The finding closes with it.
+    function wholeFilmDialog(f) {
+      window.SRW.openModal('This is the whole film', buildWholeFilm({ sceneId: f.scene_id, path: (f.file_paths || [])[0], seconds: f.seconds,
+        groupName: (f.groups || []).length === 1 ? f.groups[0] : null, onDone: () => refresh() }), { size: 'modal-lg', subtitle: f.scene_title });
+    }
+    const longMovie = (f) => f.movie && f.seconds >= 45 * 60;
+
+    const STATES = { mismatch: ['unid-name', 'wrong ID'], ambiguous: ['unid-ambiguous', 'several matches'], unverifiable: ['unid-none', 'no match'] };
+    const buildRow = (f) => {
+      const note = el('span', { className: 'srw-key-status', textContent: notes.get(f.id) || '' });
+      const say = (text) => { notes.set(f.id, text); note.textContent = text; };
+      const meta = el('div', { textContent: [f.scene_studio, f.scene_date].filter(Boolean).join(' · ') }); // the length follows with the details
+      loadDetails(f).then((d) => { if (d) meta.textContent = [d.studio, d.date, d.minutes ? `${d.minutes} min` : null].filter(Boolean).join(' · '); });
+      const [tone, stateText] = STATES[f.kind] || ['unid-none', f.kind];
+      const provider = f.provider || 'stashdb';
+      const found = el('div', { className: 'srw-unid-result' }, [el('span', { className: `srw-unid-state srw-${tone}`, textContent: stateText }),
+        ...(f.candidates || []).map((c) => el('span', {}, [' ', el('a', { href: window.SRW.sceneUrl(provider, c.id), target: '_blank', rel: 'noopener noreferrer', textContent: `${c.title || c.id} ↗` })]))]);
+      const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss' });
+      dismissBtn.addEventListener('click', async () => {
+        dismissBtn.disabled = true;
+        try {
+          const res = await window.SRW.runOp('maintenance_check_dismiss', { finding_id: f.id });
+          if (res && res.error) throw new Error(res.error);
+          window.SRW.dismissedNotice(`Dismissed: ${f.scene_title || 'finding'}`, '',
+            () => window.SRW.runOp('maintenance_check_restore', { finding_id: f.id, status: res.previous || 'pending' }), () => refresh());
+          await refresh();
+        } catch (e) {
+          window.SRW.notify('Dismiss', `Dismiss failed: ${e.message}`, 'error');
+          dismissBtn.disabled = false;
+        }
+      });
+      // "Re-check fingerprints": ask again what the file is -- fingerprints may have been registered since the check ran.
+      const recheckBtn = f.kind === 'mismatch' ? null : window.SRW.iconButton('button', 'faFingerprint', 'Re-check fingerprints', {
+        title: `Ask ${fpName(f.provider)} again what this file is (fingerprints may have been registered since the check ran)`,
+        onClick: async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          window.SRW.setBusy(note, `asking ${fpName(f.provider)}…`);
+          try {
+            const res = await window.SRW.runOp('maintenance_check_recheck', { finding_id: f.id });
+            if (res.error) { say(` error: ${res.error}`); return; }
+            say(` ${res.message}`);
+            if (res.result !== 'unverifiable') {
+              window.SRW.notify('Re-check fingerprints', `"${f.scene_title}": ${res.message}`, 'success');
+              details.delete(f.id);
+              await refresh();
+            }
+          } catch (err) {
+            say(` error: ${err.message}`);
+          } finally {
+            b.disabled = false;
+          }
+        },
+      });
+      // "File is correct" / "+ submit to StashDB" (v0.238.2, as on Queue > Import failed): only where the provider simply has no fingerprint for the file.
+      const noMatch = f.kind === 'unverifiable' && /no fingerprint match/.test(f.reason || '');
+      const confirmOp = (submit) => async () => {
+        window.SRW.setBusy(note, submit ? 'submitting…' : 'applying…');
+        const res = await window.SRW.runOp('maintenance_check_confirm', { finding_id: f.id, submit });
+        if (res.error) { say(` error: ${res.error}`); window.SRW.notify('File is correct', res.error, 'error'); return; }
+        window.SRW.notify('File is correct', submit ? `"${f.scene_title}" is confirmed and its fingerprints were submitted to ${fpName(f.provider)}.`
+          : `"${f.scene_title}" is confirmed.`, 'success');
+        await refresh();
+      };
+      const confirmBtn = noMatch ? window.SRW.iconButton('button', 'srwFileCheck', 'File is correct', {
+        title: `The scene's ${fpName(f.provider)} id is right (nobody registered a fingerprint for this file): close the finding`,
+        onClick: (e) => confirmInline(e.currentTarget, `Mark "${f.scene_title}" as correct and close the finding?`, confirmOp(false)),
+      }) : null;
+      const canSubmit = (fpProviders[f.provider || 'stashdb'] || { submit: true }).submit;
+      const submitBtn = noMatch && uploadEnabled && canSubmit ? window.SRW.iconButton('button', 'faCloudArrowUp', `Correct + submit to ${fpName(f.provider)}`, {
+        title: `Like "File is correct", and the fingerprints of the file are submitted to ${fpName(f.provider)} (public, cannot be undone)`,
+        onClick: (e) => confirmInline(e.currentTarget, `Mark "${f.scene_title}" as correct AND submit its fingerprints to ${fpName(f.provider)}? That is public and cannot be undone.`, confirmOp(true), { danger: true }),
+      }) : null;
+      const sceneHref = { href: `/scenes/${f.scene_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab)' };
+      return window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [
+        bulk.checkbox(f),
+        el('a', { className: 'srw-release-thumb-link', ...sceneHref }, [el('img', { className: 'srw-release-thumb', src: `/scene/${f.scene_id}/screenshot`, alt: '', loading: 'lazy' })]),
+        el('a', { className: 'srw-release-title', ...sceneHref, textContent: f.scene_title || `Scene ${f.scene_id}` }),
+        el('div', { className: 'srw-fp-meta' }, [meta, f.movie ? el('div', { textContent: movieText(f) }) : null, longMovie(f) ? el('div', { className: 'srw-release-mismatch-warning', textContent: `${Math.round(f.seconds / 60)} min: probably the whole film` }) : null, found, el('div', { textContent: reasonText(f) }), ...(f.file_paths || []).map((path) => el('div', { className: 'srw-maintenance-file-path', textContent: path }))]),
+        window.SRW.buildStashLink('scene', f.scene_id),
+        (f.candidates || []).length ? window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', { className: 'srw-btn srw-btn-sm srw-btn-primary',
+          title: 'Play the file next to the matches and take the right one', onClick: () => compare(f) }) : null,
+        f.movie ? window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', {
+          title: 'The file is a whole film that carries the id of one scene: reset the scene and keep or make the film\'s Group', onClick: () => wholeFilmDialog(f) }) : null,
+        f.movie && !(f.groups || []).length ? window.SRW.iconButton('button', 'faLayerGroup', 'Add to group', {
+          title: 'Put the videos of this movie folder into a group', onClick: () => addToGroup(f) }) : null,
+        recheckBtn,
+        confirmBtn,
+        submitBtn,
+        dismissBtn,
+        note,
+      ]), {});
+    };
+
+    view = window.SRW.buildFilteredPagedList({
+      filters: ['search', 'description', 'dates', 'providers'], extraFilters, perPage: 50, emptyText: 'Nothing here.', bulkBar: bulk.node,
+      onTotal: (n) => { if (!n) pageRows = []; bulk.update(); },
+      fetchPage: window.SRW.localPageFetcher(shownFindings, fields),
+      reuseRows: true, rowSig: (f) => JSON.stringify([f.kind, f.reason, (f.candidates || []).map((c) => c.id), bulk.isSelected(f)]),
+      renderItems: (page) => { pageRows = page; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list' }, page.map(buildRow)); },
+    });
+    const page = resultsWrap.closest('.srw-maintenance-area');
+    if (page) {
+      page.querySelectorAll(':scope > .srw-fp-side').forEach((n) => n.remove()); // a new check draws the findings again
+      sideSwitch = window.SRW_Shell.kindToggle(side, (k) => {
+        if (k === side) return;
+        window.SRW_Shell.setKind(k);
+        side = k;
+        picked.clear(); view.reset(); drawKinds();
+      });
+      sideSwitch.row.classList.add('srw-lib-kinds', 'srw-fp-side');
+      page.prepend(sideSwitch.row);
+    }
+    drawKinds();
+    resultsWrap.appendChild(el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-view-toggle' }, kindButtons.map((k) => k.b))]));
+    resultsWrap.appendChild(view.node);
+    view.reset();
+    return counts();
   }
 
   // "Dismiss N on this page" / "Dismiss all N matching" for a findings list whose rows are all in the browser (v0.250.1): the matching ones are what the
@@ -596,300 +997,6 @@
         onRemoved(items);
       },
     });
-  }
-
-  function buildMismatchSection(mismatches, resultsWrap) {
-    const { el } = window.SRW;
-    // "Select all" selects the findings of the CURRENT PAGE only (v0.157.0); when more match the search, a button selects all of them on purpose.
-    const selectAll = el('input', { type: 'checkbox', title: 'Select every finding on this page' });
-    const selectMore = el('button', { type: 'button', className: 'srw-btn' });
-    selectMore.hidden = true;
-    let pageFindings = [];
-    let matchingFindings = [];
-    let bulkBarRef = null;
-    const syncSelectAll = () => {
-      selectAll.checked = pageFindings.length > 0 && pageFindings.every((f) => selectedIds.has(f.id));
-      const rest = matchingFindings.filter((f) => !selectedIds.has(f.id)).length;
-      selectMore.hidden = !(selectAll.checked && rest > 0);
-      selectMore.textContent = `Select all ${matchingFindings.length} matching`;
-    };
-    const applyBtn = el('button', { className: 'srw-btn srw-btn-danger', textContent: 'Apply selected (0)' });
-    applyBtn.disabled = true;
-
-    const updateApplyBtn = () => {
-      applyBtn.textContent = `Apply selected (${selectedIds.size})`;
-      applyBtn.disabled = selectedIds.size === 0;
-      syncSelectAll();
-      if (bulkBarRef) bulkBarRef.update(); // "Dismiss n selected" reads the same ticks
-    };
-
-    // Paged + searchable since 2026-09-26; the selection (selectedIds) lives across pages.
-    let rowCheckboxes = [];
-    const buildRow = (f) => {
-      const cb = el('input', { type: 'checkbox' });
-      cb.checked = selectedIds.has(f.id);
-      rowCheckboxes.push(cb);
-      cb.addEventListener('change', () => {
-        if (cb.checked) selectedIds.add(f.id); else selectedIds.delete(f.id);
-        updateApplyBtn();
-      });
-      const candidateTitle = (f.candidates[0] && f.candidates[0].title) || '?';
-      const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss' });
-      dismissBtn.addEventListener('click', async () => {
-        dismissBtn.disabled = true;
-        try {
-          const res = await window.SRW.runOp('maintenance_check_dismiss', { finding_id: f.id });
-          if (res && res.error) throw new Error(res.error);
-          window.SRW.dismissedNotice(`Dismissed: ${f.scene_title || 'finding'}`, '',
-            () => window.SRW.runOp('maintenance_check_restore', { finding_id: f.id, status: res.previous || 'pending' }),
-            () => renderFindings(resultsWrap));
-          await renderFindings(resultsWrap);
-        } catch (e) {
-          window.SRW.notify('Dismiss', `Dismiss failed: ${e.message}`, 'error');
-          dismissBtn.disabled = false;
-        }
-      });
-      return el('li', { className: 'srw-release-item' }, [
-        cb,
-        el('span', {}, [`${f.scene_title} → `, f.candidates[0] ? el('a', { href: window.SRW.sceneUrl(f.provider || 'stashdb', f.candidates[0].id), target: '_blank', rel: 'noopener noreferrer',
-          title: `Open this scene at ${window.SRW.providerLabel(f.provider || 'stashdb')} (new tab)`, textContent: candidateTitle }) : candidateTitle]),
-        f.scene_id ? window.SRW.buildStashLink('scene', f.scene_id) : null,
-        dismissBtn,
-      ]);
-    };
-    const view = window.SRW.buildFilteredPagedList({
-      filters: ['search'],
-      perPage: 50,
-      showFilterBarFrom: 10,
-      fetchPage: async (f, page, perPage) => {
-        const fetcher = window.SRW.localPageFetcher(() => mismatches, {
-          text: (x) => `${x.scene_title} ${(x.candidates[0] && x.candidates[0].title) || ''}`,
-        });
-        const shown = await fetcher(f, page, perPage);
-        pageFindings = shown.items || [];
-        matchingFindings = (await fetcher(f, 1, 1000000)).items || []; // local data, no request
-        syncSelectAll();
-        bulkBar.update(); // (defined right below: this line runs after the first await, when it exists)
-        return shown;
-      },
-      renderItems: (items) => {
-        rowCheckboxes = [];
-        return el('ul', { className: 'srw-release-list' }, items.map(buildRow));
-      },
-    });
-    view.reset();
-
-    // "Dismiss N on this page" / "Dismiss all N matching" (v0.250.1): the findings in the browser change at once, one Undo reads the list again.
-    const heading = el('h3', { textContent: `Mismatches (${mismatches.length})` });
-    const bulkBar = window.SRW.buildBulkDismissBar({
-      getPage: () => pageFindings, getTotal: () => matchingFindings.length, filterActive: () => Boolean((view.state.search || '').trim()),
-      loadAll: async () => matchingFindings, keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }), noun: 'findings',
-      dismissChunk: (chunk) => window.SRW.runOp('check_bulk_dismiss', { ids: chunk.map((x) => x.id) }),
-      undo: (rows) => window.SRW.runOp('check_bulk_restore', { rows }),
-      // the same ticks as "Apply selected": tick rows, then Apply or Dismiss them
-      selection: {
-        has: (k) => selectedIds.has(Number(k)), add: (k, item) => selectedIds.add(item.id), delete: (k) => selectedIds.delete(Number(k)), clear: () => selectedIds.clear(),
-        items: () => mismatches.filter((f) => selectedIds.has(f.id)).map((f) => ({ id: f.id })), get size() { return selectedIds.size; },
-      },
-      selectUi: false, redraw: () => view.reload(),
-      onDone: async (items, all) => {
-        if (all && !items.length) { await renderFindings(resultsWrap); return; } // an Undo: read again
-        const gone = new Set(items.map((x) => x.id));
-        for (let i = mismatches.length - 1; i >= 0; i -= 1) if (gone.has(mismatches[i].id)) mismatches.splice(i, 1);
-        gone.forEach((id) => selectedIds.delete(id));
-        heading.textContent = `Mismatches (${mismatches.length})`;
-        updateApplyBtn(); view.reload(); // local data: no request
-        bulkBar.update();
-      },
-    });
-    bulkBarRef = bulkBar;
-
-    selectAll.addEventListener('change', () => {
-      pageFindings.forEach((f) => { if (selectAll.checked) selectedIds.add(f.id); else selectedIds.delete(f.id); });
-      rowCheckboxes.forEach((cb) => { cb.checked = selectAll.checked; });
-      updateApplyBtn();
-    });
-    selectMore.addEventListener('click', () => {
-      matchingFindings.forEach((f) => selectedIds.add(f.id));
-      updateApplyBtn();
-      view.reload();
-    });
-
-    applyBtn.addEventListener('click', () => runApplySelected(mismatches, applyBtn, resultsWrap));
-
-    return el('div', { className: 'srw-maintenance-mismatches' }, [
-      heading,
-      el('div', { className: 'srw-toolbar' }, [
-        el('label', {}, [selectAll, ' Select all on this page']),
-        selectMore,
-        applyBtn,
-      ]),
-      bulkBar.node,
-      view.node,
-    ]);
-  }
-
-  function runApplySelected(mismatches, applyBtn, resultsWrap) {
-    const ids = Array.from(selectedIds);
-    window.SRW.confirmInline(applyBtn,
-      `Correct ${ids.length} scene(s)? Each one's title/date/details/studio/performers/tags and provider id `
-      + `will be overwritten with the matched scene's own data. This only ever changes local Stash metadata `
-      + `-- never a file on disk or Whisparr.`,
-      async () => {
-        // confirmInline hides applyBtn on Yes -- undone immediately
-        // since it's also this loop's own progress indicator (its
-        // textContent), same reasoning as entity-panel.js's
-        // runBulkHandoff().
-        applyBtn.style.display = '';
-        applyBtn.disabled = true;
-        let succeeded = 0;
-        const failures = [];
-        for (let i = 0; i < ids.length; i++) {
-          const id = ids[i];
-          const finding = mismatches.find((m) => m.id === id);
-          const label = finding ? finding.scene_title : id;
-          window.SRW.setBusy(applyBtn, `Correcting... (${i + 1}/${ids.length})`);
-          try {
-            const result = await window.SRW.runOp('maintenance_check_apply', { finding_id: id });
-            if (result.error) failures.push(`${label}: ${result.error}`);
-            else succeeded += 1;
-          } catch (e) {
-            failures.push(`${label}: ${e.message}`);
-          }
-        }
-        if (failures.length) {
-          window.SRW.notify('Fingerprint check', `Corrected ${succeeded} of ${ids.length} scene(s). ${failures.length} failed:\n\n${failures.join('\n')}`, 'warning');
-        }
-        await renderFindings(resultsWrap);
-      },
-      { danger: true },
-    );
-  }
-
-  // Ambiguous (2+ StashDB candidates) and unverifiable (no fingerprint
-  // data at all) findings -- informational only, no correction is
-  // safe to automate for either (see api/library_check.py's
-  // find_library_mismatches() docstring). Only action offered is
-  // Dismiss, to declutter the list once reviewed. Shows each file's
-  // own local path(s) (2026-09-16 request) so they can be checked
-  // directly on disk.
-  function buildInfoSection(others, resultsWrap) {
-    const { el } = window.SRW;
-    const buildItem = (f) => {
-      const detail = f.kind === 'ambiguous'
-        ? `${f.reason ? `${f.reason}. ` : ''}candidates: ${(f.candidates || []).map((c) => c.title).join(', ')}`
-        : (f.reason || '');
-      const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss' });
-      dismissBtn.addEventListener('click', async () => {
-        dismissBtn.disabled = true;
-        try {
-          const res = await window.SRW.runOp('maintenance_check_dismiss', { finding_id: f.id });
-          if (res && res.error) throw new Error(res.error);
-          window.SRW.dismissedNotice(`Dismissed: ${f.scene_title || 'finding'}`, '',
-            () => window.SRW.runOp('maintenance_check_restore', { finding_id: f.id, status: res.previous || 'pending' }),
-            () => renderFindings(resultsWrap));
-          await renderFindings(resultsWrap);
-        } catch (e) {
-          window.SRW.notify('Dismiss', `Dismiss failed: ${e.message}`, 'error');
-          dismissBtn.disabled = false;
-        }
-      });
-      // "Re-check fingerprints": ask StashDB again what the file is -- fingerprints may have been registered since the check ran. A match closes
-      // the finding, one other scene makes it a correction, the result is written under the row.
-      const note = el('div', { className: 'srw-key-status srw-finding-note' });
-      const recheckBtn = window.SRW.iconButton('button', 'faFingerprint', 'Re-check fingerprints', {
-        title: `Ask ${fpName(f.provider)} again what this file is (fingerprints may have been registered since the check ran)`,
-        onClick: async (e) => {
-          const b = e.currentTarget;
-          b.disabled = true;
-          window.SRW.setBusy(note, `asking ${fpName(f.provider)}…`);
-          try {
-            const res = await window.SRW.runOp('maintenance_check_recheck', { finding_id: f.id });
-            if (res.error) { note.textContent = ` error: ${res.error}`; return; }
-            note.textContent = ` ${res.message}`;
-            if (res.result !== 'unverifiable') {
-              window.SRW.notify('Re-check fingerprints', `"${f.scene_title}": ${res.message}`, 'success');
-              await renderFindings(resultsWrap);
-            }
-          } catch (err) {
-            note.textContent = ` error: ${err.message}`;
-          } finally {
-            b.disabled = false;
-          }
-        },
-      });
-      // "File is correct" / "+ submit to StashDB" (v0.238.2, as on Queue > Import failed): only where StashDB simply has no fingerprint for the
-      // file; the scene's id is right and the finding closes. The submit button is hidden while Settings > Schedule & Import > "Allow submitting
-      // fingerprints" is off.
-      const noMatch = f.kind === 'unverifiable' && /no fingerprint match/.test(f.reason || '');
-      const confirmOp = (submit) => async () => {
-        window.SRW.setBusy(note, submit ? 'submitting…' : 'applying…');
-        const res = await window.SRW.runOp('maintenance_check_confirm', { finding_id: f.id, submit });
-        if (res.error) { note.textContent = ` error: ${res.error}`; window.SRW.notify('File is correct', res.error, 'error'); return; }
-        window.SRW.notify('File is correct', submit ? `"${f.scene_title}" is confirmed and its fingerprints were submitted to ${fpName(f.provider)}.`
-          : `"${f.scene_title}" is confirmed.`, 'success');
-        await renderFindings(resultsWrap);
-      };
-      const confirmBtn = noMatch ? window.SRW.iconButton('button', 'srwFileCheck', 'File is correct', {
-        title: `The scene's ${fpName(f.provider)} id is right (nobody registered a fingerprint for this file): close the finding`,
-        onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Mark "${f.scene_title}" as correct and close the finding?`, confirmOp(false)),
-      }) : null;
-      const canSubmit = (fpProviders[f.provider || 'stashdb'] || { submit: true }).submit;
-      const submitBtn = noMatch && uploadEnabled && canSubmit ? window.SRW.iconButton('button', 'faCloudArrowUp', `Correct + submit to ${fpName(f.provider)}`, {
-        title: `Like "File is correct", and the fingerprints of the file are submitted to ${fpName(f.provider)} (public, cannot be undone)`,
-        onClick: (e) => window.SRW.confirmInline(e.currentTarget,
-          `Mark "${f.scene_title}" as correct AND submit its fingerprints to ${fpName(f.provider)}? That is public and cannot be undone.`, confirmOp(true), { danger: true }),
-      }) : null;
-      const pathLines = (f.file_paths || []).map((p) => el('div', { className: 'srw-maintenance-file-path', textContent: p }));
-      return el('li', { className: 'srw-release-item' }, [
-        bulkBar.checkbox(f),
-        el('div', {}, [
-          f.kind === 'ambiguous'
-            ? el('span', {}, [`[${f.kind}] ${f.scene_title} -- ${f.reason ? `${f.reason}. ` : ''}candidates: `,
-              ...(f.candidates || []).flatMap((c, i) => [i ? ', ' : '', el('a', { href: window.SRW.sceneUrl(f.provider || 'stashdb', c.id), target: '_blank', rel: 'noopener noreferrer',
-                title: `Open this scene at ${window.SRW.providerLabel(f.provider || 'stashdb')} (new tab)`, textContent: c.title || c.id })])])
-            : el('span', { textContent: `[${f.kind}] ${f.scene_title} -- ${detail}` }),
-          ...pathLines,
-          note,
-        ]),
-        f.scene_id ? window.SRW.buildStashLink('scene', f.scene_id) : null,
-        recheckBtn,
-        confirmBtn,
-        submitBtn,
-        dismissBtn,
-      ]);
-    };
-    let view = null;
-    let shown = [];
-    const fields = { text: (f) => `${f.kind} ${f.scene_title} ${(f.file_paths || []).join(' ')} ${f.reason || ''}` };
-    const summaryEl = el('summary', { textContent: `Needs manual review (${others.length})` });
-    const bulkBar = localBulkBar({
-      getRows: () => others, getView: () => view, fields, shown: () => shown, keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }),
-      dismissChunk: (chunk) => window.SRW.runOp('check_bulk_dismiss', { ids: chunk.map((x) => x.id) }),
-      undo: (rows) => window.SRW.runOp('check_bulk_restore', { rows }),
-      onRemoved: (items) => {
-        const gone = new Set(items.map((x) => x.id));
-        for (let i = others.length - 1; i >= 0; i -= 1) if (gone.has(others[i].id)) others.splice(i, 1);
-        summaryEl.textContent = `Needs manual review (${others.length})`;
-        view.reload(); // local data: no request
-      },
-      reread: () => renderFindings(resultsWrap),
-    });
-    view = window.SRW.buildFilteredPagedList({
-      filters: ['search'],
-      perPage: 50,
-      showFilterBarFrom: 10,
-      fetchPage: window.SRW.localPageFetcher(() => others, fields),
-      reuseRows: true, rowSig: (x) => (bulkBar.isSelected(x) ? '1' : '0'),
-      renderItems: (items) => { shown = items; const ul = el('ul', { className: 'srw-release-list' }, items.map(buildItem)); bulkBar.update(); return ul; },
-    });
-    view.reset();
-
-    return window.SRW.rememberOpen(el('details', { className: 'srw-panel' }, [
-      summaryEl,
-      bulkBar.node,
-      view.node,
-    ]), 'maintenance:needs-manual-review', false);
   }
 
   // ==================== VR check (2026-09-26, api/vr_check.py) ====================
@@ -1264,50 +1371,8 @@
         const wholePanel = el('div', { className: 'srw-manual-search-panel' });
         const wholeFilm = () => {
           if (wholePanel.childNodes.length) { wholePanel.replaceChildren(); return; }
-          const parent = (x.file_path || '').split('/').slice(-2)[0] || '';
-          const stem = ((x.file_path || '').split('/').pop() || '').replace(/\.[a-z0-9]{2,4}$/i, '');
-          const guess = (/\(\d{4}\)\s*$/.test(parent) ? parent : stem).replace(/\s*\(\d{4}\)\s*$/, '').replace(/\s+(WEBDL|WEBRip|HDTV|DVD|Bluray)-\d+p.*$/i, '').trim();
-          const input = el('input', { type: 'search', className: 'srw-search-input', value: guess });
-          const results = el('div');
-          const searchStatus = el('span', { className: 'srw-key-status' });
-          const done = (r) => {
-            findings = findings.filter((f) => f.scene_id !== x.scene_id); view.reload(); updateSummary();
-            window.SRW.notify(`Whole film: group "${r.title}" made`, `${r.scenes} scene(s) are in it, the scene is reset (a backup is kept). Open it in Stash: /groups/${r.group_id}`, 'success');
-          };
-          const run = async (body) => {
-            window.SRW.setBusy(rowStatus, ' working…');
-            const r = await window.SRW.runOp('compare_whole_film', { scene_id: x.scene_id, ...body });
-            if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
-            wholePanel.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }));
-            rowStatus.textContent = ` done: ${r.scenes} scene(s) in the group, the scene is reset`;
-            done(r);
-          };
-          const resetText = 'The scene is reset: provider id, title, date, studio, performers, tags and the review tag go (markers, rating and play history stay; a backup is kept).';
-          async function search() {
-            const q = input.value.trim();
-            if (!q) return;
-            window.SRW.setBusy(searchStatus, 'searching…');
-            results.replaceChildren();
-            const res = await window.SRW.runOp('movies_tpdb_search', { q, minutes: Math.round((x.file_sec || 0) / 6) / 10 });
-            searchStatus.textContent = res.error ? ` error: ${res.error}` : '';
-            if (res.error) return;
-            if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words, or use the name below.' })); return; }
-            res.results.forEach((c) => results.appendChild(el('div', { className: 'srw-manual-search-result' }, [
-              el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
-              el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${Math.round((x.file_sec || 0) / 60)} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
-              c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
-              el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Reset the scene + make the group from this movie',
-                onClick: (e) => confirmInline(e.currentTarget, `Make the group "${c.title}" (${c.year || '?'}) from ThePornDB and put this file in it? ${resetText}`, () => run({ tpdb_id: c.id })) }),
-            ])));
-          }
-          input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
-          const nameInput = el('input', { type: 'text', className: 'srw-input', value: guess });
-          wholePanel.replaceChildren(
-            el('p', { className: 'srw-hint', textContent: 'The file is the whole film, not the scene whose id it carries. Pick the film at ThePornDB (StashDB has no movies), or use a name.' }),
-            el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: search }), searchStatus]), results,
-            el('div', { className: 'srw-toolbar' }, [nameInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Reset the scene + make the group from this name',
-              onClick: (e) => confirmInline(e.currentTarget, `Make the group "${nameInput.value}" (name only) and put this file in it? ${resetText}`, () => run({ name: nameInput.value })) })]));
-          search();
+          wholePanel.replaceChildren(buildWholeFilm({ sceneId: x.scene_id, path: x.file_path, seconds: x.file_sec,
+            onDone: () => { findings = findings.filter((f) => f.scene_id !== x.scene_id); view.reload(); updateSummary(); } }));
         };
         const actions = [
           inGroup && x.status !== 'ignored' ? window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', { className: 'srw-btn srw-btn-sm srw-btn-primary',
@@ -1943,16 +2008,17 @@
       sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => el('li', { className: 'srw-release-item' }, [
         el('strong', { textContent: s.root }),
         el('span', { className: 'srw-release-date', textContent: s.exists ? `${s.scenes} scene(s) in Stash · ${s.with_id} already identified` : 'folder not found' }),
-        s.exists ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Analyse', onClick: () => analyse(s.root) }) : null,
-        s.exists && s.saved_at && !(shown && shown.root === s.root) ? el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: `Show last analysis (${new Date(s.saved_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })})`,
-          title: 'The analysis of this folder is kept; nothing is analysed again',
-          onClick: async () => { resultSlot.replaceChildren(); shown = null; if (await showSaved(s.root, s.signature)) loadSources(); else status.textContent = ' nothing kept for this folder'; },
+        s.exists ? window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Analyse', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Analyse: what is each file in the chosen folders (nothing is changed)', onClick: () => analyse(s.root) }) : null,
+        s.exists && s.saved_at ? window.SRW.iconButton('button', 'faClockRotateLeft', 'Show last analysis', {
+          hidden: shown && shown.root === s.root ? true : undefined, 'data-srw-last': s.root, // gone while that analysis is on screen
+          className: 'srw-btn srw-btn-sm',
+          title: `Show the last analysis (${new Date(s.saved_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}); it is kept, nothing is analysed again`,
+          onClick: async () => { resultSlot.replaceChildren(); shown = null; if (await showSaved(s.root, s.signature)) loadSources(); },
         }) : null,
         s.exists ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Finish source', onClick: () => finishSource(s.root) }) : null,
-        el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: 'Remove from list',
-          title: 'Only takes the folder off this list; Stash\'s libraries and the files stay as they are',
+        window.SRW.iconButton('button', 'faXmark', 'Remove from list', {
+          className: 'srw-btn srw-btn-sm',
+          title: 'Remove from list: only takes the folder off this list; Stash\'s libraries and the files stay as they are',
           onClick: async (e) => {
             const rm = await window.SRW.runOp('import_remove', { root: s.root });
             if (rm.error || rm.removed === false) { status.textContent = ` error: ${rm.error || 'not removed'}`; return; }
@@ -1966,105 +2032,30 @@
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
     }
 
-    // Which folders "Analyse" takes: a tree of the source's subfolders (v0.272.1; before: the first level as a flat list). The UNticked
-    // folders are kept in this browser, so a new folder starts ticked.
-    const SKIP_KEY = 'srw:import-skip-dirs';
-    const OLD_SKIP_KEY = 'srw:import-skip-folders'; // first-level names, each meant the whole folder
-    const chosenFolders = {}; // root -> () => folders to analyse, null = everything
-    const openNodes = new Set(); // "root\npath" of the opened folders, kept while the page is open
-    function skipTest(root) {
-      try {
-        const now = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}')[root];
-        if (now) { const set = new Set(now); return (dir) => set.has(dir); }
-        const old = JSON.parse(window.localStorage.getItem(OLD_SKIP_KEY) || '{}')[root] || [];
-        return (dir) => old.some((n) => (n ? dir === n || dir.startsWith(`${n}/`) : dir === ''));
-      } catch (e) { return () => false; }
-    }
-    function keepSkipped(root, dirs) {
-      try {
-        const all = JSON.parse(window.localStorage.getItem(SKIP_KEY) || '{}');
-        all[root] = dirs;
-        window.localStorage.setItem(SKIP_KEY, JSON.stringify(all));
-      } catch (e) { /* blocked: the choice is just not remembered */ }
-    }
+    // Which folders "Analyse" takes: the shared folder tree over the source's subfolders; the choice is kept in this browser.
+    const chosenFolders = {}; // root -> () => [] everything, a list, or null (nothing ticked)
+    const openNodes = new Set(); // the opened folders, kept while the page is open
     function folderPicker(s) {
       const folders = s.folders || [];
       delete chosenFolders[s.root];
       if (folders.length < 2) return null;
-      const isSkipped = skipTest(s.root);
-      const top = { name: '', path: '', kids: new Map() };
-      folders.forEach((f) => {
-        let node = top;
-        (f.name ? f.name.split('/') : []).forEach((part) => {
-          if (!node.kids.has(part)) node.kids.set(part, { name: part, path: node.path ? `${node.path}/${part}` : part, kids: new Map() });
-          node = node.kids.get(part);
-        });
-        node.own = { dir: f.name, scenes: f.scenes, on: !isSkipped(f.name) };
-      });
-      const leaves = []; // the folders that hold files
-      const views = []; // every row of the tree: {box, mine} -- mine = the folders its tick stands for
-      const summary = el('span', { className: 'srw-release-date' });
-      const show = () => {
-        views.forEach(({ box, mine }) => {
-          const on = mine.filter((l) => l.on).length;
-          box.checked = on === mine.length;
-          box.indeterminate = on > 0 && on < mine.length;
-        });
-        const on = leaves.filter((l) => l.on);
-        summary.textContent = `${on.length} of ${leaves.length} folders, ${on.reduce((n, l) => n + l.scenes, 0)} file(s)`;
-      };
-      const row = (label, mine, toggle, extra) => {
-        const box = el('input', { type: 'checkbox' });
-        box.addEventListener('change', () => {
-          mine.forEach((l) => { l.on = box.checked; });
-          keepSkipped(s.root, leaves.filter((l) => !l.on).map((l) => l.dir));
-          show();
-        });
-        views.push({ box, mine });
-        return el('div', { className: 'srw-tree-row' }, [toggle || el('span', { className: 'srw-tree-toggle' }),
-          el('label', {}, [box, ` ${label}`]), extra || el('span', { className: 'srw-release-date', textContent: `${mine.reduce((n, l) => n + l.scenes, 0)}` })]);
-      };
-      // returns {node: <li>, mine} of one folder; `label` / `extra` only for the source itself
-      const build = (node, label, extra) => {
-        const own = node.own ? [node.own] : [];
-        if (node.own) leaves.push(node.own);
-        if (!node.kids.size) return { node: el('li', {}, [row(label, own, null, extra)]), mine: own };
-        const kids = [...node.kids.values()].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })).map((k) => build(k, k.name));
-        if (node.own) kids.unshift({ node: el('li', {}, [row('(files directly in this folder)', own)]), mine: own });
-        const mine = [...own, ...kids.slice(node.own ? 1 : 0).flatMap((k) => k.mine)];
-        const key = `${s.root}\n${node.path}`;
-        const list = el('ul', {}, kids.map((k) => k.node));
-        const toggle = el('button', { type: 'button', className: 'srw-tree-toggle' });
-        const draw = () => {
-          const open = openNodes.has(key);
-          list.style.display = open ? '' : 'none';
-          toggle.textContent = open ? '▾' : '▸';
-          toggle.setAttribute('aria-expanded', String(open));
-          toggle.title = open ? 'Close' : 'Open';
-        };
-        toggle.addEventListener('click', () => { if (openNodes.has(key)) openNodes.delete(key); else openNodes.add(key); draw(); });
-        draw();
-        return { node: el('li', {}, [row(label, mine, toggle, extra), list]), mine };
-      };
-      const tree = build(top, 'All folders', summary);
-      chosenFolders[s.root] = () => (leaves.every((l) => l.on) ? null : leaves.filter((l) => l.on).map((l) => l.dir));
-      show();
-      return el('div', { className: 'srw-import-folders' }, [el('ul', { className: 'srw-tree' }, [tree.node])]);
+      const tree = buildFolderTree({ folders, storageKey: `srw:import-folders:${s.root}`, openKeys: openNodes, keyPrefix: `${s.root}\n` });
+      chosenFolders[s.root] = tree.getSelection;
+      return tree.el;
     }
 
-    // Add folder (v0.226.0): browse Stash's own folder tree (the picker of Maintenance's library scope), dry run, then add.
+    // Add folder (v0.226.0): pick a folder in the shared tree (also one Stash does not know yet), dry run, then add.
     const addSlot = el('div');
     function openAddFolder() {
       if (addSlot.childNodes.length) { addSlot.replaceChildren(); return; }
-      const browserWrap = el('div', { className: 'srw-maintenance-browser' });
       const checkSlot = el('div');
-      addSlot.appendChild(el('div', { className: 'srw-maintenance-selective' }, [
-        el('div', { className: 'srw-hint', textContent: 'Pick the folder (as Stash sees it) and press "Check this folder".' }), browserWrap, checkSlot]));
-      let current = null;
+      let asked = 0;
 
       async function check(path) {
+        const mine = asked += 1;
         checkSlot.replaceChildren(busyNote('span', 'Checking…'));
         const r = await window.SRW.runOp('import_add_check', { path });
+        if (mine !== asked) return; // another folder was picked meanwhile
         if (r.error) { checkSlot.replaceChildren(el('p', { textContent: `Error: ${r.error}` })); return; }
         const addStatus = el('span', { className: 'srw-key-status' });
         checkSlot.replaceChildren(el('div', {}, [
@@ -2084,35 +2075,17 @@
                 const f = await window.SRW.runOp('import_add', { path: r.path });
                 if (f.error || !f.done) { addStatus.textContent = ` not done: ${f.error || (f.problems || []).join('; ')}`; return; }
                 addSlot.replaceChildren();
-                status.textContent = ' added -- Stash is scanning it; "Refresh" shows the scenes as they appear';
+                status.textContent = ' added -- Stash is scanning it; "Reload" shows the scenes as they appear';
                 loadSources();
               }),
             }),
             addStatus,
           ]) : null,
-        ]));
+        ].filter(Boolean)));
       }
 
-      async function browseTo(path) {
-        browserWrap.replaceChildren(busyNote('span', 'Loading…'));
-        const res = await window.SRW.runOp('maintenance_directory_browse', path ? { path } : {});
-        if (res.error) { browserWrap.replaceChildren(el('span', { className: 'srw-release-mismatch-warning', textContent: `Failed to browse: ${res.error}` })); return; }
-        current = res.path;
-        const pathBox = el('input', { type: 'text', readOnly: true });
-        pathBox.value = current || '';
-        const list = el('ul', { className: 'srw-maintenance-browse-list' });
-        if (res.parent) list.appendChild(el('li', {}, [el('button', { className: 'srw-btn srw-btn-sm', textContent: '↑ Up a directory', onClick: () => browseTo(res.parent) })]));
-        (res.directories || []).forEach((d) => list.appendChild(el('li', {}, [
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: `📁 ${d.split('/').filter(Boolean).pop() || d}`, onClick: () => browseTo(d) })])));
-        browserWrap.replaceChildren(
-          el('div', { className: 'srw-maintenance-browse-row' }, [pathBox,
-            el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Check this folder', onClick: () => check(current) })]),
-          list);
-      }
-      (async () => {
-        const libs = await window.SRW.runOp('maintenance_library_paths');
-        browseTo(((libs && libs.paths) || [])[0] || null);
-      })();
+      addSlot.appendChild(el('div', {}, [el('div', { className: 'srw-hint', textContent: 'Pick the folder (as Stash sees it); it is checked first, nothing is changed yet.' }),
+        buildFolderTree({ single: true, onPick: check }).el, checkSlot]));
     }
 
     async function finishSource(root) {
@@ -2150,8 +2123,9 @@
       // It takes minutes (measured: 4:44 for about 100 files): a spinner and the running time show that it is working (v0.266.5).
       const text = el('span');
       const clock = el('strong');
-      const folders = chosenFolders[root] ? chosenFolders[root]() : null;
-      if (folders && !folders.length) { status.textContent = ' tick at least one folder'; return; }
+      const chosen = chosenFolders[root] ? chosenFolders[root]() : [];
+      if (!chosen) { status.textContent = ' tick at least one folder, or choose “All folders”'; return; }
+      const folders = chosen.length ? chosen : null;
       status.textContent = '';
       window.SRW.setBusy(text, `Analysing ${folders ? `${folders.length} folder(s) of ` : ''}${root} (fingerprint lookups at StashDB and ThePornDB, about 5 minutes for 100 files)`);
       const busy = el('p', { className: 'srw-hint' }, [text, ' ', clock]);
@@ -2168,6 +2142,7 @@
       try { await window.SRW.loadMetadataProviderUrls(); r = await window.SRW.runOp('import_analyse', { root, folders }); } finally { analysing = false; window.clearInterval(timer); busy.remove(); }
       if (r.error) { resultSlot.replaceChildren(el('p', { textContent: `Error: ${r.error}` })); return; }
       const at = r.saved_at || Date.now(); // the sidecar has kept this result already
+      showOthers = false;
       try { window.localStorage.setItem(SHOWN_KEY, root); } catch (e) { /* ignore */ }
       renderAnalysis(root, r, at);
       loadSources(); // the buttons: "Show last analysis" for the folder that is not on screen now
@@ -2188,8 +2163,12 @@
     }
     // shows the kept analysis of one source (a stale one is marked, nothing is analysed)
     async function showSaved(root, signature) {
-      const res = await window.SRW.runOp('import_saved', { root });
+      window.SRW.setBusy(status, ' loading the kept analysis…');
+      let res;
+      try { res = await window.SRW.runOp('import_saved', { root }); } catch (e) { res = { error: e.message }; }
+      status.textContent = res.error ? ` the kept analysis could not be read: ${res.error}` : '';
       const kept = res && res.saved;
+      if (!res.error && (!kept || !kept.r)) status.textContent = ' nothing kept for this folder';
       if (!kept || !kept.r || resultSlot.childNodes.length) return false;
       await window.SRW.loadMetadataProviderUrls();
       renderAnalysis(root, kept.r, kept.at, res.removed ? `${res.removed} row(s) that are done (imported, moved, deleted or sent to Review) left the kept list.` : null);
@@ -2217,6 +2196,7 @@
 
     let shown = null; // {root, signature, r, at, stale, hint} of the analysis on screen
     let analysing = false;
+    let showOthers = false;
     const analysedAt = (at) => `Analysed ${new Date(at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`;
     function markStale() {
       if (!shown) return;
@@ -2282,8 +2262,8 @@
     }
 
     function undoRejectButton(x, rowStatus) {
-      return el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Undo "Wrong match"',
+      return window.SRW.iconButton('button', 'faRotateLeft', 'Undo "Wrong match"', {
+        className: 'srw-btn srw-btn-sm',
         onClick: async () => {
           const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, undo: true });
           if (res.error) rowStatus.textContent = ` error: ${res.error}`;
@@ -2296,24 +2276,36 @@
     function renderAnalysis(root, r, at, note) {
       const hint = el('p', { className: 'srw-hint', textContent: `${analysedAt(at)} (kept; "Analyse" on the folder makes a new one).` });
       shown = { root, signature: r.signature, r, at, stale: false, hint };
-      const c = r.counts || {};
+      sourcesSlot.querySelectorAll('[data-srw-last]').forEach((b) => { b.hidden = b.getAttribute('data-srw-last') === root; });
+      // Only what the last "Analyse" looked at; the kept rows of the other folders on request (v0.314.0).
+      const folderOfRow = (x) => { const rel = x.path.slice(root.length + 1); return rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''; };
+      const scope = r.scope ? new Set(r.scope) : null;
+      const others = scope ? r.items.filter((x) => !scope.has(folderOfRow(x))).length : 0;
+      const rows = scope && !showOthers ? r.items.filter((x) => scope.has(folderOfRow(x))) : r.items;
+      const of = (kind) => rows.filter((x) => x.kind === kind);
+      const c = rows.reduce((n, x) => ({ ...n, [x.kind]: (n[x.kind] || 0) + 1 }), {});
+      const scopeText = !scope ? '' : ` — analysed: ${r.scope.length > 4 ? `${r.scope.length} folders` : r.scope.map((f) => f || 'files directly in the source').join(', ')}`;
       const tab = (kind, short, pane) => ({ key: kind, label: `${short} (${c[kind] || 0})`, pane });
       const panes = [
-        tab('ready', 'Ready', group('Ready to import', r.items.filter((x) => x.kind === 'ready'), 'ready', root,
+        tab('ready', 'Ready', group('Ready to import', of('ready'), 'ready', root,
           'The scene already has a provider id and the fingerprints match. Import = apply the provider\'s metadata (title, date, studio, performers; VR tag for VR files), move to the naming scheme, keep .funscript/.srt/.vtt, junk to the recycle bin.')),
-        tab('movie', 'Movies', group('Movie scenes (grouped)', r.items.filter((x) => x.kind === 'movie'), 'movie', root,
+        tab('movie', 'Movies', group('Movie scenes (grouped)', of('movie'), 'movie', root,
           'The scene is in one Stash group that has a ThePornDB movie link (or you marked the scene Organized). It goes to Movies/<Title> (<Year>)/<Title> (<Year>) [- part N] <Quality> -- the layout of the film import; title and year come from the group. Nothing is looked up at the providers and the scene keeps the metadata you gave it. A scene in a group without a link stays under Unknown until you mark it Organized in Stash.')),
-        tab('identify', 'Identified', group('Identified by fingerprint', r.items.filter((x) => x.kind === 'identify'), 'identify', root,
+        tab('identify', 'Identified', group('Identified by fingerprint', of('identify'), 'identify', root,
           'No id yet, but the provider knows this exact file.')),
-        tab('review', 'Needs a look', group('Needs a look', r.items.filter((x) => x.kind === 'review'), 'review', root,
+        tab('review', 'Needs a look', group('Needs a look', of('review'), 'review', root,
           'Not touched: ambiguous, target name taken, several files in the scene, or a near match of a file older than the release.')),
-        tab('unknown', 'Unknown', group('Unknown — name suggestions', r.items.filter((x) => x.kind === 'unknown'), 'unknown', root,
-          'No fingerprint match. "Suggest" searches StashDB and ThePornDB with words from the file name; nothing is imported unless you pick a match. Old films with CD parts belong to the movie handling, not here.')),
+        tab('unknown', 'Unknown', group('Unknown — name suggestions', of('unknown'), 'unknown', root,
+          'No fingerprint match. "Search by name" asks the providers with words from the file name; nothing is imported unless you pick a match. Old films with CD parts belong to the movie handling, not here.')),
       ];
       // (replaceChildren / append turn a null into the text "null": the lists are filtered)
       resultSlot.replaceChildren(...[
-        el('h4', { textContent: `${root}${r.folders ? ` (${r.folders.length} folder(s))` : ''} — ${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
+        el('h4', { textContent: `${root}${scopeText}` }),
+        el('div', { textContent: `${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
         hint,
+        others ? el('label', { className: 'srw-bulk-page-select' }, [
+          el('input', { type: 'checkbox', checked: showOthers || undefined, onChange: (e) => { showOthers = e.target.checked; renderAnalysis(root, r, at, note); } }),
+          ` Also show the ${others} row(s) of other folders, kept from earlier analyses`]) : null,
         note ? el('p', { className: 'srw-hint', textContent: note }) : null,
         r.review_waiting ? el('p', { className: 'srw-hint', textContent: `${r.review_waiting} scene(s) tagged "Review: Identify Scene" wait in Library > Review: Identify and are not analysed here.` }) : null,
         window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown'].find((k) => c[k])),
@@ -2336,23 +2328,57 @@
       return el('span', { className: 'srw-release-date' }, [`${before}(`, providerPageLink(x.provider, x.provider_id), `)${after}`]);
     }
 
-    function candidateRow(x, c, rowStatus) {
-      const chosen = picks[x.scene_id] && picks[x.scene_id].provider_id === c.provider_id;
-      const btn = el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: chosen ? 'Picked ✓' : 'Use this',
-        onClick: (e) => {
-          picks[x.scene_id] = { provider: c.provider, provider_id: c.provider_id };
-          e.currentTarget.textContent = 'Picked ✓';
-          rowStatus.textContent = ' picked -- press "Import picked" above';
-        },
-      });
-      return el('li', { className: 'srw-release-item' }, [
-        el('span', { className: 'srw-release-date', textContent: `${Math.round(c.score * 100)}%` }),
-        el('span', { className: 'srw-history-category' }, [providerPageLink(c.provider, c.provider_id)]),
-        el('span', { textContent: ` ${c.studio || ''} — ${c.title || ''} (${c.date || '?'}${c.minutes ? `, ${c.minutes} min` : ''}) ${c.performers.join(', ')}` }),
-        btn,
-      ]);
+    // Search by name for a file no fingerprint knows: the candidates in the shared dialog. "Use this" only picks; "Import picked" imports.
+    async function nameSearch(x, rowStatus) {
+      const { modal, body, show } = openMatchDialog('Found by name: is it one of these?', x.title, 'Searching the providers by name…');
+      let r;
+      try { r = await window.SRW.runOp('import_suggest', { root: shown.root, scene_ids: [x.scene_id] }); } catch (e) { r = { error: e.message }; }
+      if (r.error) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
+      const found = (r.suggestions || {})[String(x.scene_id)] || { candidates: [] };
+      await window.SRW.loadMetadataProviderUrls();
+      const right = show({ sceneId: x.scene_id, path: x.path, seconds: (found.minutes || 0) * 60, facts: found.minutes ? `${found.minutes} min` : null });
+      const head = el('div', { className: 'srw-hint' });
+      const count = () => { head.textContent = right.querySelectorAll('.srw-movie-hit').length
+        ? `Searched “${found.query}”. Play the video and check the performers; at most one is right.` : `Nothing found for “${found.query || 'this file name'}”.`; };
+      right.append(head, ...found.candidates.map((c) => {
+        let node = null;
+        const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Use this', title: 'Picks this match; "Import picked" above the list imports it',
+          onClick: () => {
+            picks[x.scene_id] = { provider: c.provider, provider_id: c.provider_id, title: c.title || c.provider_id };
+            rowStatus.textContent = ` picked: ${picks[x.scene_id].title} -- press "Import picked" above`;
+            modal.close();
+          } });
+        const no = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Not this one', title: 'This match is wrong: do not offer it for this file again',
+          onClick: async () => {
+            no.disabled = true;
+            const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id });
+            if (res.error) { no.disabled = false; window.SRW.notify('Import folder', res.error, 'error'); return; }
+            if ((picks[x.scene_id] || {}).provider_id === c.provider_id) { delete picks[x.scene_id]; rowStatus.textContent = ''; }
+            node.remove();
+            count();
+          } });
+        node = matchCard({ provider: c.provider, url: window.SRW.sceneUrl(c.provider, c.provider_id), image: c.image_url, title: c.title || c.provider_id,
+          meta: `${c.date || '?'} · ${c.studio || '?'} · ${(c.performers || []).join(', ') || '—'}`,
+          verdicts: matchVerdicts(c, { minutes: found.minutes, title: x.title, file: x.path }), actions: [take, no] });
+        return node;
+      }));
+      count();
     }
+
+    // "Park in _UNMATCHED" and "Send to Review: Identify" of one file, for its row and for the selection; null = done, else what went wrong.
+    async function reviewOne(x) {
+      const res = await window.SRW.runOp('compare_review_add', { scene_id: x.scene_id });
+      if (res.error) return res.error;
+      x.in_review = true;
+      return null;
+    }
+    async function parkOne(x) {
+      const res = await window.SRW.runOp('compare_park', { scene_id: x.scene_id });
+      return res.error || null;
+    }
+    const isParkedRow = (x) => /\/_UNMATCHED\//.test(x.path);
+    // the rows that offer the two: a single file no group holds, not identified yet and not in Review already
+    const canReview = (x) => (x.kind === 'unknown' || x.kind === 'review') && Boolean(x.file_id) && !x.group_id && !x.in_review;
 
     // The hand tools for a file no fingerprint knows (v0.226.3) are the ones of the other Library pages, not a second set:
     // a MOVIE gets its Group like on Movies & groups ("Make a movie…": create it from a title, or scrape it from a page, e.g. a shop
@@ -2379,9 +2405,9 @@
         await reanalyseThis();
       };
       const titleInput = el('input', { type: 'text', value: guess, className: 'srw-input' });
-      const makeBtn = el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Make a movie…',
-        title: 'A film, not a single scene: create its Group (from a title or scraped from a page), like on Movies & groups',
+      const makeBtn = window.SRW.iconButton('button', 'faFilm', 'Make a movie…', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Make a movie: a film, not a single scene: create its Group (from a title or scraped from a page), like on Movies & groups',
         onClick: () => {
           if (panel.childNodes.length) { panel.replaceChildren(); return; }
           panel.replaceChildren(
@@ -2408,7 +2434,7 @@
         tpdbStatus.textContent = res.error ? ` error: ${res.error}` : '';
         if (res.error) return;
         if (!(res.results || []).length) { tpdbResults.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words.' })); return; }
-        res.results.forEach((c) => tpdbResults.appendChild(el('div', { className: 'srw-manual-search-result' }, [
+        tpdbResults.appendChild(movieHits(res.results, (c) => [movieCover(c),
           el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
           el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', x.minutes ? `file ${x.minutes} min` : null].filter(Boolean).join(' · ') }),
           c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
@@ -2418,7 +2444,7 @@
             onClick: (e) => confirmInline(e.currentTarget, `Create the group "${c.title}" (${c.year || '?'}) from ThePornDB and put this file in it as a scene of the film?`,
               () => { tpdbPanel.replaceChildren(); return doCreate({ tpdb_id: c.id }); }),
           }),
-        ])));
+        ].filter(Boolean)));
       }
       tpdbInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') tpdbSearch(); });
       // The file's own ThePornDB entry (a scene there, standing for the whole film) is the film: no search needed (v0.270.6).
@@ -2460,23 +2486,20 @@
       const identBtn = x.in_review ? inReviewBadge() : window.SRW.iconButton('button', ['faTag', 'faPlus'], 'Send to Review: Identify', {
         className: 'srw-btn srw-btn-sm',
         title: 'A single scene: adds the tag “Review: Identify Scene” (nothing else changes); the tools to identify it are in Library > Review: Identify',
-        onClick: async (e) => {
-          const res = await window.SRW.runOp('compare_review_add', { scene_id: x.scene_id });
-          if (res.error) { rowStatus.textContent = ` error: ${res.error}`; return; }
-          x.in_review = true;
+        onClick: async () => {
+          const error = await reviewOne(x);
+          if (error) { rowStatus.textContent = ` error: ${error}`; return; }
           afterImport(root, { done: [x] }, `"${x.title}" is sent to Library > Review: Identify and left this list (it is not analysed here again).`);
         },
       });
       // Park the file like "Unidentified scenes" does (the tag it needs is added and taken off by the move): the row leaves the list (v0.270.8)
-      const parkBtn = x.in_review || /\/_UNMATCHED\//.test(x.path) ? null : window.SRW.iconButton('button', 'faBoxArchive', 'Park in _UNMATCHED', {
+      const parkBtn = x.in_review || isParkedRow(x) ? null : window.SRW.iconButton('button', 'faBoxArchive', 'Park in _UNMATCHED', {
         className: 'srw-btn srw-btn-sm',
         title: 'Moves the file to scenes/_UNMATCHED/<its folders> until it can be identified; the Stash scene and its data stay (a backup is made). The row leaves this list.',
         onClick: (e) => confirmInline(e.currentTarget, `Move the file of "${x.title}" to scenes/_UNMATCHED? The scene and its data stay; a backup is made.`, async () => {
           window.SRW.setBusy(rowStatus, ' parking…');
-          const tagged = await window.SRW.runOp('compare_review_add', { scene_id: x.scene_id });
-          if (tagged.error) { rowStatus.textContent = ` error: ${tagged.error}`; return; }
-          const res = await window.SRW.runOp('compare_review_unmatched', { scene_id: x.scene_id });
-          if (res.error) { rowStatus.textContent = ` error: ${res.error} (the scene now carries the tag "Review: Identify Scene")`; return; }
+          const error = await parkOne(x);
+          if (error) { rowStatus.textContent = ` error: ${error}`; window.SRW.notify('Park in _UNMATCHED', error, 'error'); return; }
           afterImport(root, { done: [x] }, `"${x.title}" is parked in scenes/_UNMATCHED and left this list.`);
         }),
       });
@@ -2512,13 +2535,13 @@
         if (!q) return;
         window.SRW.setBusy(searchStatus, 'searching…');
         results.replaceChildren();
-        const kept = fresh ? null : window.SRW.recallResult(`tpdb:${x.group_id}:${q}`);
+        const kept = fresh ? null : window.SRW.recallResult(`tpdb2:${x.group_id}:${q}`);
         const res = kept ? kept.value : await window.SRW.runOp('movies_tpdb_search', { q, minutes: x.minutes });
         if (res.error) { searchStatus.textContent = ` error: ${res.error}`; return; }
-        if (!kept) window.SRW.keepResult(`tpdb:${x.group_id}:${q}`, res);
+        if (!kept) window.SRW.keepResult(`tpdb2:${x.group_id}:${q}`, res);
         searchStatus.textContent = kept ? `kept from ${new Date(kept.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '';
         if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found nothing. Try fewer words.' })); return; }
-        res.results.forEach((c) => results.appendChild(el('div', { className: 'srw-manual-search-result' }, [
+        results.appendChild(movieHits(res.results, (c) => [movieCover(c),
           el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
           el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${x.minutes} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
           c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
@@ -2533,12 +2556,12 @@
               analyse(root, true);
             }),
           }),
-        ])));
+        ].filter(Boolean)));
       }
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(true); });
-      const btn = el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Complete via ThePornDB…',
-        title: 'Search the movie at ThePornDB and link it to this Group; the import then takes the Group for a confirmed film',
+      const btn = window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete via ThePornDB…', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Complete via ThePornDB: search the movie there and link it to this Group; the import then takes the Group for a confirmed film',
         onClick: () => {
           if (panel.childNodes.length) { panel.replaceChildren(); return; }
           panel.replaceChildren(el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: () => search(true) }), searchStatus]), results);
@@ -2555,9 +2578,9 @@
       const provider = window.SRW.providerLabel(x.provider);
       const meta = [x.provider_studio, x.provider_date].filter(Boolean).join(', ');
       const writes = x.provider_title ? `${provider} says: "${x.provider_title}"${meta ? ` (${meta})` : ''}. ` : '';
-      return el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Import anyway',
-        title: `I checked it. The check says: ${x.how}. Only if you have looked at the file and it is this scene.`,
+      return window.SRW.iconButton('button', ['faFileImport', 'faTriangleExclamation'], 'Import anyway', {
+        className: 'srw-btn srw-btn-sm',
+        title: `Import anyway: I checked it. The check says: ${x.how}. Only if you have looked at the file and it is this scene.`,
         onClick: (e) => window.SRW.confirmInline(e.currentTarget,
           `${x.how}. The scene is "${x.title}". ${writes}Import applies the ${provider} title, date, studio and performers of the id this scene carries now -- they REPLACE what the scene has (a copy of the current data is saved first) -- and moves the file. Only if that id is the right one.`
           + (/older than/.test(x.how) ? ' A file older than the release can be another release of the scene or another scene.' : ''),
@@ -2613,8 +2636,8 @@
     }
 
     // Only this file is analysed again and its row replaced (v0.270.9); the rest of the list and the kept analysis stay as they are.
-    async function reanalyseRow(root, sceneId, rowStatus) {
-      const again = await window.SRW.runOp('import_reanalyse', { root, scene_ids: [sceneId] });
+    async function reanalyseRow(root, sceneId, rowStatus) { // one scene id, or a list of them
+      const again = await window.SRW.runOp('import_reanalyse', { root, scene_ids: [].concat(sceneId) });
       if (again.error) { rowStatus.textContent = ` error: ${again.error}`; return false; }
       if (!shown || shown.root !== root) return false;
       const gone = new Set((again.scene_ids || []).map(String));
@@ -2706,14 +2729,14 @@
       });
     }
 
-    function itemRow(x, kind, root) {
+    function itemRow(x, kind, root, checkbox = null) {
       const rowStatus = el('span', { className: 'srw-key-status' });
-      const sugSlot = el('ul', { className: 'srw-release-list srw-rr-slot' });
       // the folder only when the title is the file name already
       const file = x.path.split('/').pop();
       const named = x.title === file || x.title === file.replace(/\.[a-z0-9]{2,4}$/i, '');
       const where = el('span', { className: 'srw-import-where', title: x.path, textContent: named ? short(x.path.slice(0, -file.length - 1)) : short(x.path) });
       const parts = [
+        checkbox,
         el('a', { className: 'srw-release-title', href: `/scenes/${x.scene_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: x.title }),
         x.vr ? el('span', { className: 'srw-history-category srw-film-class', textContent: 'VR' }) : null,
         where,
@@ -2724,47 +2747,40 @@
         ...(x.file_id && (x.kind === 'unknown' || x.kind === 'review' || x.kind === 'movie') ? groupCompareTools(x, rowStatus, root) : []),
       ];
       if (x.kind === 'ready' || x.kind === 'identify' || x.kind === 'movie') {
-        parts.push(order(el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: 'Import',
+        parts.push(order(window.SRW.iconButton('button', 'faFileImport', 'Import', {
+          className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Import: move this file into the library',
           onClick: async (e) => {
-            e.target.disabled = true; window.SRW.setBusy(rowStatus, ' working…');
+            const btn = e.currentTarget;
+            btn.disabled = true; window.SRW.setBusy(rowStatus, ' working…');
             const r = await window.SRW.runOp('import_apply', { root, scene_ids: [x.scene_id] });
             const failed = (r.failed || [])[0];
             rowStatus.textContent = r.error ? ` error: ${r.error}` : failed ? ` failed: ${failed.reason}` : ' done';
-            if (!r.error && (!failed || failed.reason === 'not in this folder any more')) afterImport(root, r); else e.target.disabled = false;
+            if (!r.error && (!failed || failed.reason === 'not in this folder any more')) afterImport(root, r); else btn.disabled = false;
           },
         }), 10), rowStatus);
       }
       if (x.held_id && x.kind === 'review') parts.push(...heldTools(x, rowStatus, root));
       if (x.provider_id && (x.kind === 'identify' || (x.kind === 'review' && x.matched))) {
-        parts.push(order(el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: 'Wrong match', title: 'This is not the file\'s scene: never offer it for this file again (nothing in Stash changes)',
+        parts.push(order(window.SRW.iconButton('button', 'faBan', 'Wrong match', {
+          className: 'srw-btn srw-btn-sm', title: 'Wrong match: this is not the file\'s scene, never offer it for this file again (nothing in Stash changes)',
           onClick: () => wrongMatch(x, rowStatus),
         }), 20), x.kind === 'identify' ? null : rowStatus);
       }
       if (x.rejected && x.kind === 'unknown') parts.push(order(undoRejectButton(x, rowStatus), 20));
       if (x.kind === 'unknown' || x.kind === 'review') {
         if (x.file_id) {
-          parts.push(order(el('button', {
-            className: 'srw-btn srw-btn-sm', textContent: 'Suggest',
-            onClick: async (e) => {
-              e.target.disabled = true; window.SRW.setBusy(rowStatus, 'searching…');
-              const r = await window.SRW.runOp('import_suggest', { root, scene_ids: [x.scene_id] });
-              e.target.disabled = false;
-              if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
-              const s = (r.suggestions || {})[String(x.scene_id)] || { candidates: [] };
-              rowStatus.textContent = s.candidates.length ? ` searched "${s.query}"` : ` nothing found for "${s.query}"`;
-              sugSlot.replaceChildren(...s.candidates.map((c) => candidateRow(x, c, rowStatus)));
-            },
+          parts.push(order(window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search by name', {
+            className: 'srw-btn srw-btn-sm', title: 'Search by name: asks the providers with words from the file and folder name; you compare and pick, nothing is changed',
+            onClick: () => nameSearch(x, rowStatus),
           }), 10), rowStatus);
+          if (picks[x.scene_id]) rowStatus.textContent = ` picked: ${picks[x.scene_id].title} -- press "Import picked" above`;
         }
-        parts.push(sugSlot);
         if (x.can_trust) parts.push(order(trustButton(x, rowStatus, root), 12));
         if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? tpdbTools(x, rowStatus, root) : []) : manualTools(x, rowStatus, root)));
       }
       // The shared row layout (v0.272.1): text on the left, the buttons in one column on the right in a fixed order; what they open
       // (search panels, suggestions) spans the row below.
-      const below = parts.filter((p) => p && (p === sugSlot || p.classList.contains('srw-manual-search-panel')));
+      const below = parts.filter((p) => p && p.classList.contains('srw-manual-search-panel'));
       const li = el('li', { className: 'srw-release-item' }, parts.filter((p) => p && !below.includes(p)));
       window.SRW.arrangeReleaseRow(li, null);
       const actions = li.querySelector('.srw-rr-actions');
@@ -2774,25 +2790,33 @@
       return li;
     }
 
+    // Why a row stands where it does, from the analysis' sentence; the Result filter of each tab offers the ones that occur there.
+    const REASONS = [[/share this fingerprint/, 'several matches'], [/already held by local scene/, 'already in your library'], [/target name/, 'target name taken'],
+      [/match the same provider scene/, 'copies or parts'], [/scene has \d+ files/, 'several files in the scene'], [/much shorter|min, the provider entry/, 'much shorter than the entry'],
+      [/older than/, 'file older than the release'], [/no title\/date\/studio/, 'provider data incomplete'], [/no scene number/, 'no scene number'],
+      [/no ThePornDB movie link/, 'film not confirmed'], [/you said/, 'match refused by you'], [/no exact fingerprint/, 'no fingerprint match'],
+      [/already at the target/, 'only needs a scan'], [/already in place/, 'already in place'], [/similar picture/, 'similar picture']];
+    const reasonOf = (x) => (REASONS.find(([re]) => re.test(x.how || '')) || [null, x.kind === 'review' ? 'not confirmed' : 'to be moved'])[1];
+
     function group(label, items, kind, root, hint) {
       const g = el('div', { className: 'srw-import-pane' });
       if (hint) g.appendChild(el('p', { className: 'srw-hint', textContent: hint }));
       const bulkStatus = el('span', { className: 'srw-key-status' });
+      let matching = items; // what the filters leave
+      let importAll = null;
+      const bulkOf = () => matching.filter((x) => !x.similar); // similar-picture matches are imported one by one, after a look
       if ((kind === 'ready' || kind === 'identify' || kind === 'movie') && items.some((x) => !x.similar)) {
-        const bulk = items.filter((x) => !x.similar); // similar-picture matches are imported one by one, after a look
-        g.appendChild(el('div', { className: 'srw-toolbar' }, [
-          el('button', {
-            className: 'srw-btn srw-btn-primary', textContent: `Import all ${bulk.length}`,
-            onClick: (e) => confirmInline(e.currentTarget, `Import ${bulk.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
-              window.SRW.setBusy(bulkStatus, ' working -- this can take a while (Stash rescans the folders)…');
-              const r = await window.SRW.runOp('import_apply', { root, scene_ids: bulk.map((x) => x.scene_id) });
-              bulkStatus.textContent = r.error ? ` error: ${r.error}`
-                : ` done ${(r.done || []).length}, failed ${(r.failed || []).length}${(r.leftovers || []).length ? `, ${r.leftovers.length} folder(s) with leftovers` : ''} (details in History)`;
-              afterImport(root, r);
-            }),
-          }),
-          bulkStatus,
-        ]));
+        importAll = el('button', {
+          className: 'srw-btn srw-btn-primary',
+          onClick: (e) => { const bulk = bulkOf(); confirmInline(e.currentTarget, `Import ${bulk.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
+            window.SRW.setBusy(bulkStatus, ' working -- this can take a while (Stash rescans the folders)…');
+            const r = await window.SRW.runOp('import_apply', { root, scene_ids: bulk.map((x) => x.scene_id) });
+            bulkStatus.textContent = r.error ? ` error: ${r.error}`
+              : ` done ${(r.done || []).length}, failed ${(r.failed || []).length}${(r.leftovers || []).length ? `, ${r.leftovers.length} folder(s) with leftovers` : ''} (details in History)`;
+            afterImport(root, r);
+          }); },
+        });
+        g.appendChild(el('div', { className: 'srw-toolbar' }, [importAll, bulkStatus]));
       }
       if (kind === 'unknown' && items.length) {
         g.appendChild(el('div', { className: 'srw-toolbar' }, [
@@ -2813,10 +2837,90 @@
           bulkStatus,
         ]));
       }
-      const view = window.SRW.buildFilteredPagedList({
-        filters: ['search'], perPage: 50, emptyText: 'None.',
-        fetchPage: window.SRW.localPageFetcher(() => items, { text: (x) => `${x.title || ''} ${x.path || ''}` }),
-        renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => itemRow(x, kind, root))),
+      if (!bulkStatus.parentNode) g.appendChild(el('div', { className: 'srw-toolbar' }, [bulkStatus])); // a tab without buttons of its own
+      let reason = '';
+      let view = null;
+      // Tick rows to do a step for several files at once, as on the other pages.
+      let pageRows = [];
+      const ticked = new Map();
+      const selection = {
+        has: (k) => ticked.has(k), add: (k, item) => ticked.set(k, item), delete: (k) => ticked.delete(k), clear: () => ticked.clear(),
+        items: () => [...ticked.values()], get size() { return ticked.size; },
+      };
+      // one file after the other; the done rows leave the list together
+      async function each(rows, busy, step) {
+        const done = [];
+        const failed = [];
+        for (let i = 0; i < rows.length; i += 1) {
+          window.SRW.setBusy(bulkStatus, ` ${busy} ${i + 1} / ${rows.length}…`);
+          let error;
+          try { error = await step(rows[i]); } catch (e) { error = e.message; }
+          if (error) failed.push(error); else done.push(rows[i]);
+          if (error && /job queue is busy/.test(error)) break; // the others would be refused the same way
+        }
+        const text = `${done.length} of ${rows.length} done${failed.length ? `, ${failed.length} failed: ${failed[0]}` : ''}.`;
+        bulkStatus.textContent = ` ${text}`;
+        if (failed.length) window.SRW.notify('Import folder', text, 'error');
+        if (done.length) afterImport(root, { done }, text);
+      }
+      const ask = (btn, question, run) => confirmInline(btn, question, run);
+      const actions = [
+        ...(kind === 'ready' || kind === 'identify' || kind === 'movie' ? [{
+          label: (n) => `Import ${n}`, icon: 'faFileImport', primary: true, title: 'Move the ticked files into the library', accepts: (x) => !x.similar,
+          run: (rows, btn) => ask(btn, `Import ${rows.length} file(s)? Each is moved to the library; Stash keeps the scene.`, async () => {
+            window.SRW.setBusy(bulkStatus, ' working -- this can take a while (Stash rescans the folders)…');
+            const r = await window.SRW.runOp('import_apply', { root, scene_ids: rows.map((x) => x.scene_id) });
+            bulkStatus.textContent = r.error ? ` error: ${r.error}` : ` done ${(r.done || []).length}, failed ${(r.failed || []).length} (details in History)`;
+            afterImport(root, r);
+          }),
+        }] : []),
+        ...(kind === 'unknown' || kind === 'review' ? [
+          { label: (n) => `Send to Review: Identify ${n}`, icon: ['faTag', 'faPlus'], title: 'Adds the review tag; they leave this list', accepts: canReview,
+            run: (rows, btn) => ask(btn, `Send ${rows.length} scene(s) to Review: Identify?`, () => each(rows, 'sending', reviewOne)) },
+          { label: (n) => `Park in _UNMATCHED ${n}`, icon: 'faBoxArchive', title: 'Moves the files to scenes/_UNMATCHED; scene and data stay', accepts: (x) => canReview(x) && !isParkedRow(x),
+            run: (rows, btn) => ask(btn, `Move the file(s) of ${rows.length} scene(s) to scenes/_UNMATCHED? Scenes and data stay; backups are made.`, () => each(rows, 'parking', parkOne)) },
+        ] : []),
+        { label: (n) => `Check again ${n}`, icon: 'faRotateRight', title: 'Analyses only the ticked files again', accepts: (x) => Boolean(x.file_id),
+          run: async (rows) => {
+            window.SRW.setBusy(bulkStatus, ` checking ${rows.length} file(s)…`);
+            await reanalyseRow(root, rows.map((x) => x.scene_id), bulkStatus);
+          } },
+      ];
+      const bulk = window.SRW.buildBulkDismissBar({
+        noDismiss: true, selection, keyOf: (x) => String(x.scene_id), pick: (x) => x, noun: 'files',
+        getPage: () => pageRows, getTotal: () => matching.length, loadAll: async () => matching,
+        onDone: () => {}, redraw: () => view.reload(), extraActions: actions,
+      });
+      const reasons = [...new Set(items.map(reasonOf))].sort();
+      const fields = {
+        text: (x) => `${x.title || ''} ${x.path || ''} ${x.studio || x.provider_studio || x.scene_studio || ''} ${x.scene_performers || ''}`,
+        date: (x) => x.provider_date || x.scene_date, description: (x) => x.scene_details, tags: (x) => x.scene_tags,
+        provider: (x) => x.provider,
+      };
+      const extraFilters = {
+        label: 'Result',
+        nodes: (apply) => {
+          const select = el('select', { title: 'Why the file stands here', onChange: (e) => { reason = e.target.value; apply(); } },
+            [['', `all (${items.length})`], ...reasons.map((r) => [r, `${r} (${items.filter((x) => reasonOf(x) === r).length})`])].map(([v, t]) => el('option', { value: v, textContent: t })));
+          select.value = reason;
+          return [select];
+        },
+        describe: (add) => { if (reason) add(reason, () => { reason = ''; }); },
+        clear: () => { reason = ''; },
+      };
+      view = window.SRW.buildFilteredPagedList({
+        filters: ['search', 'description', 'dates', 'providers'], extraFilters, perPage: 50, emptyText: 'None.', bulkBar: bulk.node,
+        onTotal: (n) => { if (!n) pageRows = []; bulk.update(); },
+        fetchPage: async (f, page, perPage) => {
+          matching = window.SRW.filterLocally(items.filter((x) => !reason || reasonOf(x) === reason), view.state, fields);
+          if (importAll) {
+            const n = bulkOf().length;
+            importAll.textContent = `Import all ${n}`;
+            importAll.disabled = !n;
+          }
+          return { total: matching.length, items: matching.slice((page - 1) * perPage, page * perPage) };
+        },
+        renderItems: (page) => { pageRows = page; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list' }, page.map((x) => itemRow(x, kind, root, bulk.checkbox(x)))); },
       });
       g.appendChild(view.node);
       view.reset();
@@ -3003,10 +3107,8 @@
     }
     // Like Review's "Move to _UNMATCHED" (v0.228.3): the tag it needs is added and taken off by the move itself. The row moves to "Parked".
     async function park(x) {
-      const tagged = await window.SRW.runOp('compare_review_add', { scene_id: x.id });
-      if (tagged.error) return tagged.error;
-      const res = await window.SRW.runOp('compare_review_unmatched', { scene_id: x.id });
-      if (res.error) return `${res.error} (the scene now carries the tag "Review: Identify Scene")`;
+      const res = await window.SRW.runOp('compare_park', { scene_id: x.id });
+      if (res.error) return res.error;
       x.folder = (res.path || `${x.folder}/_UNMATCHED/x`).replace(/\/[^/]*$/, '');
       ticked.delete(x.id);
       return null;
@@ -3087,36 +3189,16 @@
 
     // Several matches: the file and every match side by side, then take one, or say which ones are wrong.
     async function compareMatches(x) {
-      const body = el('div', {}, [busyNote('p', 'Asking the providers about the matches…')]);
-      let player = null;
       const HEADINGS = { name: 'Found by name: is it this one?', held: 'Already in your library: is it really this one?' };
-      const modal = window.SRW.openModal(HEADINGS[(results[x.id] || {}).state] || 'Several matches: which one is it?', body, { size: 'modal-xl srw-modal-wide', subtitle: nameOf(x),
-        onClose: () => { if (player) { player.video.pause(); player.video.removeAttribute('src'); player.video.load(); } } });
-      const scene = window.SRW.buildScenePlayer(x.id, `${x.folder}/${x.file}`, (x.minutes || 0) * 60);
-      player = scene;
-      // the same jump buttons as in Review: Identify
-      const jump = (fn) => { try { fn(scene.pl); } catch (e) { /* not ready yet */ } };
-      const bar = el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-        window.SRW.iconButton('button', 'faPlay', 'Play', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
-        window.SRW.iconButton('button', 'faPause', 'Pause', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => pl.video.pause()) }),
-        ...[['−10 s', -10], ['+10 s', 10], ['+60 s', 60]].map(([text, by]) => el('button', { className: 'srw-btn srw-btn-sm', textContent: text, onClick: () => jump((pl) => pl.seek(pl.time() + by)) })),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump to 50 %', onClick: () => jump((pl) => pl.seek(pl.total * 0.5)) }),
-      ]);
-      const right = el('div', { className: 'srw-cmp-split-right' });
-      const plain = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
+      const dialog = openMatchDialog(HEADINGS[(results[x.id] || {}).state] || 'Several matches: which one is it?', nameOf(x));
+      const { modal } = dialog;
+      let right = null;
       const link = (url, child) => (url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, [child]) : child);
       const show = async () => {
         right.replaceChildren(busyNote('p', 'Asking the providers…'));
         const r = await window.SRW.runOp('compare_unidentified_matches', { scene_id: x.id });
         if (r.error) { right.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
         const cards = (r.matches || []).map((m) => {
-          const verdicts = [];
-          if (!m.minutes) verdicts.push(['unknown', 'Length not given there']);
-          else if (x.minutes && Math.abs(m.minutes / x.minutes - 1) <= 0.1) verdicts.push(['good', `Length fits (${Math.round(m.minutes)} min)`]);
-          else if (x.minutes) verdicts.push(['bad', `Length differs: ${Math.round(m.minutes)} min there, your file ${Math.round(x.minutes)} min`]);
-          if (m.date && m.date === r.date) verdicts.push(['good', 'Same release date']);
-          if (plain(m.title).trim().length >= 4 && plain(m.title) === plain(x.title)) verdicts.push(['good', 'Same title']);
-          else if (plain(m.title).trim().length >= 4 && plain(x.file).includes(plain(m.title))) verdicts.push(['good', 'Title fits the file name']);
           const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: m.held_by_scene ? `held by scene #${m.held_by_scene}` : 'That’s it', disabled: Boolean(m.held_by_scene) || undefined });
           take.addEventListener('click', (e) => ask(e.currentTarget, `Put “${m.title || m.provider_id}” on this file? Title, date, studio, performers and tags are filled in; the old state is saved to the backup file.`, async () => {
             take.disabled = true;
@@ -3136,17 +3218,13 @@
             window.SRW.dismissedNotice('Not this one', `“${m.title || m.provider_id}” is not offered for scene #${x.id} again.`,
               () => window.SRW.runOp('compare_unidentified_reject', { ...args, undo: true }), () => load());
           });
-          return el('div', { className: 'srw-cmp-id srw-movie-hit' }, [
-            link(m.url, m.image_url ? el('img', { className: 'srw-match-cover', src: window.SRW.imageSrc(m.image_url), loading: 'lazy', alt: '' })
-              : el('span', { className: 'srw-match-cover srw-film-thumb-empty', textContent: '🎬' })),
-            el('div', {}, [
-              el('div', {}, [window.SRW.providerBadge(m.provider, m.url), ' ', link(m.url, el('strong', { textContent: m.title || m.provider_id }))]),
-              el('div', { className: 'srw-hint', textContent: `${m.date || '?'} · ${m.studio || '?'} · ${(m.performers || []).join(', ') || '—'}` }),
-              el('div', { className: 'srw-verdicts' }, verdicts.map(([tone, text]) => el('span', { className: `srw-verdict srw-verdict-${tone}`, textContent: text }))),
-              m.held_by_scene ? el('div', { className: 'srw-held-note' }, [`Another scene of yours has this id: `,
-                el('a', { href: `/scenes/${m.held_by_scene}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${m.held_by_scene} open in Stash` }),
-                '. Play both: if your file is a different video, “Not this one”.']) : null,
-              el('div', { className: 'srw-toolbar' }, [take, no])])]);
+          return matchCard({ provider: m.provider, url: m.url, image: m.image_url, title: m.title || m.provider_id,
+            meta: `${m.date || '?'} · ${m.studio || '?'} · ${(m.performers || []).join(', ') || '—'}`,
+            verdicts: matchVerdicts({ minutes: m.minutes, date: m.date, title: m.title }, { minutes: x.minutes, date: r.date, title: x.title, file: x.file }),
+            notes: [m.held_by_scene ? el('div', { className: 'srw-held-note' }, [`Another scene of yours has this id: `,
+              el('a', { href: `/scenes/${m.held_by_scene}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${m.held_by_scene} open in Stash` }),
+              '. Play both: if your file is a different video, “Not this one”.']) : null],
+            actions: [take, no] });
         });
         right.replaceChildren(
           el('div', { className: 'srw-hint', textContent: cards.length ? `${cards.length} match(es). Play the video and check the performers; at most one is right.` : 'No match left.' }),
@@ -3160,11 +3238,7 @@
             className: 'srw-btn', title: 'None of them, or compare with a scene you have: name search, ThePornDB and the other tools are there',
             onClick: async () => { const error = await toReview(x); if (error) { window.SRW.notify('Unidentified scenes', error, 'error'); return; } modal.close(); redraw(); } })]));
       };
-      body.replaceChildren(bar, el('div', { className: 'srw-cmp-col srw-cmp-split' }, [
-        el('div', { className: 'srw-cmp-split-left' }, [el('h5', {}, ['Your file: ', el('a', { href: `/scenes/${x.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${x.id} open in Stash` })]),
-          scene.video, scene.note, el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${x.folder}/${x.file}` }), window.SRW.buildSceneFrames(x.id)]),
-        right,
-      ]));
+      right = dialog.show({ sceneId: x.id, path: `${x.folder}/${x.file}`, seconds: (x.minutes || 0) * 60 });
       show();
     }
 
@@ -3931,6 +4005,123 @@
     return el('div', {}, [el('span', {}, [select, input, goBtn, status]), sitesNote, results]);
   }
 
+  // The front cover of a ThePornDB movie hit, a link to its page (v0.313.1).
+  function movieCover(c) {
+    const { el } = window.SRW;
+    const img = c.image ? el('img', { className: 'srw-film-thumb', src: window.SRW.imageSrc(c.image), alt: '', loading: 'lazy' })
+      : el('span', { className: 'srw-film-thumb srw-film-thumb-empty', textContent: '🎬' });
+    return c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', title: 'Open the movie at ThePornDB (new tab)' }, [img]) : img;
+  }
+
+  // The ThePornDB movie hits of one search, paged (v0.313.2): `row(hit)` gives the parts of one row.
+  function movieHits(hits, row) {
+    const { el } = window.SRW;
+    return window.SRW.buildPagedList(hits, (c) => el('li', { className: 'srw-manual-search-result' }, row(c)), { pageSize: 10 });
+  }
+
+  // "This is the whole film" -- a file that is a whole film but carries the id of ONE of its scenes: the scene is reset and the film's Group made (or
+  // kept, when the scene is in it already). One part for Duration: movie scenes and the Fingerprint check (v0.313.0).
+  function buildWholeFilm({ sceneId, path, seconds, groupName = null, onDone }) {
+    const { el, confirmInline } = window.SRW;
+    const parent = (path || '').split('/').slice(-2)[0] || '';
+    const stem = ((path || '').split('/').pop() || '').replace(/\.[a-z0-9]{2,4}$/i, '');
+    const guess = (/\(\d{4}\)\s*$/.test(parent) ? parent : stem).replace(/\s*\(\d{4}\)\s*$/, '').replace(/\s+(WEBDL|WEBRip|HDTV|DVD|Bluray)-\d+p.*$/i, '').trim();
+    const input = el('input', { type: 'search', className: 'srw-search-input', value: guess });
+    const results = el('div');
+    const status = el('div', { className: 'srw-key-status' });
+    const searchStatus = el('span', { className: 'srw-key-status' });
+    const root = el('div');
+    const run = async (body) => {
+      window.SRW.setBusy(status, ' working…');
+      const r = await window.SRW.runOp('compare_whole_film', { scene_id: sceneId, ...body });
+      if (r.error) { status.textContent = ` error: ${r.error}`; return; }
+      root.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }),
+        el('div', { className: 'srw-hint', textContent: `${r.scenes} scene(s) in the group, the scene is reset (a backup is kept).` }));
+      window.SRW.notify('This is the whole film', `The scene is reset and in the group "${r.title}".`, 'success');
+      onDone(r);
+    };
+    const resetText = 'The scene is reset: provider id, title, date, studio, performers, tags and the review tag go (markers, rating and play history stay; a backup is kept).';
+    const verb = groupName ? 'complete the group' : 'make the group';
+    async function search() {
+      const q = input.value.trim();
+      if (!q) return;
+      window.SRW.setBusy(searchStatus, 'searching…');
+      results.replaceChildren();
+      const res = await window.SRW.runOp('movies_tpdb_search', { q, minutes: Math.round((seconds || 0) / 6) / 10 });
+      searchStatus.textContent = res.error ? ` error: ${res.error}` : '';
+      if (res.error) return;
+      if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words, or use the name below.' })); return; }
+      results.appendChild(movieHits(res.results, (c) => [movieCover(c),
+        el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
+        el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${Math.round((seconds || 0) / 60)} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
+        c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
+        el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Reset the scene + ${verb} from this movie`,
+          onClick: (e) => confirmInline(e.currentTarget, `${groupName ? `Complete the group "${groupName}" with` : 'Make the group from'} "${c.title}" (${c.year || '?'}) of ThePornDB? ${resetText}`, () => run({ tpdb_id: c.id })) }),
+      ].filter(Boolean)));
+    }
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(); });
+    const nameInput = el('input', { type: 'text', className: 'srw-input', value: guess });
+    root.append(...[
+      el('p', { className: 'srw-hint', textContent: `The file is the whole film, not the scene whose id it carries. ${groupName ? `It is in the group "${groupName}" already: reset the scene, or pick the film at ThePornDB to complete the group too.` : 'Pick the film at ThePornDB (StashDB has no movies), or use a name.'}` }),
+      groupName ? el('div', { className: 'srw-toolbar' }, [el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Reset the scene (it stays in "${groupName}")`,
+        onClick: (e) => confirmInline(e.currentTarget, `Reset the scene? ${resetText}`, () => run({ name: groupName })) })]) : null,
+      el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: search }), searchStatus]), results,
+      groupName ? null : el('div', { className: 'srw-toolbar' }, [nameInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Reset the scene + make the group from this name',
+        onClick: (e) => confirmInline(e.currentTarget, `Make the group "${nameInput.value}" (name only) and put this file in it? ${resetText}`, () => run({ name: nameInput.value })) })]),
+      status].filter(Boolean));
+    search();
+    return root;
+  }
+
+  // What can be done with the videos of a movie folder that have no group -- on Movies & groups and in the Fingerprint check's "Add to group" (v0.312.0,
+  // one part for both): tick the videos, add them to a fitting group, create one (from the title) or scrape it from a page.
+  function buildGroupTools({ videos, groups, titleInput, onDone }) {
+    const { el, confirmInline } = window.SRW;
+    const picks = videos.map((v) => ({ v, box: el('input', { type: 'checkbox', checked: true, title: 'Take this video into the group' }) }));
+    const sceneIds = () => [...new Set(picks.filter((p) => p.box.checked).map((p) => p.v.scene_id))];
+    const status = el('span', { className: 'srw-key-status' });
+    const scrapePanel = el('div', { className: 'srw-manual-search-panel' });
+    const actions = el('div', { className: 'srw-toolbar' });
+    const suggestions = el('div');
+    const doCreate = async (body) => {
+      const ids = sceneIds();
+      if (!ids.length) { status.textContent = ' tick at least one video'; return; }
+      // The tab is opened NOW, inside the click (a tab opened after the wait is taken for a pop-up and blocked), and sent to the group when it exists.
+      let tab = null;
+      try { tab = window.open('', '_blank'); } catch (e) { /* the "Open group" link appears anyway */ }
+      window.SRW.setBusy(status, ' working…');
+      let r;
+      try { r = await window.SRW.runOp('movies_create_group', { scene_ids: ids, ...body }); } catch (e) { r = { error: e.message }; }
+      if (r.error) { status.textContent = ` error: ${r.error}`; if (tab) tab.close(); return; }
+      status.textContent = ` ${r.scenes} scene(s) in the group`;
+      suggestions.replaceChildren(); scrapePanel.replaceChildren(); // removed, not hidden: confirmInline shows its trigger button again afterwards
+      actions.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }));
+      picks.forEach((p) => { p.box.disabled = true; });
+      if (tab) { try { tab.location.href = `/groups/${r.group_id}`; } catch (e) { /* the link is the fallback */ } }
+      onDone(r);
+    };
+    const ask = (button, text, body) => confirmInline(button, text(sceneIds().length), () => doCreate(body()));
+    suggestions.replaceChildren(...groups.map((g) => {
+      const add = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Add to that group',
+        onClick: (e) => ask(e.currentTarget, (n) => `Add ${n} scene(s) to the existing group "${g.name}"?`, () => ({ group_id: g.id })) });
+      return el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-history-category', textContent: `existing group "${g.name}" (${g.date || 'no date'}, ${g.scenes} scene(s))` }),
+        el('a', { href: `/groups/${g.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'open ↗' }), add]);
+    }));
+    // A group of the same name can be ANOTHER film (a remake, a reused title): then a new group is created instead of joining it (v0.212.3).
+    actions.append(
+      el('button', { className: 'srw-btn srw-btn-sm', textContent: groups.length ? 'Create new group' : 'Create group',
+        title: groups.length ? 'The suggested groups are other films: create a separate group for these videos' : '',
+        onClick: (e) => ask(e.currentTarget, (n) => `Create the group "${titleInput.value}" with ${n} scene(s)?`, () => ({ title: titleInput.value, group_id: null })) }),
+      el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Scrape…',
+        title: 'Find the film at a source (title search or a page address), look at what Stash scrapes from it, and create the group with that data',
+        onClick: () => { if (scrapePanel.childNodes.length) { scrapePanel.replaceChildren(); return; } scrapePanel.replaceChildren(buildGroupScrape(titleInput.value, doCreate)); } }));
+    return el('div', { className: 'srw-group-tools' }, [
+      ...picks.map((p) => el('div', { className: 'srw-group-video' }, [el('label', {}, [p.box, ` ${p.v.file} `]), el('span', { className: 'srw-release-date', textContent: `${p.v.minutes} min` }),
+        p.v.scene_id ? window.SRW.buildStashLink('scene', p.v.scene_id, 'Play in Stash') : null])),
+      suggestions, actions, status, scrapePanel,
+    ]);
+  }
+
   // "listed 18:32" from a kept list's 'YYYY-MM-DD HH:MM:SS' UTC time (v0.241.7)
   const keptText = (at) => (at ? `, listed ${new Date(`${String(at).replace(' ', 'T')}Z`).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '');
 
@@ -3960,68 +4151,14 @@
       filters: ['search'], perPage: 25, emptyText: 'Nothing to group.',
       fetchPage: window.SRW.localPageFetcher(() => folders, { text: (x) => `${x.title} ${x.folder}` }),
       renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => {
-        const rowStatus = el('span', { className: 'srw-key-status' });
         const titleInput = el('input', { type: 'text', value: x.title, className: 'srw-input' });
-        // After a group exists the row stays and offers it (v0.212.0): the next step (scrape / identify) is done on the group page in Stash.
-        const afterCreate = (r, tab) => {
-          rowStatus.textContent = '';
-          const open = el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer',
-            textContent: `Open group "${r.title}"` });
-          doneSlot.replaceChildren(open, el('span', { className: 'srw-key-status', textContent: ` ${r.scenes} scene(s) in the group` }));
-          createBtn.remove(); adeBtn.remove(); if (newBtn) newBtn.remove(); adePanel.replaceChildren(); // removed, not hidden: confirmInline shows its trigger button again afterwards
-          if (tab) { try { tab.location.href = `/groups/${r.group_id}`; } catch (e) { /* the link above is the fallback */ } }
-          noGroupStatus.textContent = ' group created -- the entry leaves the list on the next refresh';
-        };
-        const doCreate = async (body) => {
-          // The tab is opened NOW, inside the click (a tab opened after the wait is taken for a pop-up and blocked), and sent to the group when it exists.
-          let tab = null;
-          try { tab = window.open('', '_blank'); } catch (e) { /* the "Open group" link appears anyway */ }
-          window.SRW.setBusy(rowStatus, ' working…');
-          let r;
-          try { r = await window.SRW.runOp('movies_create_group', { scene_ids: x.videos.map((v) => v.scene_id), ...body }); } catch (e) { r = { error: e.message }; }
-          if (r.error) { rowStatus.textContent = ` error: ${r.error}`; if (tab) tab.close(); return; }
-          afterCreate(r, tab);
-        };
-        const doneSlot = el('span');
-        const adePanel = el('div', { className: 'srw-manual-search-panel' });
-        const createBtn = el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: x.existing_group ? 'Add to that group' : 'Create group',
-          onClick: (e) => confirmInline(e.currentTarget, x.existing_group
-            ? `Add ${x.videos.length} scene(s) to the existing group "${x.existing_group.name}"?`
-            : `Create the group "${titleInput.value}" with ${x.videos.length} scene(s)?`,
-          () => doCreate({ title: titleInput.value, group_id: x.existing_group ? x.existing_group.id : null })),
-        });
-        // A group of the same name can be ANOTHER film (a remake, a reused title): then a new group is created instead of joining it (v0.212.3).
-        const newBtn = x.existing_group ? el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: 'Create new group',
-          title: 'The existing group is another film with the same name: create a separate group for these video(s)',
-          onClick: (e) => confirmInline(e.currentTarget, `Create a NEW group "${titleInput.value}" with ${x.videos.length} scene(s), next to the existing one?`,
-            () => doCreate({ title: titleInput.value, group_id: null })),
-        }) : null;
-        const adeBtn = el('button', {
-          className: 'srw-btn srw-btn-sm', textContent: 'Scrape…',
-          title: 'Find the film at a source (title search or a page address), look at what Stash scrapes from it, and create the group with that data',
-          onClick: () => { if (adePanel.childNodes.length) { adePanel.replaceChildren(); return; } adePanel.replaceChildren(buildGroupScrape(titleInput.value, doCreate)); },
-        });
         return el('li', { className: 'srw-release-item' }, [
           titleInput,
           el('span', { className: 'srw-release-date', textContent: `${x.year || 'no year'} · ${x.videos.length} video(s) · ${x.minutes} min` }),
           ...x.flags.map((f) => el('span', { className: 'srw-history-category', textContent: f })),
-          el('div', { className: 'srw-review-box' }, [
-            el('span', { className: 'srw-history-message', textContent: `${x.root}/${x.folder}\n${x.videos.map((v) => v.file).join('\n')}` }),
-          ]),
-          // to look at the video(s) before deciding what the movie is: one link per file (to the scene in Stash)
-          ...x.videos.filter((v) => v.scene_id).map((v, i) => window.SRW.buildStashLink('scene', v.scene_id, x.videos.length > 1 ? `Play part ${i + 1}` : 'Play in Stash')),
-          x.existing_group ? el('span', {
-            className: 'srw-history-category',
-            textContent: `existing group "${x.existing_group.name}" (${x.existing_group.date || 'no date'}, ${x.existing_group.scenes} scene(s))`,
-          }) : null,
-          createBtn,
-          newBtn,
-          adeBtn,
-          doneSlot,
-          rowStatus,
-          adePanel,
+          el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${x.root}/${x.folder}` }),
+          buildGroupTools({ videos: x.videos, groups: x.groups || [], titleInput,
+            onDone: () => { noGroupStatus.textContent = ' group created -- the entry leaves the list on the next refresh'; } }),
         ]);
       })),
     });
@@ -5037,16 +5174,9 @@
     const status = el('span', { className: 'srw-key-status' });
     const list = el('div');
     const viewer = el('div', { className: 'srw-cmp-viewer' });
-    // Filter buttons (2026-10-02): Open + Later is the default so a "later" pair never disappears; the counts show what is hidden.
-    const FILTERS = [['active', 'Open + Later'], ['pending', 'Open'], ['skipped', 'Later'], ['done', 'Done'], ['', 'All']];
-    let statusFilter = 'active';
-    const filterBtns = FILTERS.map(([value, label]) => {
-      const b = el('button', { className: 'srw-btn srw-btn-sm', textContent: label });
-      b.addEventListener('click', () => { statusFilter = value; paintFilters(); applyFilter(); });
-      return { value, label, b };
-    });
-    const paintFilters = () => filterBtns.forEach((f) => f.b.classList.toggle('srw-btn-primary', f.value === statusFilter));
-    const statusBar = el('span', {}, filterBtns.map((f) => f.b));
+    // The list shows what is still open (open and "later"); the finished pairs sit behind a link (v0.308.0).
+    let showDone = false;
+    const doneLink = el('a', { href: '#', hidden: true, onClick: (e) => { e.preventDefault(); showDone = !showDone; applyFilter(); if (view) view.reset(); } });
     const aIn = el('input', { type: 'text', placeholder: 'Scene A id', style: 'width: 6rem' });
     const bIn = el('input', { type: 'text', placeholder: 'Scene B id', style: 'width: 6rem' });
     const labelIn = el('input', { type: 'text', placeholder: 'Label (optional)', style: 'width: 12rem' });
@@ -5078,16 +5208,17 @@
       },
     });
     const aliasPanel = buildAliasPanel();
+    const nothing = el('p', { hidden: true }, [el('strong', { textContent: 'Nothing to compare: no pair is open.' })]);
     const section = el('details', { className: 'srw-settings-section srw-panel srw-compare' }, [
       el('summary', { textContent: 'Compare scenes' }),
       el('p', {
         className: 'srw-hint',
-        textContent: 'Two scenes side by side -- play both, compare file and metadata and what each provider id really '
-          + 'points to, then remove the wrong ID or mark the pair done. Nothing is removed without a confirmation; the '
-          + 'scene is saved to compare_removed_ids.jsonl and a History entry is written first.',
+        textContent: 'For two scenes you suspect are the same video. Play them side by side, see what each provider id really points to, then remove a wrong id or mark the pair done. '
+          + 'Pairs are not found by themselves: use “Compare with…” on a scene’s page in Stash, or enter two scene ids here. Nothing is removed without a confirmation.',
       }),
-      el('div', { className: 'srw-toolbar' }, [statusBar, refreshBtn, closeBtn, status]),
       el('div', { className: 'srw-toolbar' }, [aIn, bIn, labelIn, addBtn]),
+      nothing,
+      el('div', { className: 'srw-toolbar' }, [refreshBtn, closeBtn, doneLink, status]),
       list,
       aliasPanel,
     ]);
@@ -5098,11 +5229,16 @@
 
     let allPairs = [];
     const applyFilter = () => {
-      pairs = allPairs.filter((p) => (statusFilter === 'active' ? p.status !== 'done' : !statusFilter || p.status === statusFilter));
-      const n = (st) => allPairs.filter((p) => p.status === st).length;
-      const counts = { active: n('pending') + n('skipped'), pending: n('pending'), skipped: n('skipped'), done: n('done'), '': allPairs.length };
-      filterBtns.forEach((f) => { f.b.textContent = `${f.label} (${counts[f.value]})`; });
-      status.textContent = ` ${pairs.length} pair(s)`;
+      const open = allPairs.filter((p) => p.status !== 'done');
+      const done = allPairs.length - open.length;
+      if (!done) showDone = false;
+      pairs = showDone ? allPairs.filter((p) => p.status === 'done') : open;
+      doneLink.hidden = !done;
+      doneLink.textContent = showDone ? 'Back to the open pairs' : `Show ${done} finished pair${done === 1 ? '' : 's'}`;
+      closeBtn.hidden = showDone || !open.length;
+      nothing.hidden = showDone || open.length > 0;
+      list.hidden = !pairs.length;
+      status.textContent = pairs.length ? ` ${pairs.length} pair(s)` : '';
       if (view) view.reload();
     };
 
@@ -5114,7 +5250,7 @@
       if (!view) {
         view = window.SRW.buildFilteredPagedList({
           filters: ['search'], perPage: 20, showFilterBarFrom: 10,
-          emptyText: 'No pairs here. Add one above (scene ids from the Stash scene URLs).',
+          emptyText: 'No pair here.',
           fetchPage: window.SRW.localPageFetcher(() => pairs, {
             text: (p) => `${p.label || ''} ${p.a ? p.a.title : ''} ${p.b ? p.b.title : ''} ${p.a ? p.a.studio : ''} ${p.scene_a} ${p.scene_b}`,
           }),
@@ -5123,7 +5259,6 @@
         });
         list.appendChild(view.node);
       }
-      paintFilters();
       applyFilter();
     }
 
@@ -6128,7 +6263,7 @@
       recheckStatus,
       reviewList,
     ]);
-    if (part === 'viewer') return { showTwo }; // the dialog alone (Import folder)
+    if (part === 'viewer') return { showTwo, openPair }; // the dialog alone (Import folder, the scene page)
     // Only the part that is shown is loaded (each area is its own page now).
     if (part === 'review') {
       reviewSection.open = true;
@@ -6141,5 +6276,5 @@
     return section;
   }
 
-  window.SRW_Maintenance = { render, get areas() { return AREAS.map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
+  window.SRW_Maintenance = { render, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { return AREAS.map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
 })();

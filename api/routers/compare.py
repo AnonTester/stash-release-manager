@@ -95,7 +95,17 @@ def add_pairs(body: dict):
     items = body.get("pairs") or ([{"a": body.get("a"), "b": body.get("b"), "label": body.get("label")}] if body.get("a") else [])
     if not items:
         raise HTTPException(400, "a and b (scene ids) are required")
-    return {"added": scene_compare.add_pairs(_db, items)}
+    if body.get("pairs"):
+        return {"added": scene_compare.add_pairs(_db, items)}
+    a, b = scene_compare.norm_id(body.get("a")), scene_compare.norm_id(body.get("b"))
+    if a == b:
+        raise HTTPException(400, "two different scenes are required")
+    stash = _compare().get_stash()
+    for sid in (a, b):  # a mistyped number would leave a pair nobody can open
+        if not sid.isdigit() or not stash._graphql("query($id: ID!) { findScene(id: $id) { id } }", {"id": sid})["findScene"]:
+            raise HTTPException(404, f"there is no scene #{sid} in Stash")
+    added = scene_compare.add_pairs(_db, items)
+    return {"added": added, "id": scene_compare.open_pair(_db, a, b)}
 
 
 @router.get("/scenes")
@@ -284,6 +294,11 @@ def unidentified_apply(body: dict):
 def unidentified_accept(body: dict):
     """Marks scenes as good without a StashDB id (a tag in Stash), or takes the mark back."""
     return _compare().unidentified_accept([str(x) for x in (body.get("scene_ids") or [])], bool(body.get("accepted", True)))
+
+
+@router.post("/park/{scene_id}")
+def park(scene_id: str):
+    return _compare().park(scene_id)
 
 
 @router.post("/review/{scene_id}/add")

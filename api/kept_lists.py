@@ -47,4 +47,4 @@ def update(db, name, change):
         conn.execute("UPDATE maintenance_state SET value = ? WHERE key = ?", (json.dumps(kept), key))
 
 
-MOVIE_LISTS = ("movies_no_group", "movies_groups_empty", "movies_group_namesakes")
+MOVIE_LISTS = ("movies_no_group2", "movies_groups_empty", "movies_group_namesakes")

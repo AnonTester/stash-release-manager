@@ -65,6 +65,9 @@ def best_image(scene):
 # ThePornDB refuses a listing with more than 25 per page ("The per page field must not be greater than 25", 422, seen 2026-12-11: both global
 # feeds failed, the scene scan fell back to the per-entry scan). 100 pages of 100 became 400 pages of 25 (the listing cap stays 10000).
 MAX_PER_PAGE = 25
+# Too many requests (429, v0.313.3): wait and ask again -- the seconds ThePornDB names (at most 30), else these. A scan running alongside a
+# search can reach the limit; without the wait every following request of the scan failed too.
+RETRY_WAITS = (5, 15)
 
 
 class ThePornDBClient:
@@ -85,10 +88,15 @@ class ThePornDBClient:
         PROGRESS.md's "Scan appeared to hang permanently" section)."""
         if path in ("/scenes", "/movies") and params and params.get("per_page", 0) > MAX_PER_PAGE:
             params = {**params, "per_page": MAX_PER_PAGE}  # more is refused with "422 Unprocessable Entity" (v0.278.1)
-        return call_with_deadline(
-            self.session.get, f"{self.base}{path}", params=params, timeout=self.timeout,
-            deadline=self.timeout + 15,
-        )
+        for wait in (*RETRY_WAITS, None):
+            resp = call_with_deadline(
+                self.session.get, f"{self.base}{path}", params=params, timeout=self.timeout,
+                deadline=self.timeout + 15,
+            )
+            if getattr(resp, "status_code", None) != 429 or wait is None:
+                return resp
+            named = str((getattr(resp, "headers", None) or {}).get("Retry-After") or "")
+            time.sleep(min(int(named), 30) if named.isdigit() else wait)
 
     def ping(self):
         """Cheapest available authenticated call -- there's no dedicated
