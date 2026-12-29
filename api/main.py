@@ -107,7 +107,7 @@ import film_repo
 import scene_compare
 import scene_alias
 from routers.encode_worker import router as encode_worker_router, init_encode_worker_router
-from routers.convert_api import router as convert_router, init_convert_router, resume as convert_resume
+from routers.convert_api import router as convert_router, init_convert_router, resume as convert_resume, start_local as convert_start_local
 from routers.releases import router as releases_router, init_releases_router, download_progress as compute_download_progress, sweep_scene_covers, reviews as compute_reviews
 from routers.dashboard import router as dashboard_router, init_dashboard_router
 from routers.scene_page import router as scene_page_router, init_scene_page_router
@@ -2359,6 +2359,7 @@ async def lifespan(app: FastAPI):
         threading.Thread(target=lambda: other_scene_check.sweep_review_candidates(db), daemon=True).start()  # drops stored review candidates that belong to another scene
         threading.Thread(target=lambda: upgrades.repair_stranded_grabs(db), daemon=True).start()  # upgrades left 'grabbed' by a discarded download (v0.262.3)
         threading.Thread(target=convert_resume, daemon=True).start()  # Convert rows that were being checked / swapped when the sidecar stopped
+        convert_start_local()  # the sidecar's own Convert thread (idle unless `convert_target` is this sidecar)
         tasks += [asyncio.create_task(loop()) for loop in (
             _scan_loop, _safety_sweep_loop, _stashdb_favorites_loop, _box_favorites_loop, _whisparr_blocklist_sync_loop, _theporndb_identify_loop,
             _inactive_check_loop, _duplicate_check_loop, _film_search_loop, _film_feed_loop, _import_check_loop, _file_import_loop, _torrent_health_loop,

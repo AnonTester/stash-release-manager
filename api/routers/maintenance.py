@@ -650,7 +650,7 @@ def import_apply(body: dict):
 
 
 def _keep_unorganized_list_current(importer, scene_id):
-    """The hook fires for EVERY update of a scene, so the kept list of Maintenance > Untitled & unorganized (tab 2) follows what is done in Stash
+    """The hook fires for EVERY update of a scene, so the kept list of Maintenance > Not organized follows what is done in Stash
     itself (v0.249.3): a scene now Organized leaves it, a scene with an id that is not Organized (any more) makes it new at the next reading."""
     try:
         sc = importer._scene_by_id(scene_id)
@@ -917,9 +917,8 @@ def slow_counts():
         # Movies & groups: the videos in the movie folders that are in no group yet (v0.241.8), from the kept list of that page. (Compare groups is
         # a tab of that page since v0.242.0; its number is in the tab.)
         ("movies", lambda: len(kept_lists.get(_db, "movies_no_group", lambda: _movies().videos_without_group())[0])),
-        # Untitled & unorganized (v0.248.0): untitled scenes without an id (from the kept Unidentified list) + scenes with an id that are not Organized
-        ("untitled", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s["title"] and not s.get("has"))
-         + len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
+        # Not organized (v0.248.0; since v0.299.0 without the untitled scenes that have no id -- those are on Unidentified scenes only)
+        ("untitled", lambda: len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
     ):
         try:
             out[key] = count()

@@ -1469,6 +1469,15 @@ class StashClient:
                 for sid in sc["stash_ids"]:
                     if sid["endpoint"] == endpoint and sid["stash_id"] in chunk:
                         found.setdefault(sid["stash_id"], sc["id"])
+        # A StashDB entry recorded as alias of one of your scenes is in the library too (v0.303.0: userscript and Search said "wishlist").
+        missing = [i for i in wanted if i not in found]
+        if missing and getattr(self, "alias_lookup", None) is not None and endpoint == self.stashdb_endpoint:
+            try:
+                aliases = self.alias_lookup(missing)
+                owned = self.heights_by_scene_ids(set(aliases.values())) if aliases else {}
+                found.update({a: str(local) for a, local in aliases.items() if str(local) in owned})
+            except Exception:  # noqa: BLE001 -- aliases are an extra, never a reason to lose the answer
+                logger.exception("alias lookup failed (ignored)")
         return found
 
     def find_scene_ids_by_stash_id(self, endpoint, stash_id):

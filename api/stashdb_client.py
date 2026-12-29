@@ -72,6 +72,8 @@ query($id: ID!) {
   findScene(id: $id) {
     id
     title
+    duration
+    images { url }
     details
     date
     studio { id name }

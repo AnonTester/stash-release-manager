@@ -285,6 +285,8 @@ DEFAULTS = {
     "transcode_quality": "24",
     "transcode_hw": "auto",
     "encode_target": "nas",          # 'nas' (this sidecar encodes) or 'worker' (an encode worker on another machine, worker/srm_encode_worker.py)
+    "encoder_enabled": "true",       # 'false': nothing is encoded -- a 2160p last resort is imported as it is, Library > Convert is off
+    "convert_target": "worker",      # the same choice for Library > Convert ('nas' = this sidecar), independent of the downloads
     "encode_worker_wait_hours": "0", # with 'worker': after this many hours without a worker the sidecar encodes itself (0 = never)
     # Where the encode worker machine mounts the folders the sidecar knows (sent to the worker with every job, so nothing has to be repeated on its
     # command line): the library (the sidecar's local_media_mount) and the download folder (local_downloads_mount). Empty = the worker's --map decides.
@@ -447,6 +449,11 @@ def get_setting_value(db, key, env_fallback):
         row = conn.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
     value = row["value"] if row else ""
     return value or env_fallback
+
+
+def encoder_enabled(db):
+    """The master switch of the video encoder (Settings > Search & Quality)."""
+    return get_setting_value(db, "encoder_enabled", "true") != "false"
 
 
 def get_stashdb_api_key(db, env_fallback):
@@ -715,6 +722,10 @@ def set_one(key: str, body: dict):
         raise HTTPException(400, f"transcode_quality must be a whole number between 16 and 32, got {value!r}")
     if key == "encode_target" and value not in ("nas", "worker"):
         raise HTTPException(400, f"encode_target must be 'nas' or 'worker', got {value!r}")
+    if key == "encoder_enabled" and value not in ("true", "false"):
+        raise HTTPException(400, f"encoder_enabled must be 'true' or 'false', got {value!r}")
+    if key == "convert_target" and value not in ("nas", "worker"):
+        raise HTTPException(400, f"convert_target must be 'nas' or 'worker', got {value!r}")
     if key == "encode_worker_wait_hours":
         try:
             ok = 0 <= float(value) <= 720

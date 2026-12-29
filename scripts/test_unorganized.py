@@ -35,6 +35,7 @@ fake = FakeStash()
 c = scene_compare.SceneCompare.__new__(scene_compare.SceneCompare)
 c.get_stash = lambda: fake
 c.get_importer = lambda: Imp()
+c._movie_roots = lambda: ("/data/Movies/",)
 out = c.unorganized_list()["scenes"]
 check("only the scene with an id and no Organized flag is listed", [x["id"] for x in out] == ["1"])
 check("provider name and id are given", out[0]["providers"] == [{"key": "stashdb", "name": "StashDB", "id": "abc"}])
@@ -43,6 +44,40 @@ check("marks the one with an id", res["1"] == {"ok": True} and fake.mutations ==
 check("refuses a scene without an id", "error" in res["2"])
 check("an organized scene is left alone", res["3"].get("already") is True and len(fake.mutations) == 1)
 check("unknown scene reports an error", "error" in res["9"])
+def add(i, path, groups):
+    fake.scenes[i] = {"id": i, "title": "m", "organized": False, "stash_ids": [{"endpoint": "E1", "stash_id": i}], "groups": groups, "path": path}
+add("4", "/data/Movies/Film (2000)/a.mp4", [])
+add("5", "/data/scenes/A/b.mp4", [{"group": {"id": "g", "name": "Film"}}])
+plain = fake._graphql
+def with_paths(q, v):
+    out = plain(q, v)
+    if "findScenes" in q:
+        for s in out["findScenes"]["scenes"]:
+            s["files"][0]["path"] = s.get("path") or s["files"][0]["path"]
+    elif "findScene(" in q and out["findScene"]:
+        out["findScene"] = {**out["findScene"], "files": [{"path": out["findScene"].get("path") or "/data/scenes/x.mp4"}]}
+    return out
+fake._graphql = with_paths
+rows = {x["id"]: x for x in c.unorganized_list()["scenes"]}
+check("a scene in a movie folder is a movie, without a group", rows["4"]["movie"] and rows["4"]["groups"] == [])
+check("a scene with a group is a movie wherever it lies", rows["5"]["movie"] and rows["5"]["groups"] == ["Film"])
+before = len(fake.mutations)
+res = c.organized_set(["4", "5"])
+check("movie folder without a group is refused, with a group it is marked", "group" in res["4"]["error"] and res["5"] == {"ok": True} and len(fake.mutations) == before + 1)
+import file_importer  # noqa: E402
+linked = []
+class Names:
+    stashdb_endpoint = "E1"
+    def find_studio_by_stash_id(self, sid, ep): return None
+    def find_studio_id_by_name(self, n): return "7"
+    def add_studio_stash_id(self, *a): linked.append(a)
+    def studio_stash_ids(self, i): return []
+file_importer._provider_endpoint = lambda *a: "E2"
+detail = {"studio": {"id": "s", "name": "S"}}
+file_importer._studio_name_for_naming(Names(), object(), "theporndb", None, detail, link=False)
+check("a preview links no studio", linked == [])
+file_importer._studio_name_for_naming(Names(), object(), "theporndb", None, detail)
+check("an import links the studio as before", len(linked) == 1)
 import kept_lists  # noqa: E402
 import sqlite3, json  # noqa: E402,E401
 class DB:

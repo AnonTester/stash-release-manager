@@ -829,14 +829,14 @@
           text,
         ]);
         li.push(wrap);
-        // A download waiting for the encode worker can be sent to the NAS instead (shown by applyProgress() only in that phase).
-        const localBtn = window.SRW.iconButton('button', 'faServer', 'Encode on the NAS now', {
+        // A download waiting for the encode worker can be sent to the sidecar instead (shown by applyProgress() only in that phase).
+        const localBtn = window.SRW.iconButton('button', 'faServer', 'Encode on the sidecar now', {
           className: 'srw-btn',  style: 'display:none',
           title: 'Do not wait for the encode worker: let the sidecar re-encode this download itself',
           onClick: async (e) => {
             e.currentTarget.disabled = true;
             try { await window.SRW.runOp('encode_run_local', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id }); }
-            catch (err) { window.SRW.notify('Encode on the NAS', err.message, 'error'); }
+            catch (err) { window.SRW.notify('Encode on the sidecar', err.message, 'error'); }
           },
         });
         li.push(localBtn);
@@ -893,7 +893,7 @@
         if (r.import_error_code === 'encode_failed') { // the download is still in place: encode it again instead of fetching a new one
           li.push(window.SRW.iconButton('button', ['faRotateRight', 'faFilm'], 'Retry the encode', {
             className: 'srw-btn srw-btn-primary',
-            title: 'The downloaded file is still there: queue the re-encode again (it goes to the encode worker or the NAS as set in Settings > Quality)',
+            title: 'The downloaded file is still there: queue the re-encode again (it goes to the encode worker or the sidecar, as set in Settings > Search & Quality > Video encoder)',
             onClick: async () => {
               const result = await window.SRW.runOp('releases_retry_encode', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id });
               if (result.error) { actStatus.textContent = ` error: ${result.error}`; return; }

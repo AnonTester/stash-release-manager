@@ -227,7 +227,7 @@
       value: settings.studio_platform_names || 'Creator, OF, Fansly, ManyVids, AnalVids, Anal Vids, Pornbox',
       hint: 'Comma-separated. Creators and resold content are often filed under another name than the release carries; a name starting with one of these is always shown.',
     });
-    panels.search_quality.replaceChildren(searchBackendSection, indexersSection, profilesSection);
+    panels.search_quality.replaceChildren(searchBackendSection, indexersSection, profilesSection, buildVideoEncoderSection(settings));
     };
 
     panels.import_naming = el('div');
@@ -1774,6 +1774,84 @@
   // docstring for why: confirmed against Whisparr's own source that
   // cutoff only governs upgrade decisions for an already-downloaded
   // file, never a fresh grab).
+  // The video encoder (v0.305.0): both things that encode -- 2160p downloads and Library > Convert -- and where each of them runs.
+  function buildVideoEncoderSection(settings) {
+    const { el } = window.SRW;
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h4', { textContent: 'Video encoder' }),
+      el('p', { className: 'srw-hint', textContent: 'Video is encoded in two cases: a 2160p download taken as a last resort is scaled down to 1080p, and Library > Convert turns old formats into H.264. '
+        + 'Each of the two can run on this sidecar or on an encode worker, set separately.' }),
+    ]);
+    let box = section; // the master switch goes on top, everything else into `body`
+    const heading = (text) => box.appendChild(el('p', { className: 'srw-subsection-heading', textContent: text }));
+    const hint = (text) => box.appendChild(el('p', { className: 'srw-hint', textContent: text }));
+    const field = (key, label, kind, def, o) => {
+      const input = kind === 'select'
+        ? el('select', {}, o.options.map(([v, text]) => el('option', { value: v, textContent: text })))
+        : kind === 'text' ? el('input', { type: 'text', placeholder: o.placeholder || '', style: 'width: 22rem' })
+          : el('input', { type: 'number', min: o.min, max: o.max, step: o.step });
+      input.value = settings[key] || def;
+      const status = el('span', { className: 'srw-key-status' });
+      box.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
+      box.appendChild(el('button', {
+        className: 'srw-btn', textContent: 'Save',
+        onClick: async () => {
+          const result = await window.SRW.runOp('settings_set', { key, value: input.value });
+          if (!(result && result.error)) { settings[key] = input.value; if (o && o.saved) o.saved(input.value); }
+          status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
+          setTimeout(() => { status.textContent = ''; }, 2000);
+        },
+      }));
+      box.appendChild(status);
+      box.appendChild(el('br'));
+    };
+    const WHERE = [['nas', 'On this sidecar'], ['worker', 'On an encode worker (another machine)']];
+
+    const body = el('div');
+    const offHint = el('p', { className: 'srw-hint', textContent: 'Nothing is encoded: a 2160p release taken as a last resort is imported as it is (the 2160p size limit applies to it), and Library > Convert is off.' });
+    const showState = (value) => { body.hidden = value === 'false'; offHint.hidden = value !== 'false'; };
+    field('encoder_enabled', 'Video encoder', 'select', 'true', { options: [['true', 'On'], ['false', 'Off']], saved: showState });
+    section.append(offHint, body);
+    showState(settings.encoder_enabled);
+    box = body;
+
+    heading('2160p downloads');
+    field('encode_target', 'Where to encode downloads', 'select', 'nas', { options: WHERE });
+    field('encode_worker_wait_hours', 'With a worker: encode here if none takes it within (hours, 0 = never)', 'number', '0', { min: '0', max: '720', step: '1' });
+    hint('The next four apply to downloads only. The re-encode uses a quality target (variable bitrate): lower number = better and larger, 24 is a good start. '
+      + 'Hardware encoding (Intel/AMD via /dev/dri) is used when it works, else the CPU. CPU speed: "veryfast" is several times quicker than "medium" for slightly larger files. '
+      + 'H.264 gives larger files than H.265 but some chips can only encode that in hardware (try it if H.265 says "hardware not available").');
+    field('transcode_quality', 'Re-encode quality (16-32, lower = better)', 'number', '24', { min: '16', max: '32', step: '1' });
+    field('transcode_codec', 'Re-encode format', 'select', 'h265', { options: [['h265', 'H.265 (HEVC, smaller files)'], ['h264', 'H.264 (larger files)']] });
+    field('transcode_preset', 'CPU speed', 'select', 'fast', { options: [['medium', 'Medium (best quality per size, slow)'], ['fast', 'Fast'], ['veryfast', 'Very fast (larger files)']] });
+    field('transcode_hw', 'Hardware encoding', 'select', 'auto', { options: [['auto', 'Automatic (when it works)'], ['off', 'Off (CPU only)']] });
+
+    heading('Library > Convert (old formats)');
+    field('convert_target', 'Where to convert', 'select', 'worker', { options: WHERE });
+    hint('Always H.264 + AAC on the CPU with a fixed quality. On this sidecar it converts one file at a time, and a 2160p download that waits for the encoder goes first.');
+
+    heading('Encode worker');
+    hint('A second, faster machine (for example your desktop) that does the encoding. Worth it when the sidecar runs on a small NAS: one 2160p download takes about an hour there, '
+      + 'and a long Convert list keeps the NAS busy for days. While the worker is off, its jobs just wait. Setup: INSTALL.md, "Encoding on another machine".');
+    const workerState = el('p', { className: 'srw-hint', textContent: 'Looking for a worker…' });
+    box.appendChild(workerState);
+    window.SRW.runOp('encode_worker_status').then((w) => {
+      workerState.textContent = !w || w.error ? 'The state of the worker could not be read.' : w.online ? `Encode worker online${w.name ? `: ${w.name}` : ''}.`
+        : `No encode worker is asking right now${w.name ? ` (last: ${w.name})` : ''}.`;
+    }).catch(() => { workerState.textContent = 'The state of the worker could not be read.'; });
+    field('encode_worker_media_path', 'Library on the worker (folder as the worker machine sees it)', 'text', '', { placeholder: '/mnt/nas/library' });
+    field('encode_worker_downloads_path', 'Downloads on the worker (folder as the worker machine sees it)', 'text', '', { placeholder: '/mnt/nas/download/complete' });
+    const command = el('code', { textContent: 'python3 worker/srm_encode_worker.py --sidecar <address of this sidecar>' });
+    window.SRW.getSettings().then((st) => {
+      const url = ((st && st.sidecarUrl) || '').replace(/\/$/, '').replace(/\/\/(localhost|127\.0\.0\.1)(?=[:/]|$)/, `//${window.location.hostname || 'localhost'}`);
+      if (url) command.textContent = `python3 worker/srm_encode_worker.py --sidecar ${url}`;
+    });
+    box.appendChild(el('p', { className: 'srw-hint' }, ['Start it on the other machine, in this project\'s folder: ', command, ' ',
+      el('button', { type: 'button', className: 'srw-btn srw-btn-sm', textContent: 'Copy command',
+        onClick: async () => { if (await window.SRW.copyText(command.textContent)) window.SRW.notify('Video encoder', 'Command copied.', 'success'); } })]));
+    return section;
+  }
+
   async function buildQualityProfilesSection(settings, onChanged) {
     const { el, buildManagedList } = window.SRW;
     const section = el('div', { className: 'srw-settings-section' }, [
@@ -1862,7 +1940,7 @@
         className: 'srw-hint',
         textContent: 'Larger releases are never grabbed or offered for review (e.g. whole site packs). '
           + 'Your library: 1080p is 99 % under 5.4 GB, 2160p 99 % under 11.4 GB. 0 = no limit. '
-          + 'A 2160p release above its limit is still taken as a last resort, only to be re-encoded to 1080p: for a scene old enough for the last-resort qualities (Settings > Quality), when nothing else fits, up to the third number (0 = never).',
+          + 'A 2160p release above its limit is still taken as a last resort, only to be re-encoded to 1080p: for a scene old enough for the last-resort qualities (Settings > Search & Quality > Quality Profiles), when nothing else fits, up to the third number (0 = never).',
       }));
       [['max_file_gb', 'Up to 1440p (GB)', '8'], ['max_file_gb_2160', '2160p (GB)', '12'], ['max_file_gb_2160_source', '2160p as the source of a re-encode (GB)', '25']].forEach(([key, label, def]) => {
         const input = el('input', { type: 'number', min: '0', step: '0.5', value: settings[key] || def });
@@ -1917,18 +1995,10 @@
         className: 'srw-hint',
         textContent: 'When nothing in the profile exists for a scene that is at least this many days old, a 2160p release is taken and scaled down to 1080p HEVC before the import '
           + '(the original is not kept; the file has new hashes, so it is checked by its perceptual hash with a tolerance), and an SD release is taken as it is. 0 = off. '
-          + 'The re-encode uses a quality target (variable bitrate): lower number = better and larger, 24 is a good start. Hardware encoding (Intel/AMD via /dev/dri) is used when it works, else the CPU. CPU speed: "veryfast" is several times quicker than "medium" for slightly larger files. H.264 gives larger files than H.265 but some chips can only encode that in hardware (try it if H.265 says "hardware not available"). "Where to encode" = encode worker hands the work to a faster machine running worker/srm_encode_worker.py (see INSTALL.md); while it is off, the download just waits. "Library on the worker" / "Downloads on the worker" tell the worker where it finds the sidecar\'s /media and /downloads folders on its own machine (sent with every job; the worker needs no --map then). Library > Convert always uses a worker.',
+          + 'How and where the scaling down is done is set below, under Video encoder. With the encoder switched off the 2160p file is kept as it is.',
       }));
       [['fallback_resolution_days', 'Days after the release date (0 = off)', 'number', '10', { min: '0', max: '365', step: '1' }],
-        ['fallback_accept_sd', 'Accept SD as a last resort', 'select', 'true', { options: [['true', 'Yes'], ['false', 'No']] }],
-        ['transcode_quality', 'Re-encode quality (16-32, lower = better)', 'number', '24', { min: '16', max: '32', step: '1' }],
-        ['encode_target', 'Where to encode', 'select', 'nas', { options: [['nas', 'On this sidecar (the NAS)'], ['worker', 'On an encode worker (another machine)']] }],
-        ['encode_worker_wait_hours', 'Encode here if no worker takes it within (hours, 0 = never)', 'number', '0', { min: '0', max: '720', step: '1' }],
-        ['encode_worker_media_path', 'Library on the worker (folder as the worker machine sees it, e.g. /mnt/nas/library)', 'text', '', { placeholder: '/mnt/nas/library' }],
-        ['encode_worker_downloads_path', 'Downloads on the worker (folder as the worker machine sees it)', 'text', '', { placeholder: '/mnt/nas/download/complete' }],
-        ['transcode_codec', 'Re-encode format', 'select', 'h265', { options: [['h265', 'H.265 (HEVC, smaller files)'], ['h264', 'H.264 (larger files)']] }],
-        ['transcode_preset', 'CPU speed', 'select', 'fast', { options: [['medium', 'Medium (best quality per size, slow)'], ['fast', 'Fast'], ['veryfast', 'Very fast (larger files)']] }],
-        ['transcode_hw', 'Hardware encoding', 'select', 'auto', { options: [['auto', 'Automatic (when it works)'], ['off', 'Off (CPU only)']] }]].forEach(([key, label, kind, def, o]) => {
+        ['fallback_accept_sd', 'Accept SD as a last resort', 'select', 'true', { options: [['true', 'Yes'], ['false', 'No']] }]].forEach(([key, label, kind, def, o]) => {
         const input = kind === 'select'
           ? el('select', {}, o.options.map(([v, text]) => el('option', { value: v, textContent: text })))
           : kind === 'text' ? el('input', { type: 'text', placeholder: o.placeholder || '', style: 'width: 22rem' })

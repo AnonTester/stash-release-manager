@@ -159,7 +159,7 @@ def insert_release(db, conn, scene, provider, entity_type, entity_stashdb_id, st
         muted, prev_status, status, studio_id = 1, status, "dismissed", hidden_by  # the entry's id: "Show again" finds the row by it
     # A scene the user already dismissed stays dismissed when another watched entity reports it later (v0.211.2): Dismiss covers the rows
     # that exist at that moment, and this new entity key would otherwise bring the scene back as 'new'.
-    elif status == "new" and not str(entity_stashdb_id).startswith(("upgrade:", "film:")) and _scene_fully_dismissed(conn, provider, scene["id"]):
+    elif status in ("new", "backlog") and not str(entity_stashdb_id).startswith(("upgrade:", "film:")) and _scene_fully_dismissed(conn, provider, scene["id"]):
         status = "dismissed"
     conn.execute(
         """INSERT OR IGNORE INTO release

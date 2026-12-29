@@ -84,7 +84,7 @@ def claim_remote(worker):
 
 def claim_local(wants_worker, wait_hours):
     """The oldest unclaimed job the sidecar may encode itself: all of them when no worker is wanted, else only those the user sent to the
-    NAS ("Encode on the NAS now") or that waited longer than `wait_hours` (0 = never)."""
+    NAS ("Encode on the sidecar now") or that waited longer than `wait_hours` (0 = never)."""
     now = time.time()
     with _lock:
         _expire_locked(now)
@@ -97,8 +97,24 @@ def claim_local(wants_worker, wait_hours):
     return None
 
 
+def drop_waiting(provider, stash_id):
+    """Takes a job out that nobody has started (the encoder was switched off)."""
+    with _lock:
+        job = _jobs.get(_key(provider, stash_id))
+        if job and not job["claimed_by"]:
+            del _jobs[_key(provider, stash_id)]
+
+
+def local_pending(wants_worker, wait_hours):
+    """True while the sidecar encodes a download or is about to (Convert waits then)."""
+    now = time.time()
+    with _lock:
+        return any(job["claimed_by"] == "local" or (not job["claimed_by"] and (not wants_worker or job["local"]
+                   or (wait_hours and now - job["queued_at"] >= wait_hours * 3600))) for job in _jobs.values())
+
+
 def run_local_now(provider, stash_id):
-    """"Encode on the NAS now": the job may be taken by the sidecar's own thread. False when there is no unclaimed job."""
+    """"Encode on the sidecar now": the job may be taken by the sidecar's own thread. False when there is no unclaimed job."""
     with _lock:
         job = _jobs.get(_key(provider, stash_id))
         if not job or (job["claimed_by"] and job["claimed_by"] != "local"):
@@ -157,7 +173,7 @@ def queued_at(stash_id):
 
 
 def waiting_for_worker(provider, stash_id, wants_worker):
-    """True for a queued, unclaimed job that a worker is expected to take (drives the "Encode on the NAS now" button)."""
+    """True for a queued, unclaimed job that a worker is expected to take (drives the "Encode on the sidecar now" button)."""
     with _lock:
         job = _jobs.get(_key(provider, stash_id))
         return bool(wants_worker and job and not job["claimed_by"] and not job["local"])

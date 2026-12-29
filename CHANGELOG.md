@@ -6,6 +6,27 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.307.0
+- **Video encoder can be switched off** (Settings > Search & Quality > Video encoder). A 2160p release taken as a last resort is then imported as it is (the 2160p size limit applies to it), and Library > Convert is off.
+- **The Organized hook leaves a file in a movie folder without a group where it is**, instead of moving it among the single scenes.
+- Rebuild the sidecar container and reload the plugin.
+
+## 0.306.0
+- **Not organized has a Scenes | Movies switch.** Movie scenes show their group; one in a movie folder without a group is not "ready" and cannot be marked from the page.
+- The preview of "Mark organized" no longer adds studio ids in Stash. Fixed: the preview crashed when the selection bar held a single scene.
+
+## 0.305.0
+- **Video encoder settings have their own section.** 2160p downloads and Library > Convert each choose where they run: this sidecar or an encode worker.
+- **Convert can run on the sidecar** (the default stays an encode worker), one file at a time; waiting downloads go first.
+
+## 0.304.0
+- Not organized: filter by what is missing; "ready" also needs a studio, a PHASH and a file that is not parked in _UNMATCHED.
+
+## 0.299.0 - 0.303.1
+- **Unidentified scenes:** matches can be confirmed or refused one by one or in bulk, a search by name finds scenes whose file has another length, "Wrong data" removes a wrong provider id, and a held match can be compared.
+- **Untitled & unorganized is now "Not organized"** and lists only scenes that have a provider id.
+- Scenes recorded as alias count as in the library everywhere; a dismissed release stays dismissed when the backlog is fetched again.
+
 ## 0.298.0
 - Includes AnonTester's 0.297.1 - 0.297.8, listed below. Thank you!
 - Rebuild the sidecar container and reload the plugin. A database clean-up runs at the first start: make a backup first.

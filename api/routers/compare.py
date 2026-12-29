@@ -1,6 +1,6 @@
 """Compare scenes endpoints (2026-09-30, see scene_compare.py)."""
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
 
@@ -14,6 +14,8 @@ import vr_check
 
 import logging
 logger = logging.getLogger(__name__)
+from routers.settings import encoder_enabled
+
 router = APIRouter(prefix="/maintenance/compare", tags=["compare"])
 
 _db = None
@@ -34,7 +36,7 @@ def counts():
            "upgrades_open": len(upgrades.list_candidates(_db, ("wanted", "review", "check"))), "review_open": None}
     try:
         import convert
-        out["convert_open"] = convert.badge(_db)
+        out["convert_open"] = convert.badge(_db) if encoder_enabled(_db) else 0
         import shared_fingerprint
         out["shared_open"] = shared_fingerprint.open_count(_db)
     except Exception:
@@ -184,10 +186,22 @@ def _slow_reset():
     maintenance_router._slow_counts["at"] = 0.0  # the menu badge follows the change at once
 
 
+def _older_than_a_day(at):
+    """`at` = a kept list's "YYYY-MM-DD HH:MM:SS" (UTC)."""
+    try:
+        listed = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return False
+    return datetime.now(timezone.utc) - listed > timedelta(days=1)
+
+
 @router.get("/unorganized")
 def unorganized(refresh: bool = False):
     """Scenes with a provider id that are not Organized (v0.248.0): kept in the database until "Reload", a change here or an Assign takes/puts a row."""
     data, at = kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: _compare().unorganized_list()["scenes"], refresh)
+    if not refresh and _older_than_a_day(at):  # scenes change in Stash itself: a kept list of weeks ago misses them
+        refresh = True
+        data, at = kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: _compare().unorganized_list()["scenes"], True)
     if refresh:
         _slow_reset()
     return {"scenes": data, "listed_at": at}
@@ -217,10 +231,45 @@ def unorganized_organize(body: dict):
     return {"results": results}
 
 
+@router.get("/unidentified/{scene_id}/matches")
+def unidentified_matches(scene_id: str):
+    """The matches of the last check of one scene, with covers and lengths (one request per match)."""
+    return _compare().unidentified_matches(scene_id)
+
+
+@router.post("/unidentified/{scene_id}/choose")
+def unidentified_choose(scene_id: str, body: dict):
+    result = _compare().unidentified_choose(scene_id, str(body.get("provider")), str(body.get("provider_id")))
+    _slow_reset()
+    return result
+
+
+@router.post("/unidentified/{scene_id}/reject")
+def unidentified_reject(scene_id: str, body: dict):
+    """"Not this one": remembered, nothing changes in Stash."""
+    return _compare().unidentified_reject(scene_id, str(body.get("provider")), str(body.get("provider_id")), bool(body.get("undo")))
+
+
 @router.post("/unidentified/check")
 def unidentified_check(body: dict):
     """Dry run: StashDB fingerprint lookup for up to 200 scenes, nothing is written."""
     return {"results": _compare().unidentified_check([str(x) for x in (body.get("scene_ids") or [])])}
+
+
+@router.post("/unidentified/{scene_id}/wrong")
+def unidentified_wrong(scene_id: str):
+    """The data another provider gave this scene is wrong: id off (backup first), on to Review: Identify."""
+    result = _compare().unidentified_wrong(scene_id)
+    _slow_reset()
+    return result
+
+
+@router.post("/unidentified/search")
+def unidentified_search(body: dict):
+    """By name at StashDB, for scenes without a fingerprint answer (nothing is written)."""
+    result = _compare().unidentified_search(body.get("scene_ids") or [])
+    _slow_reset()
+    return result
 
 
 @router.post("/unidentified/apply")

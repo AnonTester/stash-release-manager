@@ -360,6 +360,8 @@ class Importer(Organizer):
             return "theporndb", ids[self.stash.theporndb_endpoint]
         return None, None
 
+    link_studios = True  # False while only a plan is made: the studio name lookup then adds no stash-box id to a local studio
+
     def _provider_scene(self, scene, stashdb_id=None):
         """(detail, studio_folder_name): title/date/studio from the scene's provider, the
         studio in the spelling the file names use (StashDB's wins, see file_importer)."""
@@ -384,7 +386,7 @@ class Importer(Organizer):
                     name = self.stashdb.get_studio_name(studio["id"])
             else:
                 import file_importer
-                name = file_importer._studio_name_for_naming(self.stash, self.stashdb, provider, client, detail)
+                name = file_importer._studio_name_for_naming(self.stash, self.stashdb, provider, client, detail, link=self.link_studios)
         except Exception:
             logger.exception("import: studio name for %s", studio)
         cache[key] = (detail, name or studio.get("name"))
@@ -1164,6 +1166,7 @@ class Importer(Organizer):
         else is left alone and History says why. The scene is re-read here (the event is never trusted) and must still be Organized."""
         if mode not in ("preview", "on", "dry"):
             return {"skipped": "off"}
+        self.link_studios = mode == "on"  # "dry" and "preview" promise to change nothing
         scene = self._scene_by_id(scene_id)
         # mode "dry" (v0.249.0): the same decision for a scene that is NOT marked yet -- nothing is written, nothing moved (organized_plan)
         if scene is None or (mode != "dry" and not scene.get("organized")):
@@ -1174,6 +1177,8 @@ class Importer(Organizer):
         path = scene["files"][0]["path"]
         if not path.startswith(self._root() + "/") or "/_UNMATCHED/" in path:
             return self._hook_note(scene, "is outside the library or parked in _UNMATCHED -- not moved", mode)
+        if not scene.get("groups") and self._in_movie_roots(path):  # it would be taken for a single scene and leave the movie folder
+            return self._hook_note(scene, "lies in a movie folder but has no group -- not moved", mode)
         root = next((r for r in self.roots() if path.startswith(r + "/")), path.rsplit("/", 1)[0])
         plan = self._analyse_scenes(root, [scene], identify=False)
         item = plan["items"][0]

@@ -306,6 +306,7 @@ class ThePornDBClient:
             "id": s.get("id"), "title": s.get("title"), "date": s.get("date"),
             "details": s.get("description") or "",
             "image_url": best_image(s),
+            "duration": s.get("duration"),
             "tags": [{"name": t.get("name")} for t in (s.get("tags") or []) if t.get("name")],
             # `id` = the site UUID -- the id Stash stores for a ThePornDB
             # studio (2026-09-28, file_importer's local studio lookup).

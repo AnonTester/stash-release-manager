@@ -635,6 +635,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/{mode.rsplit('_', 1)[1]}", {}, timeout=30)
     elif mode == "convert_list":
         result = _get(sidecar_url, "/maintenance/convert", timeout=30)
+    elif mode == "encode_worker_status":
+        result = _get(sidecar_url, "/encode-worker/status", timeout=15)
     elif mode == "convert_history":
         result = _get(sidecar_url, f"/maintenance/convert/history?status={args.get('status') or 'done'}", timeout=30)
     elif mode == "convert_refresh":
@@ -798,6 +800,18 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _get(sidecar_url, "/maintenance/compare/unidentified" + ("?refresh=true" if args.get("refresh") else ""), timeout=120)
     elif mode == "compare_unidentified_check":
         result = _post(sidecar_url, "/maintenance/compare/unidentified/check", {"scene_ids": args.get("scene_ids") or []}, timeout=300)
+    elif mode == "compare_unidentified_search":
+        result = _post(sidecar_url, "/maintenance/compare/unidentified/search", {"scene_ids": args.get("scene_ids") or []}, timeout=600)
+    elif mode == "compare_unidentified_wrong":
+        result = _post(sidecar_url, f"/maintenance/compare/unidentified/{quote(str(args.get('scene_id')))}/wrong", {}, timeout=120)
+    elif mode == "compare_unidentified_matches":
+        result = _get(sidecar_url, f"/maintenance/compare/unidentified/{quote(str(args.get('scene_id')))}/matches", timeout=120)
+    elif mode == "compare_unidentified_choose":
+        result = _post(sidecar_url, f"/maintenance/compare/unidentified/{quote(str(args.get('scene_id')))}/choose",
+                       {"provider": args.get("provider"), "provider_id": args.get("provider_id")}, timeout=180)
+    elif mode == "compare_unidentified_reject":
+        result = _post(sidecar_url, f"/maintenance/compare/unidentified/{quote(str(args.get('scene_id')))}/reject",
+                       {"provider": args.get("provider"), "provider_id": args.get("provider_id"), "undo": bool(args.get("undo"))}, timeout=180)
     elif mode == "compare_unidentified_apply":
         result = _post(sidecar_url, "/maintenance/compare/unidentified/apply", {"scene_ids": args.get("scene_ids") or []}, timeout=300)
     elif mode == "compare_unidentified_accept":

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 
 BROWSER_VIDEO = {"h264", "hevc", "vp8", "vp9", "av1"}
 BROWSER_CONTAINERS = {"mp4", "mov", "m4v", "webm", "matroska", "mkv"}
+LOCAL_WORKER = "sidecar"  # the "worker" name of a job this sidecar converts itself (setting `convert_target`)
 LEASE_SECONDS = 600  # a running job without a sign of life for this long goes back to the queue
 OPEN = ("wanted", "queued", "running", "verifying", "replacing", "failed")  # everything the page lists besides done / dismissed
 _replace_lock = threading.Lock()
@@ -231,7 +232,8 @@ def claim_next(db, worker, to_local, auto=False):
     dismissed rows never are, so a broken file cannot loop)."""
     now = time.time()
     with db.connect() as conn:
-        conn.execute("UPDATE convert_candidate SET status = 'queued', worker = NULL WHERE status = 'running' AND beat_at < ?", (now - LEASE_SECONDS,))
+        conn.execute("UPDATE convert_candidate SET status = 'queued', worker = NULL WHERE status = 'running' AND beat_at < ? AND worker != ?",
+                     (now - LEASE_SECONDS, LOCAL_WORKER))  # (the sidecar's own job is silent while it checks the file; a restart is handled by requeue_local)
         row = conn.execute("SELECT * FROM convert_candidate WHERE status = 'queued' ORDER BY queued_at, id LIMIT 1").fetchone()
         if row is None and auto:
             row = conn.execute("SELECT * FROM convert_candidate WHERE status = 'wanted' ORDER BY id LIMIT 1").fetchone()
@@ -265,6 +267,50 @@ def worker_done(db, job_id, worker, ok, error, finish):
         conn.execute("UPDATE convert_candidate SET status = 'verifying', percentage = 100 WHERE id = ?", (row["id"],))
     threading.Thread(target=finish, args=(dict(row),), daemon=True, name=f"convert-finish-{row['id']}").start()
     return None
+
+
+# ---------- the sidecar as its own worker (setting `convert_target` = 'nas') ----------
+
+def requeue_local(db):
+    """At startup: a row the sidecar was encoding when it stopped goes back into the queue. Returns the number."""
+    with db.connect() as conn:
+        return conn.execute("UPDATE convert_candidate SET status = 'queued', worker = NULL, percentage = NULL, speed_x = NULL, seconds_left = NULL "
+                            "WHERE status = 'running' AND worker = ?", (LOCAL_WORKER,)).rowcount
+
+
+def run_local(db, to_local, finish, encode=None, probe=None):
+    """Converts the oldest queued file on this machine, the same steps as an encode worker's. False when nothing was queued."""
+    job = claim_next(db, LOCAL_WORKER, to_local)
+    if job is None:
+        return False
+    src, dst = job["source"], job["dest"]
+    last = [0.0]
+
+    def on_progress(percentage, speed_x, seconds_left):
+        if time.time() - last[0] < 2:
+            return
+        last[0] = time.time()
+        if not progress(db, job["job_id"], LOCAL_WORKER, percentage, speed_x, seconds_left):
+            raise transcode.StopEncode()  # cancelled in the UI
+
+    try:
+        if not os.path.exists(src):
+            res = {"ok": False, "error": f"the file is not there: {src}"}
+        else:
+            info = (probe or transcode.probe)(src)
+            if info and job.get("accept_duration"):  # a cut-off source, see accept_length()
+                info["duration"] = float(job["accept_duration"])
+            res = (encode or transcode.convert)(src, dst, job["mode"], progress=on_progress, info=info)
+    except Exception as e:  # noqa: BLE001 -- never leave a half-written file or a row stuck on 'running'
+        logger.exception("convert: converting %s failed", src)
+        transcode._remove(dst)
+        res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+    if res.get("error") == "stopped":
+        transcode._remove(dst)
+        return True
+    if worker_done(db, job["job_id"], LOCAL_WORKER, res["ok"], res.get("error"), finish):
+        transcode._remove(dst)  # cancelled while the result was being checked
+    return True
 
 
 # ---------- the sidecar side: check, then swap the file into the scene ----------

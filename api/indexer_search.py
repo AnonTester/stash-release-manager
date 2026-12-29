@@ -1974,6 +1974,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
     # better, which a name without a resolution can't (2026-09-26).
     if allow_unknown_resolution is None:
         allow_unknown_resolution = candidate_filter is None
+    from routers.settings import encoder_enabled  # (here: routers.settings imports this module)
     size_limits = load_size_limits(db)
     torrent_cfg = load_torrent_settings(db)
     if duration_s is None and not is_vr and any((r.get("protocol") or "usenet") != "usenet" or
@@ -1992,7 +1993,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             best = _select_best(releases, wider, priorities, scene_title, scene_date, performer_names,
                                  require_vr=is_vr, rejected_titles=rejected_titles, vr_rules=vr_rules,
                                  allow_unknown_resolution=allow_unknown_resolution, taken_titles=taken_titles,
-                                 size_limits={**size_limits, "oversize_source": 2160 in extra}, duration_s=duration_s, torrent_cfg=torrent_cfg,
+                                 size_limits={**size_limits, "oversize_source": 2160 in extra and encoder_enabled(db)}, duration_s=duration_s, torrent_cfg=torrent_cfg,
                                  studio_names=studio_names)
             if best is not None:
                 allowed_resolutions = wider

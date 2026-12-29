@@ -489,7 +489,7 @@ upgrade_import_hook = None
 upgrade_is_pending = None
 
 
-def _studio_name_for_naming(stash_client, stashdb_client, provider, provider_client, scene_detail):
+def _studio_name_for_naming(stash_client, stashdb_client, provider, provider_client, scene_detail, link=True):
     """Which spelling of the studio goes into file and folder names
     (2026-09-28, user rule): StashDB's name whenever the studio HAS a
     StashDB id; ThePornDB's (or another stash-box's) only when it has
@@ -521,7 +521,7 @@ def _studio_name_for_naming(stash_client, stashdb_client, provider, provider_cli
             local_id = stash_client.find_studio_id_by_name(studio.get("name"))
             if local_id is None:
                 return None
-            if studio.get("id") and endpoint:
+            if link and studio.get("id") and endpoint:  # link=False: a preview writes nothing
                 stash_client.add_studio_stash_id(local_id, endpoint, studio["id"])
         stashdb_id = next((s["stash_id"] for s in stash_client.studio_stash_ids(local_id)
                            if s["endpoint"] == stash_client.stashdb_endpoint), None)
@@ -683,7 +683,9 @@ def _reencode_plan(db, provider, stash_id, source_file):
     if row.get("is_vr") or row.get("upgrade_of"):
         return None
     import indexer_search
-    from routers.settings import resolve_quality_profiles
+    from routers.settings import encoder_enabled, resolve_quality_profiles
+    if not encoder_enabled(db) and _pending_verify(stash_id, source_file) is None:
+        return None  # switched off: imported as it is (a finished encode that only waits for its check is still used)
     if 2160 not in indexer_search.fallback_resolutions(db, row.get("scene_date")):
         return None  # switched off, or the scene is too young for a last resort
     profile, _ = resolve_quality_profiles(db)
@@ -710,7 +712,10 @@ def _maybe_reencode(db, provider, stash_id, source_file):
     existed) is scaled down to 1080p before the import (v0.218.0, transcode.py). Returns None when this download needs nothing,
     {"file", "detail"} for a finished encode (in DATA_DIR/transcode, moved into the library like a download), {"status": "waiting_encode"}
     while the job is queued or running (v0.219.0), or a failed-result dict ({"status": "failed", ...}) when the encode did not work --
-    nothing is imported then and the download stays where it is."""
+    nothing is imported then and the download stays where it is. With the video encoder switched off the download is imported as it is."""
+    from routers.settings import encoder_enabled
+    if not encoder_enabled(db):
+        encode_queue.drop_waiting(provider, stash_id)  # a running encode still finishes
     if encode_active(provider, stash_id):
         return {"status": "waiting_encode"}
     done = _finished_encode(stash_id, source_file)
@@ -755,7 +760,8 @@ def _local_may_encode():
 def _encode_worker():
     while True:
         wants_worker, hours = _local_may_encode()
-        job = encode_queue.claim_local(wants_worker, hours)
+        from routers.settings import encoder_enabled
+        job = encode_queue.claim_local(wants_worker, hours) if encoder_enabled(_encode_db) else None
         if job is None:
             time.sleep(3)
             continue

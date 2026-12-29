@@ -7,7 +7,7 @@ import convert
 import encode_queue
 import file_importer
 import import_progress
-from routers.settings import get_setting_value
+from routers.settings import encoder_enabled, get_setting_value
 from routers import convert_api
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ def init_encode_worker_router(db):
 
 
 def wants_worker(db):
-    return get_setting_value(db, "encode_target", "nas") == "worker"
+    return encoder_enabled(db) and get_setting_value(db, "encode_target", "nas") == "worker"
 
 
 @router.get("/next")
@@ -30,11 +30,12 @@ def next_job(worker: str = "worker", auto: int = 0):
     worker = (worker or "worker")[:40]
     encode_queue.mark_worker_seen(worker)
     job = encode_queue.claim_remote(worker) if wants_worker(_db) else None
-    if job is None:  # Convert jobs (Maintenance > Convert) always go to a worker, whatever "Where to encode" says for the downloads
-        convert_job = convert_api.claim_job(worker, auto=bool(auto))
+    if job is None:  # Convert has its own "where" (setting `convert_target`), whatever is set for the downloads
+        converts = convert_api.target() == "worker"
+        convert_job = convert_api.claim_job(worker, auto=bool(auto)) if converts else None
         if convert_job is not None:
             return {"job": {**convert_job, "maps": convert_api.worker_maps()}}
-        return {"job": None, **({} if wants_worker(_db) else {"reason": "encode_target is not 'worker'"})}
+        return {"job": None, **({} if converts or wants_worker(_db) else {"reason": "neither the downloads nor Convert are set to an encode worker" if encoder_enabled(_db) else "the video encoder is switched off"})}
     info = job["info"]
     try:
         quality = int(get_setting_value(_db, "transcode_quality", "24") or 24)
@@ -81,7 +82,7 @@ def done(body: dict):
 
 @router.post("/run-local")
 def run_local(body: dict):
-    """"Encode on the NAS now" for a job that waits for a worker."""
+    """"Encode on the sidecar now" for a job that waits for a worker."""
     if not encode_queue.run_local_now(body.get("provider"), body.get("scene_stashdb_id")):
         raise HTTPException(404, "no waiting encode for this scene")
     return {"ok": True}
@@ -89,4 +90,4 @@ def run_local(body: dict):
 
 @router.get("/status")
 def status():
-    return {**encode_queue.worker_status(), "wanted": wants_worker(_db)}
+    return {**encode_queue.worker_status(), "wanted": wants_worker(_db) or convert_api.target() == "worker"}

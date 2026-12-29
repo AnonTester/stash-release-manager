@@ -23,6 +23,7 @@ import requests
 
 import history
 import library_check
+import release_repo
 import scene_alias
 import library_import
 import vr_check
@@ -176,7 +177,12 @@ def delete_pair(db, pair_id):
         conn.execute("DELETE FROM compare_pair WHERE id = ?", (pair_id,))
 
 
-UNORGANIZED_LIST = "scenes_unorganized2"  # kept_lists name of Maintenance > Untitled & unorganized, tab 2
+def _in_folders(files, roots):
+    """True when one of the files lies under one of these folders."""
+    return any((f.get("path") or "").startswith(r.rstrip("/") + "/") for f in files or [] for r in roots)
+
+
+UNORGANIZED_LIST = "scenes_unorganized5"  # kept_lists name of Library > Not organized (v0.306.0: the rows say whether they are movies, and their groups)
 
 _FP_LOCK = threading.Lock()  # the check / apply of the fingerprint results (table fingerprint_check) run one at a time
 
@@ -261,6 +267,44 @@ def fp_delete(db, scene_id):
         conn.execute("DELETE FROM fingerprint_check WHERE scene_id = ?", (str(scene_id),))
 
 
+def _name_key(text):
+    return re.sub(r"[^a-z0-9]+", "", (text or "").lower())
+
+
+def _name_wanted(title, path):
+    """The titles a scene may carry, from its Stash title, file and folder name (without extension, "[...]", "(...)", date). The first entry of
+    each is also what gets searched; the part after the last " - " is a title candidate of its own ("Performer - Title")."""
+    parts = path.split("/")
+    out = []
+    for raw in (title, os.path.splitext(parts[-1])[0] if not title else None, parts[-2] if len(parts) > 1 else None):
+        t = re.sub(r"\.(avi|wmv|mp4|mpe?g|mkv|mov|flv|m4v)$", "", raw or "", flags=re.I)
+        t = re.sub(r"\[[^\]]*\]|\([^)]*\)", " ", t)
+        t = re.sub(r"(\s*-\s*)?\b(19|20)\d\d-\d\d-\d\d\b", " ", t).strip(" -._")
+        for name in (t, t.split(" - ")[-1].strip()):
+            if _name_key(name) and _name_key(name) not in [_name_key(x) for x in out]:
+                out.append(name)
+    return out
+
+
+def _name_hits(results, wanted, own):
+    """The search results whose TITLE is one of `wanted` AND that agree in one more thing: performer, studio or release date. A title alone is
+    never enough (titles repeat). `own` = {title, performers: set of keys, studio: key, date, text: key of title + path}."""
+    keys = {_name_key(w) for w in wanted if len(_name_key(w)) > 5}
+    if own["title"]:
+        keys.add(_name_key(own["title"]))
+    hits = []
+    for s in results:
+        if _name_key(s.get("title")) not in keys:
+            continue
+        names = {_name_key(p.get("name")) for p in s.get("performers") or []} - {""}
+        studio = _name_key((s.get("studio") or {}).get("name"))
+        who = bool(names & own["performers"]) or any(len(n) > 5 and n in own["text"] for n in names)
+        where = bool(studio) and (studio == own["studio"] or (len(studio) > 4 and studio in own["text"]))
+        if who or where or (s.get("date") and s["date"] == own["date"]):
+            hits.append(s)
+    return hits
+
+
 class SceneCompare:
     def __init__(self, db, get_stash_client, get_provider_client, data_dir, get_importer=None, to_local=None):
         self.db = db
@@ -302,6 +346,7 @@ class SceneCompare:
                     "studio": (d.get("studio") or {}).get("name"),
                     "performers": [(p.get("performer") or p).get("name") for p in (d.get("performers") or [])],
                     "details": (d.get("details") or "")[:400],
+                    "image_url": d.get("image_url") or next((i.get("url") for i in d.get("images") or []), None), "minutes": round(d["duration"] / 60, 1) if d.get("duration") else None,
                 }
             except Exception as e:
                 return {"error": f"{type(e).__name__}: {e}"}
@@ -661,7 +706,8 @@ class SceneCompare:
         providers its ids come from (an id of an endpoint nobody set up is shown under the endpoint's address)."""
         stash, imp = self.get_stash(), self.get_importer()
         data = stash._graphql("""query { findScenes(scene_filter: {stash_id_count: {value: 0, modifier: GREATER_THAN}, organized: false}, filter: {per_page: -1, sort: "id"}) {
-            scenes { id title date details tags { name } studio { name } stash_ids { endpoint stash_id } files { path width height duration size } } } }""", {})
+            scenes { id title date details tags { name } performers { name } studio { name } groups { group { name } } stash_ids { endpoint stash_id } files { path width height duration size fingerprints { type } } } } }""", {})
+        roots = self._movie_roots()
         out = []
         for sc in data["findScenes"]["scenes"]:
             f = (sc["files"] or [{}])[0]
@@ -674,7 +720,12 @@ class SceneCompare:
             out.append({"id": sc["id"], "title": sc["title"] or "", "date": sc.get("date"), "studio": (sc.get("studio") or {}).get("name") or "",
                         "file": os.path.basename(path), "folder": folder, "files": len(sc["files"] or []), "height": f.get("height"),
                         "minutes": round(f["duration"] / 60, 1) if f.get("duration") else None, "mb": round(f["size"] / 1e6) if f.get("size") else None,
-                        "providers": providers, "details": sc.get("details") or "", "tags": [t["name"] for t in sc.get("tags") or []]})
+                        "providers": providers, "details": sc.get("details") or "", "tags": [t["name"] for t in sc.get("tags") or []],
+                        "performers": [p["name"] for p in sc.get("performers") or []],
+                        "phash": any(x["type"] == "phash" for x in f.get("fingerprints") or []),
+                        # a movie scene has a group or lies in a movie folder (the page's "Movies" side)
+                        "groups": [g["group"]["name"] for g in sc.get("groups") or []],
+                        "movie": bool(sc.get("groups")) or _in_folders(sc.get("files"), roots)})
         return {"scenes": out}
 
     def organized_set(self, scene_ids):
@@ -685,16 +736,19 @@ class SceneCompare:
         out = {}
         for sid in [str(x) for x in scene_ids[:50]]:
             try:
-                sc = stash._graphql("query($id: ID!) { findScene(id: $id) { id title organized stash_ids { endpoint } } }", {"id": sid})["findScene"]
+                sc = stash._graphql("query($id: ID!) { findScene(id: $id) { id title organized stash_ids { endpoint } groups { group { id } } files { path } } }", {"id": sid})["findScene"]
                 if not sc:
                     out[sid] = {"error": "scene not found in Stash"}
                 elif not sc["stash_ids"]:
                     out[sid] = {"error": "the scene has no provider id"}
                 elif sc["organized"]:
                     out[sid] = {"ok": True, "already": True}
+                elif not sc.get("groups") and _in_folders(sc.get("files"), self._movie_roots()):
+                    # the Organized hook would take it for a single scene and move it out of the movie folder
+                    out[sid] = {"error": "lies in a movie folder but has no group -- put it into its group first"}
                 else:
                     stash._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }", {"i": {"id": sid, "organized": True}})
-                    history.add("info", "history", "compare", "Scene marked Organized (Maintenance > Untitled & unorganized)", scene_id=sid, scene_title=sc["title"])
+                    history.add("info", "history", "compare", "Scene marked Organized (Maintenance > Not organized)", scene_id=sid, scene_title=sc["title"])
                     out[sid] = {"ok": True}
             except Exception as ex:  # noqa: BLE001
                 out[sid] = {"error": str(ex)}
@@ -732,6 +786,8 @@ class SceneCompare:
         for sc in usable:
             hit = found.get(sc["files"][0]["id"]) or {"provider": "stashdb", "matches": []}
             prov, m = hit["provider"], hit["matches"] or []
+            refused = {(p, i) for s_id, p, i in imp.rejected() if s_id == str(sc["id"])}
+            m = [x for x in m if (prov, str(x["id"])) not in refused]
             endpoint = imp.endpoint_of(prov)
             entry = {"state": "none", "matches": [{"id": x["id"], "title": x.get("title"), "provider": prov} for x in m]}
             if len(m) > 1:
@@ -744,16 +800,192 @@ class SceneCompare:
                     entry["state"] = "unique"
             results[sc["id"]] = entry
         with _FP_LOCK:
+            before = fp_rows(self.db)
             for sid, entry in results.items():
+                if entry["state"] == "none" and (before.get(sid) or {}).get("state") == "name":
+                    continue  # no fingerprint match says nothing against what the name search found
                 fp_put(self.db, sid, entry)
             stored = fp_rows(self.db)  # recomputes "shared" across everything checked so far
             return {sid: stored[sid] for sid in results}
+
+    # ---------- by name: the provider knows the scene, but not this version of the file (v0.300.0) ----------
+
+    def unidentified_search(self, scene_ids):
+        """StashDB's text search for scenes the fingerprint did not answer (nothing is written). Only results agreeing in title AND performer,
+        studio or date are kept, as state "name": they are compared by hand, never assigned in bulk. Up to three searches per scene (title,
+        performer + title, folder name). Returns {"results": {scene_id: stored entry}, "searched": n}."""
+        stash, imp = self.get_stash(), self.get_importer()
+        if not imp.stashdb or not self._stashdb_set_up():
+            return {"error": "StashDB is not set up"}
+        with _FP_LOCK:
+            before = fp_rows(self.db)
+        refused = {(s, i) for s, p, i in imp.rejected() if p == "stashdb"}
+        found, searched = [], 0
+        for sid in [str(x) for x in scene_ids[:50]]:
+            if (before.get(sid) or {}).get("state", "none") not in ("none", "name"):
+                continue
+            sc = stash._graphql("query($id: ID!) { findScene(id: $id) { title date studio { name } performers { name } stash_ids { endpoint } files { path } } }",
+                                {"id": sid})["findScene"]
+            if not sc or not sc["files"] or any(x["endpoint"] == stash.stashdb_endpoint for x in sc["stash_ids"]):
+                continue
+            searched += 1
+            path, title = sc["files"][0]["path"], sc.get("title") or ""
+            wanted = _name_wanted(title, path)
+            folder_date = re.search(r"\b(19|20)\d\d-\d\d-\d\d\b", path)
+            own = {"title": title, "performers": {_name_key(p["name"]) for p in sc.get("performers") or []},
+                   "studio": _name_key((sc.get("studio") or {}).get("name")), "text": _name_key(f"{title} {path}"),
+                   "date": sc.get("date") or (folder_date.group(0) if folder_date else None)}
+            queries = wanted[:1]
+            if sc.get("performers") and wanted:
+                queries.append(f"{sc['performers'][0]['name']} {wanted[0]}")
+            queries += [w for w in wanted[1:] if len(_name_key(w)) > 5][-1:]
+            hits = []
+            for q in queries:
+                res = library_import._with_retry(imp.stashdb.search_scenes, q[:80], 25)["results"]
+                time.sleep(0.3)
+                hits = [s for s in _name_hits(res, wanted, own) if (sid, str(s["id"])) not in refused]
+                if hits:
+                    break
+            if hits:
+                with _FP_LOCK:
+                    fp_put(self.db, sid, {"state": "name", "matches": [{"id": s["id"], "title": s.get("title"), "provider": "stashdb"} for s in hits[:8]]})
+                found.append(sid)
+            elif (before.get(sid) or {}).get("state") == "name":
+                with _FP_LOCK:
+                    fp_put(self.db, sid, {"state": "none", "matches": []})
+                found.append(sid)
+        with _FP_LOCK:
+            stored = fp_rows(self.db)
+        return {"results": {sid: stored[sid] for sid in found}, "searched": searched}
+
+    # ---------- several matches: look, then take one or refuse one (v0.299.0) ----------
+
+    def unidentified_matches(self, scene_id):
+        """The matches of the last check of this scene with what the providers say about them (cover, date, length, performers)."""
+        with _FP_LOCK:
+            e = fp_rows(self.db).get(str(scene_id))
+        if not e:
+            return {"error": "not checked yet -- check the fingerprint first"}
+        out = []
+        for m in e["matches"]:
+            prov = m.get("provider") or "stashdb"
+            d = self._provider_scene(prov, m["id"]) or {}
+            out.append(dict(self._describe(prov, m["id"], m.get("title")), image_url=d.get("image_url"), minutes=d.get("minutes"),
+                            held_by_scene=self._held_by(scene_id, prov, m["id"])))
+        own = self.get_stash()._graphql("query($id: ID!) { findScene(id: $id) { date } }", {"id": str(scene_id)})["findScene"] or {}
+        return {"state": e["state"], "matches": out, "date": own.get("date")}
+
+    def unidentified_choose(self, scene_id, provider, provider_id):
+        """Takes ONE match of the last check (also of a scene with several): the same steps as "Assign"."""
+        scene_id = str(scene_id)
+        with _FP_LOCK:
+            e = fp_rows(self.db).get(scene_id)
+        if not e or not any(str(m["id"]) == str(provider_id) and (m.get("provider") or "stashdb") == provider for m in e["matches"]):
+            return {"error": "that is not a match of the last fingerprint check -- check it again"}
+        held = self._held_by(scene_id, provider, provider_id)
+        if held:
+            return {"error": f"scene {held} has this id already"}
+        try:
+            return self._apply_match(scene_id, provider, str(provider_id), by="name match" if e["state"] == "name" else "exact fingerprint")
+        except Exception as ex:  # noqa: BLE001
+            return {"error": str(ex)}
+
+    def unidentified_reject(self, scene_id, provider, provider_id, undo=False):
+        """"Not this one": remembered (nothing changes in Stash) and taken out of the stored result. `undo` forgets it and checks the file again."""
+        scene_id = str(scene_id)
+        self.get_importer().reject(scene_id, provider, provider_id, undo=undo)
+        if undo:
+            result = self.unidentified_check([scene_id]).get(scene_id)
+            if not result or result["state"] in ("none", "name"):
+                result = (self.unidentified_search([scene_id]).get("results") or {}).get(scene_id, result)
+            return {"ok": True, "result": result}
+        with _FP_LOCK:
+            e = fp_rows(self.db).get(scene_id)
+            if not e:
+                return {"ok": True, "result": None}
+            left = [m for m in e["matches"] if not (str(m["id"]) == str(provider_id) and (m.get("provider") or "stashdb") == provider)]
+            entry = {"state": "ambiguous" if len(left) > 1 else "none", "matches": left, "note": None if left else "the match was refused"}
+            if left and e["state"] == "name":
+                entry.update(state="name", note=None)
+            elif len(left) == 1:
+                held = self._held_by(scene_id, left[0].get("provider") or "stashdb", left[0]["id"])
+                entry.update({"state": "held", "held_by": held} if held else {"state": "unique"})
+            fp_put(self.db, scene_id, entry)
+            return {"ok": True, "result": fp_rows(self.db)[scene_id]}
+
+    def _apply_match(self, sid, prov, pid, by="exact fingerprint"):
+        """Puts the provider scene on a scene without it (backup first). Returns {"ok", "title", "date"} or {"error"}."""
+        stash = self.get_stash()
+        endpoint = self.get_importer().endpoint_of(prov)
+        full = self.scene(sid, with_provider=False)
+        if full.get("stash_ids"):
+            # Identified at another provider (v0.274.2): ONLY the StashDB id is added, title, date and the rest stay as they are.
+            endpoint = endpoint or stash.stashdb_endpoint
+            if prov != "stashdb" or any(x.get("endpoint") == endpoint for x in full["stash_ids"]):
+                return {"error": "the scene has that provider's id meanwhile"}
+            holder = stash.find_scene_by_stashdb_id(pid, endpoint)
+            if holder and str(holder["id"]) != sid:
+                return {"error": f"scene {holder['id']} has this id meanwhile"}
+            backup = self._backup(0, "before-stashdb-id", full, {"add_id": {"provider": prov, "provider_id": pid}})
+            stash.add_scene_stash_id(sid, endpoint, pid)
+            accepted_tag = stash.find_tag_id(self.ACCEPTED_TAG)  # it has the StashDB id now: the mark would be wrong
+            if accepted_tag:
+                stash._graphql("mutation($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }",
+                               {"i": {"ids": [sid], "tag_ids": {"ids": [str(accepted_tag)], "mode": "REMOVE"}}})
+            history.add("info", "history", "compare", f"StashDB id added by {by}: {pid[:8]}",
+                        scene_id=sid, scene_title=full.get("title"), details={"provider_id": pid, "backup": backup})
+            with _FP_LOCK:
+                fp_delete(self.db, sid)
+            unid_drop(self.db, [sid])
+            return {"ok": True, "title": full.get("title"), "date": full.get("date")}
+        backup = self._backup(0, "before-fingerprint-assign", full, {"adopt": {"provider": prov, "provider_id": pid}})
+        library_check.apply_fix(stash, sid, pid, create_missing_performers=True, endpoint=endpoint, keep_other_endpoints=True)
+        after = self.scene(sid, with_provider=False)
+        history.add("info", "history", "compare", f"Scene identified by {self.get_importer().name_of(prov)} {by}: {pid[:8]}",
+                    scene_id=sid, scene_title=after["title"], details={"provider_id": pid, "backup": backup})
+        with _FP_LOCK:
+            fp_delete(self.db, sid)
+        unid_drop(self.db, [sid])
+        kept_lists.invalidate(self.db, UNORGANIZED_LIST)  # it has an id now and is not Organized: a row of that list
+        return {"ok": True, "title": after["title"], "date": after.get("date")}
+
+    def unidentified_wrong(self, scene_id):
+        """"Wrong data" (v0.301.0): the id another provider gave this scene is not this file. Backup, take the provider id(s) off, send the scene to
+        Review: Identify. Title, date and performers stay (part of it may be right) and are corrected while identifying; the id is remembered as
+        refused. Only for a scene of the "StashDB ID missing" tab (it has ids, none of StashDB)."""
+        stash, imp = self.get_stash(), self.get_importer()
+        scene_id = str(scene_id)
+        full = self.scene(scene_id, with_provider=False)
+        if full.get("missing"):
+            return {"error": "scene not found in Stash"}
+        ids = full.get("stash_ids") or []
+        if not ids or any(i["endpoint"] == stash.stashdb_endpoint for i in ids):
+            return {"error": "only for a scene that has another provider's id and no StashDB id"}
+        backup = self._backup(0, "wrong-data", full)
+        for i in ids:
+            prov = imp.provider_of_endpoint(i["endpoint"])
+            if prov:
+                imp.reject(scene_id, prov, i["stash_id"])
+        stash._graphql(UPDATE, {"i": {"id": scene_id, "stash_ids": []}})
+        accepted_tag = stash.find_tag_id(self.ACCEPTED_TAG)
+        if accepted_tag:
+            stash._graphql("mutation($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }",
+                           {"i": {"ids": [scene_id], "tag_ids": {"ids": [str(accepted_tag)], "mode": "REMOVE"}}})
+        history.add("info", "history", "compare", "Wrong data: provider id removed, sent to Review: Identify",
+                    scene_id=scene_id, scene_title=full.get("title"), details={"removed": [i["stash_id"] for i in ids], "backup": backup})
+        with _FP_LOCK:
+            fp_delete(self.db, scene_id)
+        kept_lists.invalidate(self.db, UNORGANIZED_LIST)  # without an id it is no row of that list any more
+        tagged = self.review_add(scene_id)
+        if tagged.get("error"):
+            unid_invalidate(self.db)
+            return {"error": f"the id is removed, but the review tag could not be set: {tagged['error']}"}
+        return {"ok": True}
 
     def unidentified_apply(self, scene_ids):
         """Assigns the StashDB scene to the scenes whose dry-run result is 'unique' (anything else is refused): backup of the scene first, then the
         same adopt as Review (title, date, studio, performers, tags; performers created where missing). The id is checked against the local
         library again right before (library_check.apply_fix). One scrape request per scene."""
-        stash = self.get_stash()
         out = {}
         for sid in scene_ids[:50]:
             sid = str(sid)
@@ -762,44 +994,8 @@ class SceneCompare:
             if not e or e["state"] != "unique":
                 out[sid] = {"error": "not a clear match in the last fingerprint check -- check it again"}
                 continue
-            pid = e["matches"][0]["id"]
-            prov = e["matches"][0].get("provider") or "stashdb"
-            endpoint = self.get_importer().endpoint_of(prov)
             try:
-                full = self.scene(sid, with_provider=False)
-                if full.get("stash_ids"):
-                    # Identified at another provider (v0.274.2): ONLY the StashDB id is added, title, date and the rest stay as they are.
-                    endpoint = endpoint or stash.stashdb_endpoint
-                    if prov != "stashdb" or any(x.get("endpoint") == endpoint for x in full["stash_ids"]):
-                        out[sid] = {"error": "the scene has that provider's id meanwhile"}
-                        continue
-                    holder = stash.find_scene_by_stashdb_id(pid, endpoint)
-                    if holder and str(holder["id"]) != sid:
-                        out[sid] = {"error": f"scene {holder['id']} has this id meanwhile"}
-                        continue
-                    backup = self._backup(0, "before-stashdb-id", full, {"add_id": {"provider": prov, "provider_id": pid}})
-                    stash.add_scene_stash_id(sid, endpoint, pid)
-                    accepted_tag = stash.find_tag_id(self.ACCEPTED_TAG)  # it has the StashDB id now: the mark would be wrong
-                    if accepted_tag:
-                        stash._graphql("mutation($i: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $i) { id } }",
-                                       {"i": {"ids": [sid], "tag_ids": {"ids": [str(accepted_tag)], "mode": "REMOVE"}}})
-                    history.add("info", "history", "compare", f"StashDB id added by exact fingerprint: {pid[:8]}",
-                                scene_id=sid, scene_title=full.get("title"), details={"provider_id": pid, "backup": backup})
-                    with _FP_LOCK:
-                        fp_delete(self.db, sid)
-                    unid_drop(self.db, [sid])
-                    out[sid] = {"ok": True, "title": full.get("title"), "date": full.get("date")}
-                    continue
-                backup = self._backup(0, "before-fingerprint-assign", full, {"adopt": {"provider": prov, "provider_id": pid}})
-                library_check.apply_fix(stash, sid, pid, create_missing_performers=True, endpoint=endpoint, keep_other_endpoints=True)
-                after = self.scene(sid, with_provider=False)
-                history.add("info", "history", "compare", f"Scene identified by exact {self.get_importer().name_of(prov)} fingerprint: {pid[:8]}",
-                            scene_id=sid, scene_title=after["title"], details={"provider_id": pid, "backup": backup})
-                with _FP_LOCK:
-                    fp_delete(self.db, sid)
-                unid_drop(self.db, [sid])
-                kept_lists.invalidate(self.db, UNORGANIZED_LIST)  # it has an id now and is not Organized: a row of that list
-                out[sid] = {"ok": True, "title": after["title"], "date": after.get("date")}
+                out[sid] = self._apply_match(sid, e["matches"][0].get("provider") or "stashdb", e["matches"][0]["id"])
             except Exception as ex:  # noqa: BLE001
                 out[sid] = {"error": str(ex)}
         return out
@@ -1561,6 +1757,12 @@ class SceneCompare:
             return {"error": f"that StashDB scene is already held by local scene #{held['id']}"}
         scene_alias.add_from_provider(self.db, self.get_provider("stashdb"), alias_scene_id, local_scene_id,
                                       note=note or "added by hand")
+        # It counts as owned now: off the wishlist and the open lists, like any scene found in the library (dismissed ones stay dismissed).
+        with self.db.connect() as conn:
+            open_row = conn.execute("SELECT 1 FROM release WHERE provider = 'stashdb' AND scene_stashdb_id = ? AND status != 'dismissed'",
+                                    (alias_scene_id,)).fetchone()
+        if open_row:
+            release_repo.set_status_for_scene(self.db, "stashdb", alias_scene_id, "imported")
         history.add("info", "history", "compare", f"Alias id recorded: StashDB scene {alias_scene_id[:8]} counts as owned (local scene {local_scene_id})",
                     scene_id=str(local_scene_id), scene_title=sc["title"], details={"alias": alias_scene_id})
         return {"ok": True}

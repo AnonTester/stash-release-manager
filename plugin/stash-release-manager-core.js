@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.298.0';
+  const PLUGIN_VERSION = '0.307.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2849,12 +2849,12 @@
         // (v0.232.1) A download that waits for the re-encode must not look like a stuck import: it says who is expected to encode and,
         // when the encode worker (another machine) is offline, that it has to be started -- in amber, with how long it has waited.
         const waited = p.queued_at ? ` — waiting ${formatWaited(p.queued_at)}` : '';
-        if (!p.can_local) return { pct: 100, text: `Download complete — queued for the re-encode to 1080p on the NAS${waited}` };
+        if (!p.can_local) return { pct: 100, text: `Download complete — queued for the re-encode to 1080p on this sidecar${waited}` };
         if (p.worker_online === undefined) return { pct: 100, text: `Download complete — waiting for the encode worker${waited}` }; // a sidecar that does not report it yet
         if (p.worker_online) {
           return { pct: 100, text: `Download complete — waiting for the encode worker${p.worker_name ? ` (${p.worker_name}, online)` : ''}, it takes the job next${waited}` };
         }
-        return { pct: 100, warn: true, text: `⚠ Waiting for the re-encode — the encode worker is OFFLINE: start it on your PC (SRM Encode Worker), or encode on the NAS${waited}` };
+        return { pct: 100, warn: true, text: `⚠ Waiting for the re-encode — the encode worker is OFFLINE: start it on your PC (SRM Encode Worker), or encode on the sidecar${waited}` };
       }
       case 'encoding': {
         const left = p.seconds_left != null ? `, ${formatSeconds(p.seconds_left)} left` : '';
@@ -2902,7 +2902,7 @@
     const phase = (p && p.phase) || 'none';
     if (elements.wrap) elements.wrap.dataset.phase = phase;
     if (elements.wrap) elements.wrap.dataset.warn = d && d.warn ? '1' : ''; // amber: needs the user (a worker to start)
-    if (elements.localBtn) elements.localBtn.style.display = phase === 'waiting_encode' && p.can_local ? '' : 'none'; // "Encode on the NAS now"
+    if (elements.localBtn) elements.localBtn.style.display = phase === 'waiting_encode' && p.can_local ? '' : 'none'; // "Encode on the sidecar now"
     if (!d) {
       elements.fill.style.width = '0%';
       elements.text.textContent = '';
@@ -3458,7 +3458,7 @@
       if (!mine.length) return null;
       const skipped = items.length - mine.length;
       const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}`,
-        title: `${x.title || ''}${skipped ? ` (${mine.length} of ${items.length} selected; the other ${skipped} are on the wishlist already or have a file)` : ''}` });
+        title: `${x.title || ''}${skipped ? ` (${mine.length} of ${items.length} selected; ${x.skippedWhy || 'it does not apply to the other'} ${skipped}${x.skippedEnd || ''})` : ''}` });
       if (x.icon && btn.classList.contains('srw-btn-icon')) btn.append(document.createTextNode(` ${mine.length}`));
       btn.addEventListener('click', () => x.run(mine, btn, items.length));
       return btn;
@@ -3499,8 +3499,8 @@
         await onDone();
       });
     return [
-      { label: (n) => `Add ${n}`, icon: 'faPlus', title: 'Put the selected scenes on the wishlist without searching now -- the scheduled search finds them later', accepts, run: run(false) },
-      { label: (n) => `Add + search ${n}`, icon: ['faPlus', 'faMagnifyingGlass'], title: 'Put the selected scenes on the wishlist and search the indexers right now', primary: true, accepts, run: run(true) },
+      { label: (n) => `Add ${n}`, icon: 'faPlus', title: 'Put the selected scenes on the wishlist without searching now -- the scheduled search finds them later', accepts, skippedWhy: 'the other', skippedEnd: ' are on the wishlist already or have a file', run: run(false) },
+      { label: (n) => `Add + search ${n}`, icon: ['faPlus', 'faMagnifyingGlass'], title: 'Put the selected scenes on the wishlist and search the indexers right now', primary: true, accepts, skippedWhy: 'the other', skippedEnd: ' are on the wishlist already or have a file', run: run(true) },
     ];
   }
 
@@ -3549,12 +3549,20 @@
       await onDone(scenes, scenes.length > bare(getPage()).length);
       update();
     }
+    const boxes = new Set();
     function checkbox(item) { // the tick box of one row; the caller puts it first in the row
       const key = keyOf(item);
       const cb = el('input', { type: 'checkbox', className: 'srw-row-select', title: 'Select this row' });
       cb.checked = sel.has(key);
       cb.addEventListener('change', () => { if (cb.checked) sel.add(key, pick(item)); else sel.delete(key); update(); });
+      boxes.add({ cb, key, shown: false });
       return cb;
+    }
+    // A list that keeps its rows (reuseRows) keeps their tick boxes too: they follow the selection, also after "Reload" or a filter emptied it.
+    function syncBoxes() {
+      boxes.forEach((b) => {
+        if (b.cb.isConnected) { b.shown = true; b.cb.checked = sel.has(b.key); } else if (b.shown) boxes.delete(b);
+      });
     }
     const selectPage = (on) => { bare(getPage()).forEach((x) => (on ? sel.add(keyOf(x), x) : sel.delete(keyOf(x)))); redraw(); update(); };
     const clearAll = () => { sel.clear(); redraw(); update(); };
@@ -3565,6 +3573,7 @@
       redraw(); update();
     }
     function update() {
+      syncBoxes();
       node.innerHTML = '';
       if (last) {
         node.appendChild(el('span', { className: 'srw-bulk-dismiss-note' }, [

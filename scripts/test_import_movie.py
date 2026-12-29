@@ -120,6 +120,8 @@ two = scene(25, "/data/Scenes/a/x.mkv", [grp("Film", "2010-01-01", TPDB)], organ
 check("a scene with two files is not moved", "note" in hook(two, "on") and not APPLIED)
 inplace = scene(26, "/data/Movies/Film (2010)/Film (2010) WEBDL-1080p.mkv", [grp("Film", "2010-01-01", TPDB)], organized=True)
 check("already where it belongs: nothing to do", "note" in hook(inplace, "on") and not APPLIED)
+r = hook(scene(27, "/data/Movies/Film (2010)/x.mkv", [], organized=True, stash_ids=[{"endpoint": "https://stashdb.org/graphql", "stash_id": "abc"}]), "on")
+check("v0.307.0: a scene in a movie folder without a group is not moved, even with a provider id", "has no group" in r.get("note", "") and not APPLIED)
 imp.queue_guard = lambda force=False: {"error": "Stash's job queue is busy"}
 r = hook(movie, "on")
 check("Stash busy (Generate task ...): not moved, History says so", "error" in r and not APPLIED and any("busy" in str(n).lower() for n in NOTES))

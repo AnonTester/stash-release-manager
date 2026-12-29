@@ -3,13 +3,13 @@
 
   python3 worker/srm_encode_worker.py --sidecar http://NAS:6961 --map /downloads=/mnt/nas/download/SABnzbd_d/complete
 
-It asks the sidecar for waiting encodes (Settings > Quality > "Where to encode" = "Encode worker"), reads the download from the shared
+It asks the sidecar for waiting encodes (Settings > Search & Quality > Video encoder, "Where to encode downloads" / "Where to convert" = encode worker), reads the download from the shared
 folder, writes the 1080p copy next to it, and reports progress and the result. Switch the machine off and the jobs simply wait.
 Needs ffmpeg + ffprobe and Python 3.9+ (standard library only). Uses the same encoder code as the sidecar (api/transcode.py), so Intel/AMD
 hardware encoding (VAAPI, /dev/dri) works here when the machine has it; the settings (quality, format, CPU speed, hardware) come from the sidecar.
 
 --map REMOTE=LOCAL  (repeatable) translates a path as the sidecar sees it (/downloads/..., /media/...) into the folder on this machine. The sidecar also
-sends the folders named in Settings > Quality ("Library on the worker", "Downloads on the worker") with every job, so --map is only needed to override them.
+sends the folders named in Settings > Search & Quality > Video encoder ("Library on the worker", "Downloads on the worker") with every job, so --map is only needed to override them.
 """
 import argparse
 import json
@@ -88,16 +88,16 @@ def translate(path, maps):
 
 
 def job_maps(job, maps):
-    """The --map options first, then the folders the sidecar's settings name for this machine (Settings > Quality, sent with every job)."""
+    """The --map options first, then the folders the sidecar's settings name for this machine (Settings > Search & Quality > Video encoder, sent with every job)."""
     return list(maps) + [(m["remote"], m["local"]) for m in job.get("maps") or [] if m.get("remote") and m.get("local")]
 
 
 def run_convert_job(base, name, job, maps, status):
-    """Maintenance > Convert (v0.245.0): turns an old-format library file into H.264 + AAC in an MP4 next to it; the sidecar checks it and swaps it in."""
+    """Library > Convert (v0.245.0): turns an old-format library file into H.264 + AAC in an MP4 next to it; the sidecar checks it and swaps it in."""
     src, dst = translate(job["source"], maps), translate(job["dest"], maps)
     key = {"kind": "convert", "job_id": job["job_id"], "worker": name}
     if not src or not dst or not os.path.exists(src):
-        call(base, "/encode-worker/done", {**key, "ok": False, "error": f"{job['source']} is not visible on this machine (set the folder under Settings > Quality, or --map)"})
+        call(base, "/encode-worker/done", {**key, "ok": False, "error": f"{job['source']} is not visible on this machine (set the folder under Settings > Search & Quality > Video encoder, or --map)"})
         return
     print(f"[{time.strftime('%H:%M:%S')}] converting ({job['mode']}) {os.path.basename(src)}", flush=True)
     last = [0.0]

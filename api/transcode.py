@@ -25,6 +25,11 @@ VAAPI_ENCODER = {"h265": "hevc_vaapi", "h264": "h264_vaapi"}
 PRESETS = ("medium", "fast", "veryfast")
 
 
+def busy():
+    """True while an encode runs in this process."""
+    return _encode_lock.locked()
+
+
 def probe(path, timeout=60):
     """{width, height, duration, vcodec, acodec, hdr, color} of a media file, or None when ffprobe cannot read it."""
     try:

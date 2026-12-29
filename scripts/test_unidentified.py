@@ -155,6 +155,82 @@ done = comp4.unidentified_apply(["30"])
 check("partial: only the StashDB id is added, no adopt", done["30"].get("ok") and Partial.added == [("30", Stash.stashdb_endpoint, "S1")] and CALLS["adopted"] == [])
 
 
+# Several matches (v0.299.0): take one, or refuse one ("Not this one") -- a refused match does not come back with the next check
+DB7 = Database(os.path.join(tempfile.mkdtemp(), "t7.sqlite3"))
+def choosing_importer():
+    imp = importer(StashDB())
+    imp.db = DB7
+    imp.endpoint_of = lambda k: Stash.stashdb_endpoint
+    return imp
+comp7 = scene_compare.SceneCompare(DB7, lambda: Stash(), lambda p: None, tempfile.mkdtemp(), get_importer=choosing_importer)
+comp7.scene = comp.scene
+comp7._backup = lambda *a, **k: "/tmp/x.jsonl"
+CALLS["adopted"].clear()
+comp7.unidentified_check(["2"])
+check("choose: a scene that is no match of the check is refused", "error" in comp7.unidentified_choose("2", "stashdb", "S1") and CALLS["adopted"] == [])
+left = comp7.unidentified_reject("2", "stashdb", "S2a")["result"]
+check("reject: the other match is left and is a clear one", left["state"] == "unique" and [m["id"] for m in left["matches"]] == ["S2b"])
+again = comp7.unidentified_check(["2"])["2"]
+check("reject: a new check does not bring it back", [m["id"] for m in again["matches"]] == ["S2b"])
+back = comp7.unidentified_reject("2", "stashdb", "S2a", undo=True)["result"]
+check("reject: undo checks again and both are there", back["state"] == "ambiguous" and len(back["matches"]) == 2)
+chosen = comp7.unidentified_choose("2", "stashdb", "S2b")
+check("choose: the chosen one of several is assigned", chosen.get("ok") and CALLS["adopted"] == [("2", "S2b")])
+check("choose: the stored result is gone", "error" in comp7.unidentified_choose("2", "stashdb", "S2b"))
+
+
+# By name (v0.300.0): title AND performer / studio / date; a title alone is not enough; never assigned in bulk
+class Named(Stash):
+    def _graphql(self, q, v):
+        if "performers { name }" in q:
+            return {"findScene": {"title": "Example Picnic", "date": "2006-05-05", "studio": None, "performers": [{"name": "Ann Example"}],
+                                  "stash_ids": [], "files": [{"path": "/data/scenes/S/Example Picnic - 2006-05-05/s1.wmv"}]}}
+        return {"findScene": {"id": v["id"], "date": "2006-05-05", "files": [{"id": "f", "fingerprints": FP("zz")}], "stash_ids": []}}
+class NameDB(StashDB):
+    def search_scenes(self, term, limit=100):
+        return {"results": [{"id": "N1", "title": "Example Picnic", "date": "2001-01-01", "performers": [{"name": "Somebody Else"}]},
+                            {"id": "N2", "title": "Example Picnic!", "date": "2010-01-01", "performers": [{"name": "Ann Example"}]},
+                            {"id": "N3", "title": "Another", "date": "2006-05-05", "performers": [{"name": "Ann Example"}]}]}
+DB8 = Database(os.path.join(tempfile.mkdtemp(), "t8.sqlite3"))
+def name_importer():
+    imp = importer(NameDB())
+    imp.db = DB8
+    imp.endpoint_of = lambda k: Stash.stashdb_endpoint
+    return imp
+comp8 = scene_compare.SceneCompare(DB8, lambda: Named(), lambda p: None, tempfile.mkdtemp(), get_importer=name_importer)
+comp8._stashdb_set_up = lambda: True
+named = comp8.unidentified_search(["8"])
+check("name: only title + performer counts", named["results"]["8"]["state"] == "name" and [m["id"] for m in named["results"]["8"]["matches"]] == ["N2"])
+check("name: never applied in bulk", "error" in comp8.unidentified_apply(["8"])["8"])
+check("name: a fingerprint check without match keeps it", comp8.unidentified_check(["8"])["8"]["state"] == "name")
+check("name: refusing the only hit leaves none", comp8.unidentified_reject("8", "stashdb", "N2")["result"]["state"] == "none")
+check("name: a refused hit is not found again", comp8.unidentified_search(["8"])["results"] == {})
+check("name: undo searches again", comp8.unidentified_reject("8", "stashdb", "N2", undo=True)["result"]["state"] == "name")
+
+
+# "Wrong data" (v0.301.0): the other provider's id comes off, the scene goes to Review; never with a StashDB id
+WRONG = []
+class Wrong(Stash):
+    def _graphql(self, q, v):
+        WRONG.append(v); return {"findScene": {"id": "40", "title": "T", "tags": []}}
+    def ensure_tag(self, name, description=None): return "R"
+DB9 = Database(os.path.join(tempfile.mkdtemp(), "t9.sqlite3"))
+def wrong_importer():
+    imp = importer(StashDB())
+    imp.db = DB9
+    imp.provider_of_endpoint = lambda e: "theporndb"
+    return imp
+comp9 = scene_compare.SceneCompare(DB9, lambda: Wrong(), lambda p: None, tempfile.mkdtemp(), get_importer=wrong_importer)
+comp9._backup = lambda *a, **k: "/tmp/x.jsonl"
+comp9.scene = lambda sid, with_provider=False: {"id": sid, "title": "T", "stash_ids": [{"endpoint": Stash.stashdb_endpoint, "stash_id": "s"}]}
+check("wrong data: refused with a StashDB id", "error" in comp9.unidentified_wrong("40") and WRONG == [])
+comp9.scene = lambda sid, with_provider=False: {"id": sid, "title": "T", "stash_ids": [{"endpoint": Stash.theporndb_endpoint, "stash_id": "p1"}]}
+check("wrong data: done", comp9.unidentified_wrong("40").get("ok"))
+check("wrong data: ids taken off, review tag added", any((w.get("i") or {}).get("stash_ids") == [] for w in WRONG)
+      and any((w.get("i") or {}).get("tag_ids") == {"ids": ["R"], "mode": "ADD"} for w in WRONG))
+check("wrong data: the id is remembered as refused", ("40", "theporndb", "p1") in {(str(a), b, c) for a, b, c in wrong_importer().rejected()})
+
+
 # Review adopt (pair 0): the scene leaves the Review list (tag removed) -- faked tag handling
 TAG = {"removed": []}
 comp._check_member = lambda pair_id, sid: None

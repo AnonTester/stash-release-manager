@@ -30,6 +30,8 @@ from routers.settings import resolve_whisparr_quality_profiles, resolve_quality_
 import verification
 from verification import verify_downloaded_file
 
+from routers.settings import encoder_enabled
+
 router = APIRouter(prefix="/releases", tags=["releases"])
 
 logger = logging.getLogger(__name__)
@@ -414,7 +416,7 @@ def reviews():
     wants_2160 = 2160 in ((profile or {}).get("resolutions") or [])
     for row in wishlist:
         res = (((row["review_candidate"].get("quality") or {}).get("quality") or {}).get("resolution"))
-        row["review_candidate"]["reencode"] = bool(res == 2160 and not wants_2160 and not row.get("is_vr"))
+        row["review_candidate"]["reencode"] = bool(res == 2160 and not wants_2160 and not row.get("is_vr") and encoder_enabled(_db))
     # Never hand the download or magnet link (carries the indexer's API key) to the browser.
     for row in wishlist + upgrades_rows:
         row["review_candidate"] = public_candidate(row["review_candidate"])
