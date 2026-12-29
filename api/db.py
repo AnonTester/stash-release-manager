@@ -611,6 +611,7 @@ class Database:
         self._migrate_release_import_error(conn)
         self._migrate_release_mismatch_found(conn)
         self._migrate_grab_info(conn)
+        self._migrate_upgrade_detail_links(conn)
         self._migrate_release_search_details(conn)
         self._migrate_release_scene_urls(conn)
         self._migrate_release_details(conn)
@@ -1198,6 +1199,22 @@ class Database:
                 conn.execute(f"ALTER TABLE known_release ADD COLUMN {col} TEXT")
         if "release_size" not in cols:
             conn.execute("ALTER TABLE known_release ADD COLUMN release_size INTEGER")
+
+    def _migrate_upgrade_detail_links(self, conn):
+        """v0.297.3: `upgrade_candidate.detail` of a grabbed upgrade held the grab record with the indexer's download link (API key inside), and the
+        list of upgrades sends `detail` to the browser. Rewrites the stored JSON without the link keys; idempotent, anything that is not a JSON
+        object is left as it is."""
+        import json
+        rows = conn.execute("SELECT id, detail FROM upgrade_candidate WHERE detail LIKE '%downloadUrl%' OR detail LIKE '%magnetUrl%'").fetchall()
+        for r in rows:
+            try:
+                d = json.loads(r["detail"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(d, dict):
+                continue
+            d = {k: v for k, v in d.items() if k not in ("downloadUrl", "magnetUrl")}
+            conn.execute("UPDATE upgrade_candidate SET detail = ? WHERE id = ?", (json.dumps(d), r["id"]))
 
     def _migrate_release_mismatch_found(self, conn):
         """`release.mismatch_found` (v0.260.0): JSON {"id", "title", "list"} -- which provider scene a wrongly downloaded file really is (found at the

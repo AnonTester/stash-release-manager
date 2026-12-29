@@ -930,7 +930,18 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         # real live indexer query; 30s since direct indexers are queried
         # in parallel but each can take up to its own 20s timeout.
         path = f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/manual-search"
-        result = _post(sidecar_url, path, {"query": args.get("query", ""), "source": args.get("source")}, timeout=30)
+        # v0.297.3: `timeout` (seconds) is only given by the "Retry with 60 s" button (slow FlareSolverr indexers); the sidecar answers its own short
+        # "Timed out after N s" first, this request waits 10 s longer than the search may take
+        seconds = min(max(float(args.get("timeout") or 30), 10.0), 120.0)
+        body = {"query": args.get("query", ""), "source": args.get("source")}
+        if args.get("timeout"):
+            body["timeout"] = seconds
+        result = _post(sidecar_url, path, body, timeout=seconds + 10)
+        if isinstance(result, dict) and str(result.get("error") or "").startswith("Timed out after"):
+            result["timed_out"] = int(seconds)
+    elif mode == "releases_search_context":
+        # Title, studio, date and performers for the heading of the Manual search window (v0.297.3)
+        result = _get(sidecar_url, f"/releases/{quote(str(args.get('provider')))}/{quote(str(args.get('scene_stashdb_id')))}/search-context", timeout=15)
     elif mode == "releases_last_search":
         path = f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/last-search"
         result = _get(sidecar_url, path, timeout=15)
@@ -1227,6 +1238,8 @@ def _post(sidecar_url, path, data, timeout=30):
     try:
         resp = requests.post(f"{sidecar_url}{path}", json=data, timeout=timeout)
         return resp.json() if resp.ok else {"error": _http_error(resp)}
+    except requests.ReadTimeout:  # (a connect timeout stays 'is the sidecar running?')
+        return {"error": f"Timed out after {timeout:g} s", "timed_out": timeout}  # short (v0.297.3), not the requests text with host and port
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
 

@@ -144,7 +144,7 @@ def list_films(db, statuses=None, q=None, page=1, per_page=40, order="recent"):
     # New movies of a hidden studio are not shown (v0.274.5); nothing is changed, so "Show again" brings them back. Wanted movies stay.
     where.append("NOT (status = 'suggested' AND srw_studio_key(studio_name) IN (SELECT srw_studio_key(name) FROM muted_studio WHERE srw_studio_key(name) != ''))")
     clause = "WHERE " + " AND ".join(where)
-    sql_order = {"recent": "updated_at DESC, id DESC", "title": "title COLLATE NOCASE", "year": "year DESC, title"}.get(order, "id DESC")
+    sql_order = {"recent": "updated_at DESC, id DESC", "title": "title COLLATE NOCASE", "year": "year DESC, title", "id": "id DESC"}.get(order, "id DESC")
     with db.connect() as conn:
         conn.create_function("srw_studio_key", 1, studio_key)
         total = conn.execute(f"SELECT COUNT(*) FROM film_want {clause}", params).fetchone()[0]

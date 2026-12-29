@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.297.0';
+  const PLUGIN_VERSION = '0.298.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -348,14 +348,16 @@
     return url;
   }
 
-  function sceneUrl(provider, sceneStashdbId) {
-    if (provider === 'theporndb') return `https://theporndb.net/scenes/${sceneStashdbId}`;
-    if (provider === 'stashdb') return `https://stashdb.org/scenes/${sceneStashdbId}`;
+  // The provider's own page of a scene / studio / performer (kind = 'scenes' | 'studios' | 'performers').
+  function entityUrl(provider, kind, id) {
+    if (provider === 'theporndb') return `https://theporndb.net/${kind}/${id}`;
+    if (provider === 'stashdb') return `https://stashdb.org/${kind}/${id}`;
     const base = (metadataProviderUrls && metadataProviderUrls[provider]) || '';
     // Provider not known (yet): never build "/scenes/<foreign id>" -- that would open a wrong scene in the LOCAL Stash. '#' goes nowhere.
     if (!base) return '#';
-    return `${base.replace(/\/graphql\/?$/, '')}/scenes/${sceneStashdbId}`;
+    return `${base.replace(/\/graphql\/?$/, '')}/${kind}/${id}`;
   }
+  function sceneUrl(provider, sceneStashdbId) { return entityUrl(provider, 'scenes', sceneStashdbId); }
 
   // Shared release-row building blocks (2026-09-21) -- moved here from
   // releases.js once a THIRD file (stash-release-manager-activity.js)
@@ -1532,7 +1534,7 @@
     all_blocklisted: 'results found, but all of them are on this scene\'s blocklist (or belong to another scene)',
     // 2026-09-28: one download per scene; same scene imported via another provider.
     already_downloading: 'a download for this scene is already running',
-    duplicate_download: 'the same release was already sent to SABnzbd (queue or history) -- not fetched again',
+    duplicate_download: 'the same release is already in the download client (queue or history) -- not fetched again',
     daily_grab_cap: 'the daily grab limit is reached; raise “Maximum grabs per day” in Settings > Search & Quality',
     already_in_library: 'already in the library (via another provider)',
     maybe_in_library: 'probably in the library already (same title, date and studio): not downloaded by itself, Search > Grab takes one anyway',
@@ -2152,8 +2154,9 @@
     const changed = shown !== String(title || '');
     if (!infoUrl) return el('span', { className, textContent: shown || '(unknown)', title: changed ? `As the indexer gave it: ${title}` : '' });
     return el('a', {
-      className, href: infoUrl, target: '_blank', rel: 'noopener noreferrer',
-      title: changed ? `Open on the indexer. As the indexer gave it: ${title}` : 'Open on the indexer', textContent: `${shown || '(unknown)'} ↗`,
+      // the "↗" is drawn by CSS (a.srw-ext-title::after: light, not part of the name); typed into the text it was bold and read as part of the title
+      className: `${className} srw-ext-title`, href: infoUrl, target: '_blank', rel: 'noopener noreferrer',
+      title: changed ? `Open on the indexer. As the indexer gave it: ${title}` : 'Open on the indexer', textContent: shown || '(unknown)',
     });
   }
 
@@ -2220,12 +2223,25 @@
     return namedHeight && namedHeight !== resolution ? `${resolution}p (${namedHeight}p in the name)` : `${resolution}p`;
   }
 
-  function resultChips(c, quality) {
-    const chips = [c.indexer || 'unknown indexer'];
-    if (c.protocol === 'torrent') chips.push(`torrent${c.seeders != null ? ` · ${c.seeders} seeders` : ''}${c.peers != null ? ` · ${c.peers} peers` : ''}`);
-    chips.push(quality, sizeText(c.size), ageWords(c.age));
-    return el('span', { className: 'srw-chips' }, chips.map((t) => el('span', { className: 'srw-chip', textContent: t })));
+  // The swarm of a torrent result by colour (v0.297.3): no seeders = unlikely (red), fewer than 10 = possible (amber), 10 or more = good (green).
+  function swarmClass(seeders) {
+    if (seeders == null || seeders === '') return '';
+    const n = Number(seeders);
+    if (!Number.isFinite(n)) return '';
+    return n <= 0 ? ' srw-chip-swarm-dead' : (n < 10 ? ' srw-chip-swarm-low' : ' srw-chip-swarm-good');
   }
+  function resultChips(c, quality) {
+    const chips = [[c.indexer || 'unknown indexer', '']];
+    if (c.protocol === 'torrent') chips.push([`torrent${c.seeders != null ? ` · ${c.seeders} seeders` : ''}${c.peers != null ? ` · ${c.peers} peers` : ''}`, swarmClass(c.seeders)]);
+    chips.push([quality, ''], [sizeText(c.size), ''], [ageWords(c.age), '']);
+    return el('span', { className: 'srw-chips' }, chips.map(([t, cls]) => el('span', { className: `srw-chip${cls}`, textContent: t })));
+  }
+
+  // What a manual-search result has been through (sidecar: manual_search() `state`), as the pill in front of its name
+  const RESULT_STATE_LABEL = {
+    downloading: 'Downloading now', rejected: 'Rejected before', failed: 'Failed before', dead: 'Given up before',
+    in_client: 'Already in the client', other_scene: 'Another scene\'s release',
+  };
 
   // Search log (2026-09-25, stage 4) -- "Last search" toggles a panel
   // with what the last automatic search sent where and why each result
@@ -2375,7 +2391,7 @@
     const body = el('div', { className: 'modal-body srw-modal-body' }, [node]);
     const dialog = el('div', { className: `modal-dialog ${size} modal-dialog-scrollable modal-dialog-centered`, role: 'document' }, [
       el('div', { className: 'modal-content' }, [
-        el('div', { className: 'modal-header' }, [el('div', { className: 'srw-modal-heading' }, [el('h5', { className: 'modal-title srw-modal-title', textContent: title }), subtitle]), closeBtn]),
+        el('div', { className: 'modal-header' }, [el('div', { className: 'srw-modal-heading' }, [el('h5', { className: 'modal-title srw-modal-title', textContent: typeof title === 'string' ? title : '' }, typeof title === 'string' ? [] : [title]), subtitle]), closeBtn]),
         body,
       ]),
     ]);
@@ -2415,14 +2431,62 @@
 
   // The scene a search modal is about, under its heading: title, then performers, studio and date (v0.238.0) -- the modal covers the row, and these
   // are the words one builds a manual query from.
+  // A length as m:ss (h:mm:ss from an hour on).
+  function clockText(seconds) {
+    const t = Math.round(Number(seconds) || 0);
+    const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+    const two = (n) => String(n).padStart(2, '0');
+    return h ? `${h}:${two(m)}:${two(s)}` : `${m}:${two(s)}`;
+  }
+
+  // The title of the Manual search window (v0.297.7): says whether a NEW scene is searched or an UPGRADE of a file the library already has,
+  // with that file's resolution and, when its length is clearly off the provider's, both lengths. r.upgrade: undefined = not known yet,
+  // null = no upgrade (a new scene), else {height, duration, provider_duration, ...}.
+  function manualSearchHeading(r) {
+    const up = r && r.upgrade;
+    const what = r && r.kind === 'movie' ? 'movie' : 'scene';
+    if (up === undefined) return 'Manual search';
+    if (!up) return `Manual search for new ${what}`;
+    let text = `Manual search for upgrading existing ${up.height ? `${up.height}p ` : ''}${what}`;
+    const cur = Number(up.duration) || 0, prov = Number(up.provider_duration) || 0;
+    if (cur && prov && Math.abs(cur - prov) / prov >= 0.05) text += ` which is ${clockText(cur)} instead of ${clockText(prov)}`;
+    return text;
+  }
+
+  // Under the title of a search window: the scene's title, performers, studio and date. Links: the title goes to the local Stash scene of an
+  // upgrade (the file is in the library) and to the provider's scene page of a new scene; performers and the studio go to this Stash when it
+  // has them, the studio otherwise to the provider's own page. What is not known stays plain text.
   function sceneSubtitle(r) {
-    const people = Array.isArray(r.cast) && r.cast.length ? r.cast.map((p) => p.name)
-      : String(r.cast_names || '').split('|').filter(Boolean);
-    if (!people.length && r.entity_type === 'performer' && r.entity_name) people.push(r.entity_name);
-    const meta = [people.join(', '), r.studio_name, r.scene_date].filter(Boolean).join(' · ');
+    const link = (href, text, hint) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: hint, textContent: text });
+    const people = Array.isArray(r.cast) && r.cast.length ? r.cast
+      : String(r.cast_names || '').split('|').filter(Boolean).map((name) => ({ name, local_id: null }));
+    if (!people.length && r.entity_type === 'performer' && r.entity_name) people.push({ name: r.entity_name, local_id: null });
+    const up = r.upgrade || null;
+    const isFilm = r.kind === 'movie' || String(r.scene_stashdb_id || '').startsWith('film-');
+    const sceneHref = up && up.scene_id ? `/scenes/${up.scene_id}` : (!isFilm && r.provider && r.scene_stashdb_id ? sceneUrl(r.provider, r.scene_stashdb_id) : '#');
+    const titleNode = r.title && sceneHref !== '#'
+      ? link(sceneHref, r.title, up && up.scene_id ? 'Open this scene in your Stash' : `Open this scene on ${providerLabel(r.provider)}`)
+      : null;
+    const parts = [];
+    if (people.length) {
+      const span = el('span', { className: 'srw-modal-sub-people' });
+      people.forEach((x, i) => {
+        if (i) span.appendChild(document.createTextNode(', '));
+        span.appendChild(x.local_id ? link(`/performers/${x.local_id}`, x.name, `Open ${x.name} in your Stash`) : document.createTextNode(x.name));
+      });
+      parts.push(span);
+    }
+    if (r.studio_name) {
+      const studioHref = r.studio_local_id ? `/studios/${r.studio_local_id}` : (r.studio_id && r.provider && !isFilm ? entityUrl(r.provider, 'studios', r.studio_id) : '#');
+      parts.push(studioHref === '#' ? document.createTextNode(r.studio_name)
+        : link(studioHref, r.studio_name, r.studio_local_id ? `Open ${r.studio_name} in your Stash` : `Open ${r.studio_name} on ${providerLabel(r.provider)}`));
+    }
+    if (r.scene_date) parts.push(document.createTextNode(r.scene_date));
+    const meta = parts.length ? el('div', { className: 'srw-modal-sub-meta' }) : null;
+    parts.forEach((n, i) => { if (i) meta.appendChild(document.createTextNode(' · ')); meta.appendChild(n); });
     return el('div', { className: 'srw-modal-sub' }, [
-      el('div', { className: 'srw-modal-sub-title', textContent: r.title || '' }),
-      meta ? el('div', { className: 'srw-modal-sub-meta', textContent: meta }) : null,
+      el('div', { className: 'srw-modal-sub-title' }, titleNode ? [titleNode] : [document.createTextNode(r.title || '')]),
+      meta,
     ]);
   }
 
@@ -2517,21 +2581,28 @@
           ? ` (torrent${c.seeders != null ? `, ${c.seeders} seeders` : ''}${c.peers != null ? `, ${c.peers} peers` : ''})` : '';
         const quality = c.vr ? 'VR' : (c.resolution ? resolutionText(c.resolution, c.named_height) : (c.est_resolution ? `~${c.est_resolution}p (estimated)` : 'unknown quality'));
         const rowStatus = el('span', { className: 'srw-key-status' });
+        const alertBox = el('div', { className: 'srw-result-alert' }, [rowStatus]); // the answer on a line of its own (v0.297.3)
+        const say = (text, kind = '') => { rowStatus.textContent = text; alertBox.className = `srw-result-alert${text ? ' srw-has-alert' : ''}${kind ? ` srw-alert-${kind}` : ''}`; };
         // Grab = this result instead of what is running (a running torrent is removed with its data), same as the Manual search's Grab
         const grab = iconButton('button', 'faDownload', 'Grab', {
           className: 'srw-btn srw-btn-primary', 
           title: 'Download this result now. A torrent that is running for this scene is removed with its data and not used again.',
           onClick: (e) => confirmInline(e.currentTarget, `Download "${cleanReleaseTitle(c.title)}" instead? A running torrent of this scene is removed with its data.`, async () => {
             setBusy(rowStatus, 'searching the indexers again and grabbing...');
+            alertBox.classList.add('srw-has-alert');
             try {
               const result = await runOp('releases_last_search_grab', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, candidate: c });
-              if (result.error) { rowStatus.textContent = ` error: ${result.error}`; notify(`Grab failed: ${r.title || ''}`, result.error, 'error'); return; }
-              if (!result.grab) { rowStatus.textContent = ` not grabbed: ${String(result.result || 'refused').replace(/_/g, ' ')}`; return; }
-              rowStatus.textContent = ' grabbed';
+              if (result.error) { say(` error: ${result.error}`, 'error'); notify(`Grab failed: ${r.title || ''}`, result.error, 'error'); return; }
+              if (!result.grab) {
+                const why = result.reason ? ` — ${result.reason}` : '';
+                say(` not grabbed: ${SEARCH_RESULT_LABEL[result.result] || String(result.result || 'refused').replace(/_/g, ' ')}${why}`, result.result === 'grab_failed' ? 'error' : 'warn');
+                return;
+              }
+              say(' grabbed', 'ok');
               grab.remove(); // grabbed: nothing left to click (a second Grab would start the same download again)
               notify(`Grabbed: ${r.title || ''}`, `${c.title} (${c.indexer || 'indexer'}) -- sent to the download client.`, 'success');
               if (onGrabbed) await onGrabbed();
-            } catch (err) { rowStatus.textContent = ` error: ${err.message}`; }
+            } catch (err) { say(` error: ${err.message}`, 'error'); }
           }),
         });
         return el('div', { className: `srw-manual-search-result srw-result-row srw-verdict-${c.verdict}` }, [
@@ -2546,7 +2617,8 @@
               c.size_note ? el('span', { className: 'srw-review-warning', textContent: 'size?', title: c.size_note }) : null,
             ]),
           ]),
-          el('div', { className: 'srw-result-actions' }, [grab, rowStatus]),
+          el('div', { className: 'srw-result-actions' }, [grab]),
+          alertBox,
         ]);
     }
   }
@@ -2571,12 +2643,33 @@
     const toggleBtn = iconButton('button', ['faPencil', 'faMagnifyingGlass'], 'Manual search', {
       title: 'Manual search: search the indexers yourself with your own query and grab a result',
     });
-    const toggle = panelToggle(toggleBtn, null, 'Manual search', sceneSubtitle(r));
+    const subtitle = sceneSubtitle(r);
+    const titleEl = el('span', { textContent: manualSearchHeading(r) });
+    const toggle = panelToggle(toggleBtn, null, titleEl, subtitle);
     let panel = null;
+    // Some lists hand over a bare row (Queue > Downloading: title only; movies: title + year). Studio, date and performers are fetched once, the
+    // heading is completed in place and the query is prefilled from them as long as the user has not typed (v0.297.3).
+    let fullRow = r;
+    let contextAsked = false;
+    async function completeHeading(input, prefilled) {
+      if (contextAsked) return;
+      contextAsked = true;
+      let ctx = null;
+      try { ctx = await runOp('releases_search_context', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id }); } catch (err) { ctx = null; }
+      if (!ctx || ctx.error) { contextAsked = false; return; }
+      fullRow = { ...r, title: r.title || ctx.title, studio_name: r.studio_name || ctx.studio, studio_id: r.studio_id || ctx.studio_id,
+        studio_local_id: r.studio_local_id || ctx.studio_local_id, scene_date: r.scene_date || ctx.date, kind: ctx.kind,
+        cast_names: r.cast_names || (ctx.performers || []).join('|'), cast: (Array.isArray(r.cast) && r.cast.length ? r.cast : ctx.cast) || [],
+        upgrade: r.upgrade !== undefined ? r.upgrade : (ctx.upgrade || null) };
+      subtitle.replaceChildren(...sceneSubtitle(fullRow).childNodes);
+      titleEl.textContent = manualSearchHeading(fullRow);
+      if (input.isConnected && input.value === prefilled) input.value = manualSearchPrefill(fullRow);
+    }
     toggleBtn.addEventListener('click', () => {
       if (toggle.isOpen) { toggle.close(); panel = null; return; }
 
-      const input = el('input', { type: 'search', className: 'srw-search-input', value: manualSearchPrefill(r) });
+      const prefilled = manualSearchPrefill(fullRow);
+      const input = el('input', { type: 'search', className: 'srw-search-input', value: prefilled });
       let sourceSelect = null;
       if (sources.length > 1) {
         sourceSelect = el('select', { className: 'srw-filter-preset-select' },
@@ -2593,23 +2686,29 @@
         const qualityLabel = quality.source === 'vr' ? 'VR' : (quality.resolution ? resolutionText(quality.resolution, candidate.named_height)
           : (candidate.est_resolution ? `~${candidate.est_resolution}p (estimated)` : 'unknown quality'));
         const rowStatus = el('span', { className: 'srw-key-status' });
+        // The answer of a grab goes on a line of its own under the row (v0.297.3), not into the narrow button column next to the title
+        const alertBox = el('div', { className: 'srw-result-alert' }, [rowStatus]);
+        const say = (text, kind = '') => { rowStatus.textContent = text; alertBox.className = `srw-result-alert${text ? ' srw-has-alert' : ''}${kind ? ` srw-alert-${kind}` : ''}`; };
+        const stateNote = candidate.state_text || candidate.tried || '';
         // One grab button: `grab` = the caller's own grab (null = the default grab of this panel), `ask` = the confirm text
         const grabButton = (label, className, grab, ask, hint, force = false) => el('button', {
           className, textContent: label, title: hint || '',
           onClick: (e) => {
-            confirmInline(e.currentTarget, candidate.tried ? `${ask} (Note: ${candidate.tried}.)` : ask, async () => {
-              rowStatus.textContent = ' starting...';
+            confirmInline(e.currentTarget, stateNote ? `${ask} (Note: ${stateNote}.)` : ask, async () => {
+              say(' starting...');
               try {
                 const result = grab ? await grab(candidate, force) : (opts && opts.grab ? await opts.grab(candidate, force) : await runOp('releases_manual_search_grab', {
                   provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, candidate, force,
                 }));
                 if (result.error) {
-                  rowStatus.textContent = ` error: ${result.error}`;
+                  say(` error: ${result.error}`, 'error');
                   notify(`Grab failed: ${r.title || ''}`, result.error, 'error');
                   return;
                 }
                 if (result.result && !result.grab) { // the sidecar did not send it (e.g. another download of the scene is running)
-                  rowStatus.textContent = ` not grabbed: ${SEARCH_RESULT_LABEL[result.result] || String(result.result).replace(/_/g, ' ')}`;
+                  // the label, then why (the client's own words: "HTTP 429 fetching the torrent file", "qBittorrent already has this torrent") and from which indexer
+                  const why = result.reason ? ` — ${result.reason}${result.result === 'grab_failed' && candidate.indexer ? ` (${candidate.indexer})` : ''}` : '';
+                  say(` not grabbed: ${SEARCH_RESULT_LABEL[result.result] || String(result.result).replace(/_/g, ' ')}${why}`, result.result === 'grab_failed' ? 'error' : 'warn');
                   // v0.260.3: the refusal can be overridden by hand (the same release was in SABnzbd's history / failed / was blocklisted before)
                   if ((result.result === 'duplicate_download' || result.result === 'daily_grab_cap') && !force && (!opts || !opts.grab || opts.forceGrab)) {
                     const cap = result.result === 'daily_grab_cap';
@@ -2620,12 +2719,12 @@
                   }
                   return;
                 }
-                rowStatus.textContent = ' grabbed';
+                say(' grabbed', 'ok');
                 actionsBox.querySelectorAll('button').forEach((btn) => btn.remove()); // grabbed: no Grab button is left to click again
                 notify(`Grabbed: ${r.title || ''}`, `${candidate.title} (${candidate.indexer || 'indexer'}) -- sent to the download client.`, 'success');
                 if (onGrabbed) await onGrabbed();
               } catch (err) {
-                rowStatus.textContent = ` error: ${err.message}`;
+                say(` error: ${err.message}`, 'error');
               }
             });
           },
@@ -2636,33 +2735,48 @@
           opts && opts.grabAsScene ? grabButton('Grab as one scene', 'srw-btn', opts.grabAsScene,
             `Download "${candidate.title}" as ONE SCENE of "${r.title}"? It joins the movie's group; the movie stays on the wishlist for the other parts.`,
             'The file is only a part of the movie: it is added to its group and the movie stays wanted for the other parts') : null,
-          rowStatus,
         ].filter(Boolean));
-        return el('div', { className: 'srw-manual-search-result srw-result-row' }, [
+        const state = candidate.state || (candidate.tried ? 'rejected' : '');
+        return el('div', { className: `srw-manual-search-result srw-result-row${state ? ` srw-state-${state}` : ''}` }, [
           el('div', { className: 'srw-result-main' }, [
-            el('div', { className: 'srw-result-head' }, [releaseTitleNode(candidate.title, candidate.infoUrl)]),
+            el('div', { className: 'srw-result-head' }, [
+              state ? el('span', { className: 'srw-state-pill', textContent: RESULT_STATE_LABEL[state] || state, title: stateNote }) : null,
+              releaseTitleNode(candidate.title, candidate.infoUrl),
+            ]),
             el('div', { className: 'srw-result-facts' }, [
               resultChips(candidate, qualityLabel),
               ageWarning(candidate.age, r.scene_date),
               candidate.size_note ? el('span', { className: 'srw-review-warning', textContent: 'size?', title: candidate.size_note }) : null,
-              candidate.tried ? el('span', { className: 'srw-review-warning', textContent: candidate.tried.startsWith('declined') ? 'declined before' : 'tried before',
-                title: `${candidate.tried} (blocklist of this scene)` }) : null,
+              stateNote && state !== 'downloading' ? el('span', { className: 'srw-state-note', textContent: stateNote }) : null,
             ]),
           ]),
           actionsBox,
+          alertBox,
         ]);
       }
 
-      async function runSearch() {
+      // `timeout` (seconds) only on the retry: slow indexers behind FlareSolverr can need a minute (v0.297.3)
+      async function runSearch(timeout = null) {
         const query = input.value.trim();
         if (!query) return;
-        setBusy(status, 'searching...');
+        setBusy(status, timeout ? `searching (up to ${timeout} s)...` : 'searching...');
         resultsWrap.innerHTML = '';
         try {
           const response = await runOp('releases_manual_search', {
             provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, query,
-            source: sourceSelect ? sourceSelect.value : sources[0],
+            source: sourceSelect ? sourceSelect.value : sources[0], ...(timeout ? { timeout } : {}),
           });
+          if (response.timed_out || /^Timed out after/.test(response.error || '')) {
+            const waited = response.timed_out || timeout || 30;
+            status.textContent = ` Search timed out after ${waited} s. `;
+            if (waited < 60) {
+              status.appendChild(el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Retry with 60 s',
+                title: 'Slow indexers (for example behind FlareSolverr) can need a minute', onClick: () => runSearch(60) }));
+            } else {
+              status.appendChild(el('span', { className: 'srw-hint', textContent: 'A slow indexer is the usual cause: check the indexers in Prowlarr.' }));
+            }
+            return;
+          }
           if (response.error) { status.textContent = ` error: ${response.error}`; return; }
           status.textContent = '';
           const results = response.results || [];
@@ -2679,13 +2793,14 @@
         }
       }
 
-      goBtn.addEventListener('click', runSearch);
+      goBtn.addEventListener('click', () => runSearch());
       input.addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
       panel = el('div', { className: 'srw-manual-search-panel' }, [
-        el('span', {}, [input, sourceSelect, goBtn, status]),
+        el('span', { className: 'srw-manual-search-controls' }, [input, sourceSelect, goBtn, status]),
         resultsWrap,
       ]);
       toggle.open(panel);
+      completeHeading(input, prefilled);
     });
     wrap.appendChild(toggleBtn);
     return wrap;
@@ -3959,7 +4074,7 @@
     el, waitForElement, entityIcon, buildPageHeader,
     watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
-    sceneUrl, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
+    sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
     buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,

@@ -982,6 +982,39 @@ def safe_info_url(url):
     return url
 
 
+# Keys of a stored candidate that carry the indexer's API key (a Prowlarr / Newznab download or magnet link): the sidecar uses them
+# to start the download, the browser never needs them.
+CANDIDATE_PRIVATE_KEYS = ("downloadUrl", "magnetUrl")
+
+
+def public_candidate(candidate):
+    """A stored candidate (review candidate of a scene, upgrade or movie) as the browser may see it: without the download / magnet
+    links and with the details-page link only when it carries no API key. Returns a copy; anything that is not a dict comes back as it is.
+    Accept uses the stored candidate on the server, so nothing the browser shows depends on these links."""
+    if not isinstance(candidate, dict):
+        return candidate
+    out = {k: v for k, v in candidate.items() if k not in CANDIDATE_PRIVATE_KEYS}
+    if "infoUrl" in out:
+        out["infoUrl"] = safe_info_url(out["infoUrl"])
+    return out
+
+
+_KEY_PARAM_RE = re.compile(r"(?i)((?:api[_-]?key|api[_-]?token|passkey|token|link)=)[^&\s\"']+")
+
+
+def mask_keys(value):
+    """`value` (any JSON-like structure, e.g. what a download client reports) with the secret query parameters of every URL in a string
+    (apikey=, api_key=, apitoken=, passkey=, token=, link= -- the indexer's download links carry them) replaced by ***. Host and path stay
+    readable. Returns a copy; numbers, None and other non-strings are untouched."""
+    if isinstance(value, str):
+        return _KEY_PARAM_RE.sub(r"\1***", value)
+    if isinstance(value, dict):
+        return {k: mask_keys(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [mask_keys(v) for v in value]
+    return value
+
+
 def normalize_prowlarr_release(raw):
     """Prowlarr's own `/api/v1/search` shape has NO `quality` object at
     all (confirmed live 2026-09-22, multiple real queries) -- unlike
@@ -2046,6 +2079,65 @@ def _norm_release(name):
     return re.sub(r"[^a-z0-9]+", "", (name or "").lower())
 
 
+def client_holdings(db):
+    """What the download clients already hold, to mark manual-search results the grab would refuse as a duplicate (v0.297.3):
+    (set of torrent info hashes in qBittorrent, {normalized release name: "in the SABnzbd queue" / "in SABnzbd's history (status)"}).
+    Best effort: a client that cannot be asked contributes nothing -- a search is never held up or failed by it."""
+    hashes, names = set(), {}
+    try:
+        row = download_client_repo.pick_for_protocol(db, "torrent")
+        if row is not None and row["type"] == "qbittorrent":
+            client = QbittorrentClient(row["url"], row["username"], row["password"], row["category"], row.get("options"))
+            hashes = {(t.get("hash") or "").lower() for t in client.get_torrents(category="")}
+    except Exception:  # noqa: BLE001
+        logger.warning("indexer_search: client_holdings: qBittorrent could not be asked")
+    try:
+        row = download_client_repo.pick_for_protocol(db, "usenet")
+        if row is not None and row["type"] == "sabnzbd":
+            client = SabnzbdClient(row["url"], row["api_key"])
+            for s in client.get_history(limit=1000):
+                names[_norm_release(s.get("name"))] = f"in SABnzbd's history ({s.get('status')})"
+            for s in client.get_queue():  # the queue wins: it is running now
+                names[_norm_release(s.get("filename"))] = "in the SABnzbd queue"
+    except Exception:  # noqa: BLE001
+        logger.warning("indexer_search: client_holdings: SABnzbd could not be asked")
+    names.pop("", None)
+    return hashes, names
+
+
+def _tried_kind(text):
+    t = str(text or "")
+    if t.startswith("this torrent was given up"):
+        return "dead"
+    if t.startswith("download failed"):
+        return "failed"
+    return "rejected"
+
+
+def annotate_result_states(results, active_hashes=(), active_titles=(), held_hashes=(), held_names=None, taken_titles=()):
+    """Gives every manual-search result `state` + `state_text` (first match wins), so the list can show what has been through before:
+    downloading (this scene's running download), rejected / failed / dead (the result carries `tried`, set by the caller), in_client (the
+    grab would be refused as a duplicate: qBittorrent has the hash, SABnzbd has the name), other_scene (another scene holds this release).
+    Results with none of these get no state. Pure function: the caller gathers the inputs."""
+    held_names = held_names or {}
+    active_keys = {_exact_key(t) for t in active_titles if t}
+    taken = {_review_identity(t) for t in taken_titles if t}
+    for r in results:
+        title = r.get("title")
+        h = release_hash(r)
+        if (h and h in active_hashes) or (active_keys and _exact_key(title) in active_keys):
+            r["state"], r["state_text"] = "downloading", "downloading now"
+        elif r.get("tried"):
+            r["state"], r["state_text"] = _tried_kind(r["tried"]), r["tried"]
+        elif h and h in held_hashes:
+            r["state"], r["state_text"] = "in_client", "qBittorrent already has this torrent"
+        elif r.get("protocol") != "torrent" and _norm_release(title) in held_names:
+            r["state"], r["state_text"] = "in_client", f"already {held_names[_norm_release(title)]}"
+        elif taken and _review_identity(title) in taken:
+            r["state"], r["state_text"] = "other_scene", "this release was grabbed for another scene"
+    return results
+
+
 def _forget_in_sabnzbd(client, title):
     """For a forced grab: removes the finished / failed entries of the same release from SABnzbd's history and Archive, so its own duplicate detection
     ("Duplicate NZB") does not fail the NZB again. Queue entries are never touched. Best-effort."""
@@ -2177,7 +2269,7 @@ def send_to_download_client(db, candidate, warn, force=False):
     if reason:
         logger.warning("indexer_search: not grabbing %r -- %s", candidate.get("title"), reason)
         warn(f"Grab skipped: {reason}")
-        return {"result": RESULT_DUPLICATE_DOWNLOAD}
+        return {"result": RESULT_DUPLICATE_DOWNLOAD, "reason": reason}
     today, used, cap = _grab_budget(db)
     if used >= cap and not force:  # a hand-picked release ("Grab anyway") is still counted, but not refused
         logger.warning("indexer_search: daily grab cap reached (%s/%s) -- not grabbing %r", used, cap, candidate.get("title"))
@@ -2190,8 +2282,21 @@ def send_to_download_client(db, candidate, warn, force=False):
     nzo_id = nzo_ids[0] if nzo_ids else None
     if not nzo_id:
         logger.error("indexer_search: SABnzbd accepted the add but returned no nzo_id for %r", candidate.get("title"))
-        return {"result": RESULT_GRAB_FAILED}
+        return {"result": RESULT_GRAB_FAILED, "reason": "SABnzbd accepted the link but returned no job id"}
     return {"result": RESULT_GRABBED, "client_row": client_row, "nzo_id": nzo_id}
+
+
+def _is_fetch_failure(error):
+    """True when a QbittorrentError is the sidecar's own failed download of the .torrent file (HTTP error / network error), see QbittorrentClient.add()."""
+    return "fetching the torrent file" in str(error)
+
+
+def _magnet_from_hash(candidate):
+    """A magnet link built from the candidate's info hash (no trackers: the peers come from DHT), or None when the hash is not known."""
+    info_hash = release_hash(candidate)
+    if not info_hash:
+        return None
+    return f"magnet:?xt=urn:btih:{info_hash}&dn={quote(str(candidate.get('title') or ''), safe='')}"
 
 
 def _send_to_qbittorrent(db, candidate, client_row, warn, force=False):
@@ -2203,7 +2308,7 @@ def _send_to_qbittorrent(db, candidate, client_row, warn, force=False):
     if reason:
         logger.warning("indexer_search: not grabbing %r -- %s", candidate.get("title"), reason)
         warn(f"Grab skipped: {reason}")
-        return {"result": RESULT_DUPLICATE_DOWNLOAD}
+        return {"result": RESULT_DUPLICATE_DOWNLOAD, "reason": reason}
     today, used, cap = _grab_budget(db)
     if used >= cap and not force:  # a hand-picked release ("Grab anyway") is still counted, but not refused
         logger.warning("indexer_search: daily grab cap reached (%s/%s) -- not grabbing %r", used, cap, candidate.get("title"))
@@ -2211,18 +2316,29 @@ def _send_to_qbittorrent(db, candidate, client_row, warn, force=False):
         return {"result": RESULT_DAILY_CAP}
     url = candidate_url(candidate)
     age = candidate.get("age")
+    recent = age is None or age <= RECENT_DAYS
     try:
-        info_hash = client.add(url, name=candidate.get("title"), recent=age is None or age <= RECENT_DAYS)
+        try:
+            info_hash = client.add(url, name=candidate.get("title"), recent=recent)
+        except QbittorrentError as e:
+            # The indexer's link failed (e.g. Knaben's live proxy of another site answers HTTP 500 / 429): a torrent whose hash is known is added
+            # as a magnet link instead, which needs no indexer. Only for a failed FETCH, not for qBittorrent's own refusals.
+            magnet = _magnet_from_hash(candidate) if _is_fetch_failure(e) and not str(url or "").lower().startswith("magnet:") else None
+            if not magnet:
+                raise
+            logger.warning("indexer_search: the indexer's download of %r failed (%s); adding it as a magnet link", candidate.get("title"), e)
+            info_hash = client.add(magnet, name=candidate.get("title"), recent=recent)
+            warn(f"Added as a magnet link after the indexer's download failed ({e})")
         if candidate.get("seedRatio") is not None or candidate.get("seedTime") is not None:
             client.set_share_limits(info_hash, ratio=candidate.get("seedRatio"), seed_minutes=candidate.get("seedTime"))
     except AlreadyAdded:
         logger.warning("indexer_search: not grabbing %r -- qBittorrent already has this torrent", candidate.get("title"))
         warn("Grab skipped: qBittorrent already has this torrent")
-        return {"result": RESULT_DUPLICATE_DOWNLOAD}
+        return {"result": RESULT_DUPLICATE_DOWNLOAD, "reason": "qBittorrent already has this torrent"}
     except QbittorrentError as e:
         logger.error("indexer_search: qBittorrent grab of %r failed: %s", candidate.get("title"), e)
         warn(f"Grab failed: {e}")
-        return {"result": RESULT_GRAB_FAILED}
+        return {"result": RESULT_GRAB_FAILED, "reason": str(e)}
     _grab_counted(db)
     return {"result": RESULT_GRABBED, "client_row": client_row, "nzo_id": info_hash}
 
@@ -2240,9 +2356,12 @@ def grab_candidate(db, provider, scene_stashdb_id, candidate, replace_job=False,
     removes the old download.
     `force` (v0.260.3): the user's explicit "Grab anyway" -- the daily cap does not refuse it and the duplicate guard no longer refuses a release that was in SABnzbd's history / failed
     before, and the release leaves this scene's blocklist (it is wanted again)."""
-    def _finish(result, grab=None):
+    def _finish(result, grab=None, reason=None):
         release_repo.set_search_result_for_scene(db, provider, scene_stashdb_id, result)
-        return {"result": result, "grab": grab}
+        out = {"result": result, "grab": grab}
+        if reason:
+            out["reason"] = reason  # why the client refused / failed (shown next to the result label)
+        return out
 
     # Last line of defence for every grab path (auto, Search now, accepted
     # review candidate, manual pick, upgrade): one download per scene.
@@ -2255,7 +2374,7 @@ def grab_candidate(db, provider, scene_stashdb_id, candidate, replace_job=False,
         db, candidate, lambda msg: history.scene("warning", "grab", msg, provider, scene_stashdb_id,
                                                  details={"release": candidate.get("title")}), force=force)
     if sent["result"] != RESULT_GRABBED:
-        return _finish(sent["result"])
+        return _finish(sent["result"], reason=sent.get("reason"))
     client_row, nzo_id = sent["client_row"], sent["nzo_id"]
 
     if force and candidate.get("title"):

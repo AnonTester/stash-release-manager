@@ -581,6 +581,13 @@ class StashClient:
                 return False
             time.sleep(poll_interval)
 
+    def scan_jobs_active(self):
+        """True while Stash has a scan job waiting or running (v0.297.1). Stash runs one job at a time, so a scan started a moment ago can
+        sit in the queue behind other jobs for minutes; the import's safety net asks this before queueing another scan of a file Stash
+        does not list yet. One query; the description prefix "Scanning" is how stash_events.py recognises scan jobs too."""
+        queue = self._graphql("{ jobQueue { id status description } }", {})["jobQueue"] or []
+        return any((j.get("description") or "").startswith("Scanning") and j.get("status") in ("RUNNING", "READY") for j in queue)
+
     def wait_for_job(self, job_id, poll_interval=2, timeout=600, on_progress=None):
         """Polls Stash's job queue until the given job id finishes.
         Confirmed live 2026-09-11: a completed job can disappear from

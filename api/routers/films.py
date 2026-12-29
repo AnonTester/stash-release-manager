@@ -31,6 +31,18 @@ _run_feed = None  # main.py's run_film_feed (the manual "Run scan now" of the Mo
 _library = None  # main.py's "already in the library" tools (stage D): {check(), apply(ids, only_clear, force), keep(id)}
 _whisparr = None  # main.py's Whisparr bookkeeping of the movies: {kick(), start(dry_run), status()}
 
+
+def _public_film(row):
+    """A movie row for the browser: its stored review candidate without the download / magnet links (they carry the indexer's API key;
+    Accept uses the candidate stored on the server)."""
+    if not isinstance(row, dict) or not row.get("review_candidate"):
+        return row
+    return {**row, "review_candidate": indexer_search.public_candidate(row["review_candidate"])}
+
+
+# The candidate of the last rejection per movie, so that Undo can bring it back WITH its links (in memory, like releases._rejected_candidates).
+_rejected_candidates = {}
+
 def _kick_whisparr(film_ids=()):
     """Movies went onto the wishlist: tell Whisparr about them in the background (per preset, see film_whisparr.py). Never blocks or fails the request."""
     try:
@@ -64,6 +76,7 @@ def _movie_fields(rec):
 def list_films(statuses: str = "", q: str = "", page: int = 1, per_page: int = 40, order: str = "recent"):
     wanted = [s for s in statuses.split(",") if s in STATUSES]
     out = film_repo.list_films(_db, wanted or None, q or None, page, per_page, order)
+    out["rows"] = [_public_film(f) for f in out["rows"]]
     for f in out["rows"]:  # mode B: how far are the scenes
         if f.get("mode") == "scenes" and f.get("scene_ids"):
             have = 0
@@ -80,17 +93,18 @@ def activity():
     comes with /releases/download-progress under the key "film:<id>"."""
     rows = film_repo.list_films(_db, ["grabbed", "import_failed"], per_page=0)["rows"]
     # wanted movies the automatic search has something to say about: a candidate to decide on (Needs review) or "nothing usable" (Stuck)
-    rows += [f for f in film_repo.list_films(_db, ["wanted"], per_page=0)["rows"]
+    # by id (not by the last change): a search must not move a movie in the Needs review / Stuck lists
+    rows += [f for f in film_repo.list_films(_db, ["wanted"], per_page=0, order="id")["rows"]
              if f.get("review_candidate") or f.get("last_search_result") in ("no_match", "rejected", "error")]
     # owned movies below the quality profile with a better release waiting for a decision (Needs review > Upgrade)
-    rows += [f for f in film_repo.list_films(_db, ["imported"], per_page=0)["rows"] if f.get("upgrade_wanted") and f.get("review_candidate")]
+    rows += [f for f in film_repo.list_films(_db, ["imported"], per_page=0, order="id")["rows"] if f.get("upgrade_wanted") and f.get("review_candidate")]
     out = []
     for f in rows:
         mode = f.get("mode") or "file"
         item = {"id": f["id"], "title": f["title"], "year": f.get("year"), "status": f["status"], "mode": mode,
                 "import_error": f.get("import_error"), "stash_group_id": f.get("stash_group_id"), "source": f.get("source"), "key": f"film:{f['id']}",
                 "image_url": f.get("image_url"), "studio_name": f.get("studio_name"), "release_date": f.get("release_date"),
-                "review_candidate": f.get("review_candidate"), "last_search_at": f.get("last_search_at"),
+                "review_candidate": indexer_search.public_candidate(f.get("review_candidate")), "last_search_at": f.get("last_search_at"),
                 "last_search_result": f.get("last_search_result"), "parts_imported": f.get("parts_imported") or 0,
                 "upgrade": bool(f.get("upgrade_wanted") or f.get("upgrading")), "owned_height": f.get("owned_height")}
         if mode == "scenes":
@@ -214,7 +228,7 @@ def add_film(body: AddBody):
     _kick_whisparr([film_id])
     if created:
         history.event("info", "movies", f"Movie on the wishlist: {fields['title']}")
-    return {"ok": True, "id": film_id, "created": created, "film": film_repo.get(_db, film_id)}
+    return {"ok": True, "id": film_id, "created": created, "film": _public_film(film_repo.get(_db, film_id))}
 
 
 class StatusBody(BaseModel):
@@ -305,7 +319,7 @@ def link_movie(film_id: int, body: LinkBody):
     if other and other != film_id:
         raise HTTPException(409, "this ThePornDB movie is already on the movie wishlist")
     film_repo.update(_db, film_id, **fields, match_class="linked")
-    return {"ok": True, "film": film_repo.get(_db, film_id)}
+    return {"ok": True, "film": _public_film(film_repo.get(_db, film_id))}
 
 
 _GRAB_MESSAGES = {
@@ -332,7 +346,13 @@ def _grab_film(film, candidate, as_scene=False):
     sent = indexer_search.send_to_download_client(
         _db, candidate, lambda msg: history.event("warning", "movies", f"{film['title']}: {msg}", details={"release": candidate.get("title")}))
     if sent["result"] != indexer_search.RESULT_GRABBED:
-        raise HTTPException(400, indexer_search.grab_cap_text(_db) if sent["result"] == indexer_search.RESULT_DAILY_CAP else _GRAB_MESSAGES.get(sent["result"], sent["result"]))
+        text = indexer_search.grab_cap_text(_db) if sent["result"] == indexer_search.RESULT_DAILY_CAP else _GRAB_MESSAGES.get(sent["result"], sent["result"])
+        reason = sent.get("reason")
+        if reason and sent["result"] == indexer_search.RESULT_GRAB_FAILED:
+            text = f"grab failed: {reason}"
+        elif reason and sent["result"] == indexer_search.RESULT_DUPLICATE_DOWNLOAD:
+            text = f"{text} ({reason})"
+        raise HTTPException(400, text)
     film_repo.update(_db, film_id, status="grabbed", download_client_id=sent["client_row"]["id"], download_job_id=sent["nzo_id"],
                      grabbed_title=candidate.get("title"), grabbed_at=film_repo.now(), last_search_result="grabbed", import_error=None,
                      review_candidate=None, as_scene=1 if as_scene else 0, upgrading=1 if upgrade else 0)
@@ -408,9 +428,11 @@ def search_now(film_id: int):
     if upgrade:
         out = film_search.search_upgrade(_db, film, source, _get_stash_client(), film_import.min_film_resolution(_db))
         out["judged"] = out.get("judged", [])[:15]
+        out["candidate"] = indexer_search.public_candidate(out.get("candidate"))
         return out
     out = film_search.search_film(_db, film, source)
     out["judged"] = out.get("judged", [])[:15]
+    out["candidate"] = indexer_search.public_candidate(out.get("candidate"))
     return out
 
 
@@ -483,7 +505,8 @@ def review_reject(film_id: int):
     film_repo.update(_db, film_id, review_candidate=None, last_search_result="rejected",
                      rejected_titles=[*film.get("rejected_titles", []), cand.get("title")])
     history.event("info", "movies", f"{film['title']}: rejected {cand.get('title')}")
-    return {"ok": True, "previous": cand}
+    _rejected_candidates[film_id] = cand  # with its links, for the Undo
+    return {"ok": True, "previous": indexer_search.public_candidate(cand)}
 
 
 @router.post("/{film_id}/review-restore")
@@ -493,6 +516,9 @@ def review_restore(film_id: int, body: dict):
     cand = (body or {}).get("candidate") or {}
     if not film or not cand.get("title"):
         raise HTTPException(404, "movie or candidate not found")
+    kept = _rejected_candidates.get(film_id)
+    if kept and kept.get("title") == cand.get("title"):
+        cand = kept  # the browser only got the candidate without its links
     film_repo.update(_db, film_id, review_candidate=cand, last_search_result="needs_review",
                      rejected_titles=[t for t in film.get("rejected_titles", []) if t != cand.get("title")])
     return {"ok": True}
@@ -720,7 +746,7 @@ def _group_film(group_id, info):
 @router.get("/group/{group_id}")
 def group_page_info(group_id: str):
     """For the tab on a Stash group page: the group (any size) and the Movies wishlist row that belongs to it, if there is one."""
-    return {"group": _group(group_id), "movie": film_repo.find_by_group(_db, group_id)}
+    return {"group": _group(group_id), "movie": _public_film(film_repo.find_by_group(_db, group_id))}
 
 
 _group_series = {}  # group id -> (time, {tpdb id -> record}); "Add" uses the lookup of this page visit
@@ -795,7 +821,7 @@ def group_want(group_id: str):
     info = _group(group_id)
     row = _group_film(group_id, info)
     history.event("info", "movies", f"Group {group_id} ({info['name']}) is on the Movies wishlist")
-    return {"ok": True, "movie": row}
+    return {"ok": True, "movie": _public_film(row)}
 
 
 @router.post("/group/{group_id}/use-scenes")
@@ -817,7 +843,7 @@ def group_use_scenes(group_id: str):
     film_repo.update(_db, row["id"], mode="scenes", status="grabbed", scene_ids=[{"id": c["id"], "k": c["k"]} for c in missing],
                      grabbed_title=f"{len(missing)} StashDB scene(s) on the scene wishlist", import_error=None)
     history.event("info", "movies", f"Group {group_id}: {len(missing)} missing StashDB scene(s) put on the scene wishlist ({len(added)} new)")
-    return {"ok": True, "scenes": len(missing), "new": len(added), "movie": film_repo.get(_db, row["id"])}
+    return {"ok": True, "scenes": len(missing), "new": len(added), "movie": _public_film(film_repo.get(_db, row["id"]))}
 
 
 @router.get("/groups")
@@ -1031,7 +1057,7 @@ def use_candidate(film_id: int, body: CandidateBody):
     if other and other != film_id:
         raise HTTPException(409, "this ThePornDB movie is already on the movie wishlist")
     film_repo.update(_db, film_id, **_movie_fields(record), match_class="linked", note=None)
-    return {"ok": True, "movie": film_repo.get(_db, film_id)}
+    return {"ok": True, "movie": _public_film(film_repo.get(_db, film_id))}
 
 
 class BulkStatusBody(BaseModel):

@@ -1489,6 +1489,9 @@
           if (candidate) {
             const sizeGb = window.SRW.sizeText(candidate.size);
             const reviewStatus = el('span', { className: 'srw-key-status' });
+            // While a decision is on its way both buttons are hidden and disabled (v0.297.6): a second click could send the opposite decision.
+            const decisionBtns = [];
+            const lockDecision = (busy) => decisionBtns.forEach((b) => { b.disabled = busy; b.classList.toggle('srw-decision-busy', busy); });
             const reviewBox = el('div', { className: 'srw-review-candidate' }, [
               el('span', {
                 className: 'srw-review-candidate-title',
@@ -1504,7 +1507,7 @@
                 textContent: `${candidate.indexer || 'unknown indexer'} — ${sizeGb} — ${window.SRW.ageWords(candidate.age)}`,
               }),
               window.SRW.ageWarning(candidate.age, r.scene_date),
-              el('button', {
+              (decisionBtns[0] = el('button', {
                 className: 'srw-btn srw-btn-primary',
                 textContent: 'Load it',
                 onClick: (e) => {
@@ -1512,12 +1515,14 @@
                   window.SRW.confirmInline(btn,
                     `Download "${candidate.title}" for "${r.title}" even though it wasn't an automatic match?`,
                     async () => {
+                      lockDecision(true);
                       reviewStatus.textContent = ' starting...';
                       try {
                         const result = await window.SRW.runOp('releases_review_candidate_accept', {
                           provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
                         });
                         if (result.error) {
+                          lockDecision(false);
                           reviewStatus.textContent = ` error: ${result.error}`;
                           window.SRW.notify(`Loading failed: ${r.title || ''}`, result.error, 'error');
                           return;
@@ -1525,23 +1530,24 @@
                         window.SRW.notify(`Grabbed: ${r.title || ''}`, `${candidate.title} -- sent to the download client.`, 'success');
                         await renderCurrentView(container);
                       } catch (err) {
+                        lockDecision(false);
                         reviewStatus.textContent = ` error: ${err.message}`;
                       }
                     },
                   );
                 },
-              }),
-              el('button', {
+              })),
+              (decisionBtns[1] = el('button', {
                 className: 'srw-btn',
                 textContent: 'Not this one',
                 onClick: async (e) => {
-                  e.target.disabled = true;
-                  reviewStatus.textContent = ' ...';
+                  lockDecision(true);
+                  reviewStatus.textContent = ' rejecting...';
                   try {
                     const result = await window.SRW.runOp('releases_review_candidate_reject', {
                       provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
                     });
-                    if (result.error) { reviewStatus.textContent = ` error: ${result.error}`; e.target.disabled = false; return; }
+                    if (result.error) { reviewStatus.textContent = ` error: ${result.error}`; lockDecision(false); return; }
                     window.SRW.dismissedNotice(`Rejected: ${window.SRW.cleanReleaseTitle ? window.SRW.cleanReleaseTitle(candidate.title) : candidate.title}`,
                       'Blocklisted for this scene.',
                       () => window.SRW.runOp('releases_review_candidate_restore', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id }),
@@ -1549,10 +1555,10 @@
                     await renderReleaseList(container);
                   } catch (err) {
                     reviewStatus.textContent = ` error: ${err.message}`;
-                    e.target.disabled = false;
+                    lockDecision(false);
                   }
                 },
-              }),
+              })),
               reviewStatus,
             ]);
             li.push(reviewBox);

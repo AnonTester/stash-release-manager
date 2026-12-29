@@ -6,6 +6,44 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.298.0
+- Includes AnonTester's 0.297.1 - 0.297.8, listed below. Thank you!
+- Rebuild the sidecar container and reload the plugin. A database clean-up runs at the first start: make a backup first.
+
+## 0.297.8 (by AnonTester)
+- **The Manual search window says what it is for.** Its title reads "Manual search for new scene" (or "new movie"), or, when the scene is an upgrade of a file the library already has, "Manual search for upgrading existing 480p scene" -- with " which is 28:12 instead of 31:40" added when the file's length is 5% or more off the provider's. The title, performers and studio under it are links: the title goes to the scene in your Stash for an upgrade and to the provider's scene page for a new scene; performers and the studio go to your Stash when it has them (the studio otherwise to the provider's page).
+- The sidecar's `search-context` answer carries the linked performers, the studio's ids and the upgrade facts for this.
+
+## 0.297.7 (by AnonTester)
+- **Manual search: room around the Go button.** The search box, the source list, Go and the status text (spinner, "timed out") sat directly against each other; Go touched the box and the spinner. They are one line with a gap now, and wrap on a narrow window.
+
+## 0.297.6 (by AnonTester)
+- **While a decision on a possible match is on its way, no decision button is left to click.** In Queue > Review, after confirming Reject (or Accept), the other buttons stayed visible and enabled next to the "rejecting..." text, so a second click could send the opposite decision. Now Accept / Reject / Accept as one scene are hidden and disabled and only the status text is shown; they come back only if the action fails. The same on the Releases page ("Load it" / "Not this one").
+
+## 0.297.5 (by AnonTester)
+- **The list of upgrades no longer sends the possible match's download link to the browser.** `GET /maintenance/upgrades` (and the single-row answer) returned each upgrade's stored possible match with its download and magnet links, which carry the indexer's API key. They are left out now (Accept uses the stored candidate on the sidecar). 0.297.3 had closed the other places; a scan of every GET endpoint after the deploy found this one.
+
+## 0.297.4 (by AnonTester)
+- **One arrow behind a release name that opens the indexer.** The release name of a possible match, a search result or a Last search row had an arrow typed into its text (bold, like the name) and the page added its own light arrow behind it, so it looked as if the arrow belonged to the title. The text arrow is gone; one light arrow is drawn by the page.
+
+## 0.297.3 (by AnonTester)
+- **Manual search shows what a result has been through.** A result that is this scene's running download, was rejected or failed before, was given up as a dead torrent, is already in the download client (the grab would be refused as a duplicate), or is held by another scene gets a pill in front of its name and a tint on the row, with the reason next to it.
+- **The peer block is coloured:** 0 seeders red (unlikely), under 10 amber (possible), 10 or more green. Also on the Last search results.
+- **The answer of a grab has its own line** under the result instead of being squeezed into the button column next to the title. "Grab anyway" sits in that line.
+- **The window heading shows studio, performers and date** for every manual search, also from Queue > Downloading and for movies, which only passed a title before. The query is prefilled from them while it has not been edited.
+- **A slow search gives a short answer:** "Search timed out after 30 s." with a "Retry with 60 s" button (for slow indexers behind FlareSolverr), instead of the connection error text with host and port.
+- **A refused or failed grab says why**, in the client's own words and with the indexer ("grab failed: HTTP 429 fetching the torrent file (Knaben)"). A torrent whose file the indexer's link could not deliver (a result Knaben relays from another site) is now added as a magnet link from its hash, when the hash is known, instead of failing.
+- **The indexer's key no longer reaches the browser through two more routes:** SABnzbd's history and queue (shown on the connection page) are passed on with the key and link parameters of every URL masked, and the grab record of an upgrade no longer stores the download link (rows written before are cleaned once).
+
+## 0.297.2 (by AnonTester)
+- **The indexer's key no longer reaches the browser with a possible match.** The Needs review lists (scenes, upgrades and movies) took the download link out of each candidate but left the magnet link, and the movie lists, the movie search answer and the movie Reject answer sent both. For Prowlarr results those links contain the indexer's API key. Both links now stay on the sidecar (Accept uses the stored candidate); the browser gets the title, indexer, size, age, seeders and the details link. Undo of a movie Reject restores the candidate with its links from the sidecar's memory.
+- **Queue > Review keeps its order and only changes what changed.** The list was sorted by the time of the last search, so every search moved a scene to the top, and the page treated any change of the answer as a reason to draw the whole list again. It is now sorted by the rows' internal ids, and a refresh adds, removes or redraws only the rows whose visible content (scene, candidate, size, seeders, age) changed. A refresh with nothing new touches nothing.
+
+## 0.297.1 (by AnonTester)
+- **No second scan for a file whose first scan is still waiting.** After an import moves a file into the library, Stash scans it; Stash runs one job at a time, so that scan can wait in its queue. The safety net for a "lost" scan could not tell that from a lost scan and queued another scan of the same file, which ran for a few milliseconds right after the first. Stash tells its open pages once per finished scan, so every page got two updates within milliseconds (one is harmless, two in a row made an unrelated Stash plugin's pages freeze and fill the memory of the browser). The safety net now first asks Stash's job queue whether a scan is waiting or running and leaves the file alone for up to an hour while one is.
+- **A file that another plugin moved is followed.** A rename plugin moves a file the moment its scene is created; the safety net looked for the file at its old path and could only conclude that Stash did not know it. It now follows the file by its Stash file id (as already done for a failed import) and verifies it at the new place.
+- **A file Stash never lists is reported.** If Stash still does not list a moved file after two scans, the Queue's "verifying" line says so (library path, exclusion settings, another plugin) and History gets a warning, instead of the file waiting silently for ever.
+
 ## 0.296.0 - 0.297.0
 - **Films under Review:** a film folder names the film when the file name does not (list, ThePornDB search, Group name); folder name and file name can both be searched; a search without a result is repeated without "... Edition".
 - ThePornDB movie hits show the cover; cover and title open the movie page.

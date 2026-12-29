@@ -15,6 +15,7 @@ explicitly spawns its own `threading.Thread` and returns immediately;
 `/library-check/status` reads the run row's live progress from the DB,
 pollable independently the whole time."""
 import json
+from indexer_search import public_candidate
 import renamer_check
 import logging
 import threading
@@ -94,10 +95,24 @@ def _add_scene_info(candidates):
         c["studio_name"], c["scene_date"] = info.get((c.get("provider"), c.get("provider_scene_id")), (None, None))
 
 
+def _public_upgrade(cand):
+    """An upgrade row for the browser: its stored review candidate (a JSON string in the table) without the download / magnet links, which carry
+    the indexer's API key. Accept uses the candidate stored on the server."""
+    raw = cand.get("review_candidate")
+    if not raw:
+        return cand
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return {**cand, "review_candidate": None}
+    clean = public_candidate(parsed)
+    return {**cand, "review_candidate": json.dumps(clean) if isinstance(raw, str) else clean}
+
+
 @router.get("/upgrades")
 def upgrades_list():
     from routers.settings import get_setting_value
-    candidates = upgrades.list_candidates(_db, ("wanted", "grabbed", "review", "done", "dismissed", "wishlist", "check"))
+    candidates = [_public_upgrade(c) for c in upgrades.list_candidates(_db, ("wanted", "grabbed", "review", "done", "dismissed", "wishlist", "check"))]
     _add_scene_info(candidates)
     return {
         "candidates": candidates,
@@ -117,6 +132,7 @@ def upgrades_get(cand_id: int):
     cand = upgrades.get_candidate(_db, cand_id)
     if not cand:
         return {"not_found": True}
+    cand = _public_upgrade(cand)
     _add_scene_info([cand])
     return {"candidate": cand}
 

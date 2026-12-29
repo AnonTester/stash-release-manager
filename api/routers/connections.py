@@ -8,6 +8,8 @@ page at any time, so a stale cached client would give a misleading
 result right after a save."""
 from fastapi import APIRouter
 
+from indexer_search import mask_keys
+
 router = APIRouter(prefix="/connections", tags=["connections"])
 
 _factories = None
@@ -68,9 +70,10 @@ def sabnzbd_history(search: str = None, limit: int = 50):
     2026-09-19 for the Milestone 2 cutover investigation (see
     sabnzbd_client.py's module docstring). `storage` on each returned
     entry is the actual final path SABnzbd wrote the completed job to."""
-    return _factories["sabnzbd"]().get_history(search=search, limit=limit)
+    # an entry's url / stage log carries the indexer's download link, with its API key: the key never goes to the browser
+    return mask_keys(_factories["sabnzbd"]().get_history(search=search, limit=limit))
 
 
 @router.get("/sabnzbd/queue")
 def sabnzbd_queue():
-    return _factories["sabnzbd"]().get_queue()
+    return mask_keys(_factories["sabnzbd"]().get_queue())

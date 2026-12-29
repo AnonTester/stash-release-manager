@@ -4712,7 +4712,9 @@
         window.SRW.getSearchCapabilities().then((caps) => {
           const sources = (caps && caps.manual_sources) || [];
           if (!sources.length) return;
-          const asRelease = { provider: c.provider, scene_stashdb_id: c.provider_scene_id, title: c.scene_title, studio_name: c.studio_name, scene_date: c.scene_date };
+          const asRelease = { provider: c.provider, scene_stashdb_id: c.provider_scene_id, title: c.scene_title, studio_name: c.studio_name, scene_date: c.scene_date,
+            // the file the library has now: the window says "upgrading existing 480p scene" and, when its length is off, both lengths (v0.297.7)
+            upgrade: { scene_id: c.scene_id, width: c.cur_width, height: c.cur_height, duration: c.cur_duration, provider_duration: c.provider_duration, is_vr: !!c.is_vr } };
           searchSlot.appendChild(window.SRW.buildManualSearch(asRelease, sources, caps.backend, () => refreshOne(c.id), {
             grab: (candidate) => window.SRW.runOp('upgrades_manual_grab', { id: c.id, candidate }),
           }));

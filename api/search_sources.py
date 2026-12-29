@@ -48,8 +48,8 @@ class ProwlarrSource:
     def __init__(self, client):
         self.client = client
 
-    def search(self, query):
-        raw = category_filter.drop_excluded(self.client.search(query), _excluded_categories())
+    def search(self, query, timeout=None):
+        raw = category_filter.drop_excluded(self.client.search(query, **({"timeout": timeout} if timeout else {})), _excluded_categories())
         return usable_protocols_only([normalize_prowlarr_release(r) for r in raw])
 
     def indexer_priorities(self):
@@ -95,8 +95,8 @@ class IndexersSource:
     def __init__(self, rows):
         self.rows = rows
 
-    def _search_one(self, row, query):
-        client = NewznabClient(row["url"], row["api_key"], row["api_path"])
+    def _search_one(self, row, query, timeout=None):
+        client = NewznabClient(row["url"], row["api_key"], row["api_path"], **({"timeout": timeout} if timeout else {}))
         torrent = row.get("type") == "torznab"
         items = category_filter.drop_excluded(client.search(query, row["categories"] or "6000"), _excluded_categories())
         if torrent:  # *arr "Minimum Seeders": fewer are dropped; the indexer's seed goals travel with the result
@@ -106,10 +106,10 @@ class IndexersSource:
             **({"seedRatio": row.get("seed_ratio"), "seedTime": row.get("seed_time")} if torrent else {}),
         }) for item in items]
 
-    def search(self, query):
+    def search(self, query, timeout=None):
         results, errors = [], []
         with ThreadPoolExecutor(max_workers=min(8, len(self.rows)) or 1) as pool:
-            futures = [(row, pool.submit(self._search_one, row, query)) for row in self.rows]
+            futures = [(row, pool.submit(self._search_one, row, query, timeout)) for row in self.rows]
             for row, future in futures:
                 try:
                     results.extend(future.result())

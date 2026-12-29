@@ -44,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 import quality_profile_repo
 import release_repo
 import vr_check
-from indexer_search import candidate_url, search_and_grab, vr_height
+from indexer_search import candidate_url, public_candidate, search_and_grab, vr_height
 
 logger = logging.getLogger(__name__)
 
@@ -499,7 +499,7 @@ def search_one(db, cand_id, get_provider_client, search_source, quality_profile,
         _undo_release_rows(db, cand, previous)
     set_candidate(db, cand_id, last_search_at=_now(), last_search_result=result.get("result"),
                   status="grabbed" if grabbed else cand["status"],
-                  detail=json.dumps(result.get("grab")) if grabbed else cand.get("detail"))
+                  detail=json.dumps(public_candidate(result.get("grab"))) if grabbed else cand.get("detail"))
     return result
 
 
@@ -574,7 +574,7 @@ def _grab_picked(db, cand, get_provider_client, picked, category, message):
     result = grab_candidate(db, cand["provider"], cand["provider_scene_id"], picked)
     if result.get("grab"):
         set_candidate(db, cand["id"], status="grabbed", review_candidate=None, last_search_at=_now(),
-                      last_search_result=result.get("result"), detail=json.dumps(result["grab"]))
+                      last_search_result=result.get("result"), detail=json.dumps(public_candidate(result["grab"])))
     else:
         _undo_release_rows(db, cand, previous)
     return result

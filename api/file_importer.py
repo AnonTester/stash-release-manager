@@ -1115,7 +1115,7 @@ GONE_FROM_STASH = ("Stash no longer lists the downloaded file where it was put, 
                    "(removed in Stash, or moved before it was ever recorded): use \"Check again\" -- or discard the download")
 
 
-def heal_pending_path(db, stash_client, row):
+def heal_pending_path(db, stash_client, row, what="the failed import"):
     """`row` with `pending_import_path` as the file is in Stash NOW (v0.285.0). The path is recorded at the import; a rename plugin (renamerOnUpdate)
     moves the file the moment the scene is saved -- also when the user edits the scene in Stash to check the download -- and every action on the
     failed import then looked for a file that was no longer there. The Stash file id does not change: it is recorded the first time the file is
@@ -1133,7 +1133,7 @@ def heal_pending_path(db, stash_client, row):
                 file = hit["file"]
         if file is not None and file.get("id") and (file["path"] != path or str(file["id"]) != str(file_id)):
             if file["path"] != path:
-                history.scene("info", "import", "The file of the failed import was moved by another plugin; followed it by its Stash file id",
+                history.scene("info", "import", f"The file of {what} was moved by another plugin; followed it by its Stash file id",
                               row["provider"], row["scene_stashdb_id"], details={"was": path, "now": file["path"]})
             release_repo.set_pending_import_file(db, row["provider"], row["scene_stashdb_id"], file["path"], file["id"])
             row = {**row, "pending_import_path": file["path"], "pending_import_file_id": str(file["id"])}
@@ -1852,6 +1852,8 @@ def retry_pending_verifications(db, stash_client, stashdb_client, get_provider_c
     Returns {"checked", "imported": [...], "import_failed": [...]},
     same shape run_file_import() merges its own result with."""
     imported, failed, unscanned = [], [], []
+    unscanned_rows = {}
+    scan_busy = None  # asked once per run, and only when a file needs it
     pending = release_repo.list_pending_sidecar_verifications(db)
     for release in pending:
         stash_id = release["scene_stashdb_id"]
@@ -1871,28 +1873,81 @@ def retry_pending_verifications(db, stash_client, stashdb_client, get_provider_c
             logger.exception("retry_pending_verifications: verification failed for scene %s", stash_id)
             continue
         if result is None:
-            # Still not ready -- pending_import_path stays set, retried again next run. If Stash does not know the file at all, its scan
-            # job was lost (Stash restarted between the move and the scan, 2026-11-07): collect the path for ONE new scan below.
+            # Still not ready -- pending_import_path stays set, retried again next run. If Stash does not list the file at that path, it is
+            # (1) moved by another plugin (a rename plugin acts the moment the scene exists): followed by its Stash file id, or
+            # (2) still waiting for its scan in Stash's one-job-at-a-time queue: nothing to do, or
+            # (3) lost (Stash restarted between the move and the scan, 2026-11-07): collect the path for ONE new scan below.
             try:
-                if stash_client.find_scene_by_path(path) is None:
-                    unscanned.append(path)
+                result, path_now = _look_for_moved_file(db, stash_client, stashdb_client, get_provider_client, release, path)
+                if result is not None:
+                    _rescan_count.pop(path, None)
+                    (imported if result["status"] == "imported" else failed).append(result)
+                    continue
+                if stash_client.find_scene_by_path(path_now) is None:
+                    if scan_busy is None:
+                        scan_busy = _scan_queue_busy(stash_client)
+                    if not _scan_still_expected(release, scan_busy):
+                        unscanned.append(path_now)
+                        unscanned_rows[path_now] = release
             except Exception:
                 logger.exception("retry_pending_verifications: Stash lookup failed for %s", path)
             continue
+        _rescan_count.pop(path, None)
         (imported if result["status"] == "imported" else failed).append(result)
 
-    _rescan_unknown(stash_client, unscanned)
+    _rescan_unknown(stash_client, unscanned, unscanned_rows)
     return {"checked": len(pending), "imported": imported, "import_failed": failed}
 
 
+SCAN_WAIT_MAX = 60 * 60  # seconds a file may wait for a scan that Stash's queue still shows before one more is asked for (a stuck queue, a lost scan)
+MAX_RESCANS = 2  # scans asked for a file Stash never lists; then the Queue says so instead of asking again
+
+
+def _scan_queue_busy(stash_client):
+    """Is a Stash scan job waiting or running? False when Stash cannot be asked (then the safety net acts as it did before v0.297.1)."""
+    try:
+        return bool(stash_client.scan_jobs_active())
+    except Exception:
+        logger.exception("retry_pending_verifications: could not read Stash's job queue")
+        return False
+
+
+def _scan_still_expected(release, scan_busy):
+    """A scan job is in Stash's queue and the file has not waited an hour: its own scan is most likely one of them. A second scan of the
+    same file only ran for milliseconds after the first and made Stash tell its pages twice within a few ms (v0.297.1)."""
+    waited = time.time() - (release.get("pending_import_at") or time.time())
+    return bool(scan_busy) and waited < SCAN_WAIT_MAX
+
+
+def _look_for_moved_file(db, stash_client, stashdb_client, get_provider_client, release, path):
+    """(result, path now) for a pending file that another plugin may have moved after the scene was created: it is followed by its Stash file id
+    as for a failed import, and verified at the new path. `result` is the verification outcome (None when not decided yet or when the file
+    is where it was put); `path now` is where Stash has the file."""
+    healed = heal_pending_path(db, stash_client, release, what="the import")
+    new_path = healed.get("pending_import_path") or path
+    if new_path == path:
+        return None, path
+    provider = release["provider"]
+    with _finalize_lock:
+        return _finalize_verification(db, stash_client, _provider_client(provider, stashdb_client, get_provider_client),
+                                      provider, release["scene_stashdb_id"], new_path), new_path
+
+
 _rescan_last = {}  # path -> time of the last re-scan request (memory; a restart allows one extra scan, harmless)
+_rescan_count = {}  # path -> scans asked for it by this safety net (memory)
 _RESCAN_MIN_SECONDS = 20 * 60  # a scan of a busy Stash queue can take a while: do not stack scan jobs on top of each other
 
 
-def _rescan_unknown(stash_client, paths):
-    """One Stash scan job for the moved files Stash has not picked up (lost scan job), at most once per path and 20 minutes."""
+def _rescan_unknown(stash_client, paths, rows=None):
+    """One Stash scan job for the moved files Stash has not picked up (lost scan job), at most once per path and 20 minutes. A file that Stash
+    still does not list after MAX_RESCANS scans is reported (the download's "verifying" line in the Queue, and History) and left alone."""
     now = time.time()
-    due = [p for p in paths if now - _rescan_last.get(p, 0) >= _RESCAN_MIN_SECONDS]
+    due = []
+    for p in paths:
+        if _rescan_count.get(p, 0) >= MAX_RESCANS:
+            _give_up_on_scan(p, (rows or {}).get(p))
+        elif now - _rescan_last.get(p, 0) >= _RESCAN_MIN_SECONDS:
+            due.append(p)
     if not due:
         return None
     try:
@@ -1902,8 +1957,19 @@ def _rescan_unknown(stash_client, paths):
         return None
     for p in due:
         _rescan_last[p] = now
+        _rescan_count[p] = _rescan_count.get(p, 0) + 1
     logger.info("retry_pending_verifications: Stash did not know %d moved file(s), scan job %s started", len(due), job)
     return job
+
+
+def _give_up_on_scan(path, release):
+    """Says why a moved file stays unverified when Stash does not list it after repeated scans: it is no scan problem any more."""
+    import verification
+    message = (f"Stash still does not list the file after {MAX_RESCANS} scans: check the library path and the exclusion settings, "
+               "or whether another plugin moved it")
+    verification.wait_reasons[path] = message
+    if release:
+        history.scene("warning", "import", message, release["provider"], release["scene_stashdb_id"], details={"path": path}, dedupe_minutes=24 * 60)
 
 
 # Last re-check per scene id (in-memory, resets on restart -- then one

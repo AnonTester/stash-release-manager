@@ -2,6 +2,7 @@ import datetime
 import json
 import logging
 import threading
+import requests
 import os
 import time
 from urllib.parse import quote
@@ -21,7 +22,7 @@ import indexer_search
 import owned_check
 import qbittorrent_client
 from qbittorrent_client import QbittorrentClient
-from indexer_search import grab_candidate, safe_info_url, RESULT_TITLE_MISMATCH_ONLY
+from indexer_search import grab_candidate, public_candidate, RESULT_TITLE_MISMATCH_ONLY
 from sabnzbd_client import SabnzbdClient
 from search_sources import next_own_search_at
 from stash_client import quality_label
@@ -378,14 +379,15 @@ def _import_phase(entry, scene_id=None):
 def reviews():
     """Every open "possible match" decision (2026-09-28, Activity > Needs
     review): wishlist scenes whose search found a candidate that needs a
-    human yes/no, and upgrade candidates with a stored one."""
+    human yes/no, and upgrade candidates with a stored one. Sorted by the rows' internal ids (newest row first), NOT by the time of the
+    last search: a search that finds nothing new must not move a row, the page keeps the list as it is."""
     wishlist = []
     seen = set()
     with _db.connect() as conn:
         for r in conn.execute(
                 """SELECT * FROM release WHERE status = 'sent_to_whisparr' AND download_job_id IS NULL
                    AND last_search_result = 'needs_review' AND review_candidate IS NOT NULL
-                   ORDER BY last_search_at DESC"""):
+                   ORDER BY rowid DESC"""):
             key = (r["provider"], r["scene_stashdb_id"])
             if key in seen:
                 continue
@@ -400,7 +402,7 @@ def reviews():
         upgrades_rows = []
         for r in conn.execute(
                 """SELECT * FROM upgrade_candidate WHERE status = 'wanted' AND review_candidate IS NOT NULL
-                   ORDER BY last_search_at DESC"""):
+                   ORDER BY id DESC"""):
             row = dict(r)
             try:
                 row["review_candidate"] = json.loads(row["review_candidate"])
@@ -413,10 +415,9 @@ def reviews():
     for row in wishlist:
         res = (((row["review_candidate"].get("quality") or {}).get("quality") or {}).get("resolution"))
         row["review_candidate"]["reencode"] = bool(res == 2160 and not wants_2160 and not row.get("is_vr"))
-    # Never hand the download URL (carries the indexer's API key) to the browser.
+    # Never hand the download or magnet link (carries the indexer's API key) to the browser.
     for row in wishlist + upgrades_rows:
-        row["review_candidate"].pop("downloadUrl", None)
-        row["review_candidate"]["infoUrl"] = safe_info_url(row["review_candidate"].get("infoUrl"))
+        row["review_candidate"] = public_candidate(row["review_candidate"])
     return {"wishlist": wishlist, "upgrades": upgrades_rows}
 
 
@@ -512,8 +513,14 @@ def manual_search(provider: str, scene_stashdb_id: str, body: dict):
     source = sources.get(name)
     if source is None:
         raise HTTPException(400, f"search source {name!r} isn't configured")
+    try:  # `timeout` (seconds, the "retry with 60 s" of slow FlareSolverr indexers): this search only
+        wait = min(max(float(body.get("timeout") or 0), 10.0), 120.0) if body.get("timeout") else None
+    except (TypeError, ValueError):
+        wait = None
     try:
-        results = source.search(query)
+        results = source.search(query, timeout=wait) if wait and name in ("prowlarr", "indexers") else source.search(query)
+    except requests.Timeout:
+        raise HTTPException(504, f"Timed out after {int(wait or 30)} s")
     except Exception as e:
         raise HTTPException(502, f"{name} search failed: {e}")
     priorities = source.indexer_priorities()
@@ -553,7 +560,70 @@ def manual_search(provider: str, scene_stashdb_id: str, body: dict):
                 r["tried"] = _tried_reason(r.get("title"), events)
             elif key in film_blocked:
                 r["tried"] = "rejected or failed for this movie before"
+    # v0.297.3: what else makes a result a bad pick -- it is the running download of this scene, the client already holds it, or another scene has it
+    try:
+        active_hashes, active_titles = set(), []
+        with _db.connect() as conn:
+            for row in conn.execute("""SELECT download_job_id, grabbed_title FROM release WHERE provider = ? AND scene_stashdb_id = ?
+                                       AND status = 'sent_to_whisparr' AND download_job_id IS NOT NULL""", (provider, scene_stashdb_id)):
+                active_hashes.add(str(row["download_job_id"]).lower())
+                active_titles.append(row["grabbed_title"])
+            if provider == "theporndb":
+                for row in conn.execute("""SELECT download_job_id, grabbed_title FROM film_want WHERE status = 'grabbed' AND download_job_id IS NOT NULL
+                                           AND (tpdb_id = ? OR 'film-' || id = ?)""", (scene_stashdb_id, scene_stashdb_id)):
+                    active_hashes.add(str(row["download_job_id"]).lower())
+                    active_titles.append(row["grabbed_title"])
+        held_hashes, held_names = indexer_search.client_holdings(_db)
+        taken = list(release_repo.grabbed_titles_of_other_scenes(_db, provider, scene_stashdb_id))
+        indexer_search.annotate_result_states(results, active_hashes, active_titles, held_hashes, held_names, taken)
+    except Exception:  # noqa: BLE001 -- the marks are help, never a reason to fail the search
+        logger.exception("manual search: result states could not be worked out")
     return {"results": results, "source": name}
+
+
+@router.get("/{provider}/{scene_stashdb_id}/search-context")
+def search_context(provider: str, scene_stashdb_id: str):
+    """What the Manual search window shows in its heading (v0.297.3, extended v0.297.7): title, studio, date and performers of the scene (or
+    movie), the performers / studio as links where this Stash knows them (`cast` = [{name, local_id}], `studio_local_id`, `studio_id` for the
+    provider's own page), and -- when the scene is an upgrade of a file the library already has -- `upgrade` with that file's height and
+    length and the provider's length. The rows some lists hand to the window carry only a title; the rest is looked up here."""
+    out = {"title": None, "studio": None, "studio_id": None, "studio_local_id": None, "date": None, "performers": [], "cast": [], "upgrade": None,
+           "kind": "scene"}
+    people_raw = ""
+    with _db.connect() as conn:
+        rel = conn.execute("SELECT title, studio_name, studio_id, scene_date, cast_names FROM release WHERE provider = ? AND scene_stashdb_id = ? LIMIT 1",
+                           (provider, scene_stashdb_id)).fetchone()
+        if rel:
+            out.update(title=rel["title"], studio=rel["studio_name"], studio_id=rel["studio_id"], date=rel["scene_date"])
+            people_raw = rel["cast_names"] or ""
+        if provider == "theporndb":
+            film = conn.execute("SELECT title, year, studio_name, release_date, performers FROM film_want WHERE tpdb_id = ? OR 'film-' || id = ? LIMIT 1",
+                                (scene_stashdb_id, scene_stashdb_id)).fetchone()
+            if film:
+                try:
+                    people = json.loads(film["performers"]) if film["performers"] else []
+                except ValueError:
+                    people = []
+                out.update(title=f"{film['title']}{' ' + str(film['year']) if film['year'] else ''}", studio=film["studio_name"],
+                           date=film["release_date"], kind="movie")
+                people_raw = "|".join(p.get("name") if isinstance(p, dict) else str(p) for p in people if p)
+        up = conn.execute("SELECT scene_id, scene_title, cur_width, cur_height, cur_duration, provider_duration, is_vr FROM upgrade_candidate "
+                          "WHERE provider = ? AND provider_scene_id = ? AND status IN ('wanted', 'grabbed', 'review', 'check', 'wishlist') "
+                          "ORDER BY id DESC LIMIT 1", (provider, scene_stashdb_id)).fetchone()
+        if up:
+            if not out["title"]:
+                out["title"] = up["scene_title"]
+            out["upgrade"] = {"scene_id": up["scene_id"], "width": up["cur_width"], "height": up["cur_height"], "duration": up["cur_duration"],
+                              "provider_duration": up["provider_duration"], "is_vr": bool(up["is_vr"])}
+    out["performers"] = [n for n in people_raw.split("|") if n]
+    try:  # links into this Stash (best effort: without Stash everything stays plain text)
+        (s_id, s_name), (_p_id, p_name) = _local_lookups()
+        out["cast"] = _cast_links(people_raw, p_name)
+        if out["studio"] or out["studio_id"]:
+            out["studio_local_id"] = (s_id.get(out["studio_id"]) if out["studio_id"] else None) or s_name.get(_norm_name(out["studio"]))
+    except Exception:
+        out["cast"] = [{"name": n, "local_id": None} for n in out["performers"]]
+    return out
 
 
 @router.post("/{provider}/{scene_stashdb_id}/manual-search/grab")

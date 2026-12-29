@@ -456,6 +456,10 @@
   opacity: 0.7;
 }
 
+/* The link arrow behind a release name that opens the indexer's page: one light arrow, never bold (it is not part of the name). The shell's own
+   arrow rule for outside links draws the same ::after, so the two never add up to two arrows. */
+a.srw-ext-title::after { content: ' ↗'; font-size: 0.8em; font-weight: 400; opacity: 0.6; }
+
 /* Manual Prowlarr search (2026-09-22) -- a user-typed query's own
    result rows, on the Releases List page. Reuses .srw-review-candidate's
    layout (title/meta/button, wraps at small widths) but blue instead of
@@ -2236,6 +2240,29 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 .srw-result-actions { display: flex; align-items: center; gap: 0.4rem; justify-content: flex-end; white-space: nowrap; }
 .srw-chips { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
 .srw-chip { padding: 0.05rem 0.5rem; border-radius: 999px; background: rgba(128, 128, 128, 0.22); font-size: 0.86em; white-space: nowrap; }
+/* Peer block of a torrent result (v0.297.3): no seeders = unlikely, under 10 = possible, 10 and more = good */
+.srw-chip.srw-chip-swarm-dead { background: rgba(224, 98, 108, 0.32); color: var(--srw-danger, #e0626c); font-weight: 600; }
+.srw-chip.srw-chip-swarm-low { background: rgba(224, 176, 80, 0.30); color: var(--srw-warning, #e0b050); font-weight: 600; }
+.srw-chip.srw-chip-swarm-good { background: rgba(92, 196, 137, 0.28); color: var(--srw-success, #5cc489); font-weight: 600; }
+/* What a manual-search result has been through: a pill in front of the name and a tint on the row */
+.srw-state-pill { padding: 0.05rem 0.55rem; border-radius: 999px; font-size: 0.8em; font-weight: 600; white-space: nowrap; background: rgba(128, 128, 128, 0.3); }
+.srw-state-note { font-size: 0.86em; opacity: 0.85; }
+.srw-state-downloading { background: rgba(70, 130, 200, 0.14); box-shadow: inset 3px 0 0 rgba(70, 130, 200, 0.9); }
+.srw-state-downloading .srw-state-pill { background: rgba(70, 130, 200, 0.5); }
+.srw-state-rejected, .srw-state-failed, .srw-state-dead { background: rgba(224, 98, 108, 0.10); box-shadow: inset 3px 0 0 rgba(224, 98, 108, 0.9); }
+.srw-state-rejected .srw-state-pill, .srw-state-failed .srw-state-pill, .srw-state-dead .srw-state-pill { background: rgba(224, 98, 108, 0.45); }
+.srw-state-in_client, .srw-state-other_scene { background: rgba(224, 176, 80, 0.10); box-shadow: inset 3px 0 0 rgba(224, 176, 80, 0.9); }
+.srw-state-in_client .srw-state-pill, .srw-state-other_scene .srw-state-pill { background: rgba(224, 176, 80, 0.45); }
+.srw-state-rejected .srw-release-title, .srw-state-failed .srw-release-title, .srw-state-dead .srw-release-title,
+.srw-state-in_client .srw-release-title, .srw-state-other_scene .srw-release-title { opacity: 0.75; }
+/* The answer of a grab: its own line under the row, over the full width */
+.srw-result-alert { grid-column: 1 / -1; display: none; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.6rem; padding: 0.3rem 0.6rem; border-radius: 4px;
+  background: rgba(128, 128, 128, 0.16); font-size: 0.93em; overflow-wrap: anywhere; white-space: normal; }
+.srw-result-alert.srw-has-alert { display: flex; }
+.srw-result-alert.srw-alert-error { background: rgba(224, 98, 108, 0.18); }
+.srw-result-alert.srw-alert-warn { background: rgba(224, 176, 80, 0.18); }
+.srw-result-alert.srw-alert-ok { background: rgba(92, 196, 137, 0.18); }
+.srw-result-alert .srw-key-status { white-space: normal; }
 @media (max-width: 700px) { .srw-result-row { grid-template-columns: minmax(0, 1fr); } .srw-result-actions { justify-content: flex-start; flex-wrap: wrap; white-space: normal; } }
 
 /* Search modal (v0.236.6): the scene under the heading, the filter bar in the sort row. */
@@ -2638,3 +2665,10 @@ button.srw-tree-toggle { cursor: pointer; }
 .srw-group-line:empty { display: none; }
 .srw-lib-kinds { padding: 0 0 0.6rem; }
 .srw-movie-hit { display: flex; gap: 0.6rem; align-items: flex-start; }
+
+/* Queue > Review: while a decision is on its way the other decision buttons are gone (the status text stands in their place) */
+.srw-btn.srw-decision-busy { display: none !important; }
+
+/* Manual search: box, source, Go and the status text on one line with room between them (v0.297.7); wraps on a narrow window */
+.srw-manual-search-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.srw-manual-search-controls .srw-key-status:empty { display: none; }

@@ -52,9 +52,23 @@
   // The keys of everything the page shows. A movie's progress changes all the time and is not part of it.
   function activityKeys(responses, reviews, films) {
     const rows = responses.flatMap((r) => (r.rows || []).map((x) => `${x.provider}:${x.scene_stashdb_id}|${x.entity_stashdb_id}|${x.status}|${x.last_search_result || ''}|${x.last_search_at || ''}|${x.download_job_id || ''}|${x.import_error_code || ''}|${x.is_vr ? 1 : 0}`));
-    const reviewText = JSON.stringify(reviews || {});
-    return [...rows, `reviews:${reviewText.length}:${[...reviewText].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}`,
+    return [...rows, ...reviewEntries(reviews, (films || []).filter(isFilmReview)).map(([k, sig]) => `review:${k}|${sig}`),
       ...(films || []).map((f) => `film:${f.id}|${f.status}|${f.import_error || ''}|${f.last_search_at || ''}|${f.review_candidate ? 1 : 0}`)];
+  }
+  // Needs review: one entry per decision, in the order the sidecar sends (by internal id, so it does not move from one refresh to the next).
+  // [key, what the row shows]: only what is on screen counts, so a search that changes nothing visible does not redraw anything.
+  const isFilmReview = (f) => (f.status === 'wanted' || f.upgrade) && f.review_candidate; // an owned movie: a better version
+  const candidateSig = (c) => { c = c || {}; return [c.title, c.infoUrl, c.indexer, c.protocol, c.seeders, c.size, c.age, c.reencode]; };
+  const reviewKeyOf = { wishlist: (r) => `w:${r.provider}:${r.scene_stashdb_id}`, film: (f) => `f:${f.id}`, upgrade: (u) => `u:${u.id}` };
+  const reviewSigOf = {
+    wishlist: (r) => JSON.stringify([r.title, r.studio_name, r.scene_date, r.image_url, candidateSig(r.review_candidate)]),
+    film: (f) => JSON.stringify([f.title, f.year, f.upgrade, f.owned_height, f.parts_imported, f.image_url, candidateSig(f.review_candidate)]),
+    upgrade: (u) => JSON.stringify([u.scene_title, u.reason, u.cur_width, u.cur_height, u.scene_id, candidateSig(u.review_candidate)]),
+  };
+  function reviewEntries(reviews, filmsReview) {
+    if (reviews && reviews.error) return [['error', String(reviews.error)]];
+    const part = (kind, list) => (list || []).map((x) => [reviewKeyOf[kind](x), reviewSigOf[kind](x), kind, x]);
+    return [...part('wishlist', reviews && reviews.wishlist), ...part('film', filmsReview), ...part('upgrade', reviews && reviews.upgrades)];
   }
   const sameKeys = (a, b) => {
     // Rows taken out here are not counted: the shown page no longer has them, the server's answer may still (or no longer) carry them.
@@ -323,7 +337,7 @@
     const filmsMissing = films.filter(fileMissing);
     const filmsDownloading = films.filter((f) => f.status === 'grabbed' && !fileMissing(f));
     const filmsFailed = films.filter((f) => f.status === 'import_failed');
-    const filmsReview = films.filter((f) => (f.status === 'wanted' || f.upgrade) && f.review_candidate); // the automatic search found something to decide on (an owned movie: a better version)
+    const filmsReview = films.filter(isFilmReview); // the automatic search found something to decide on
     const filmsStuck = films.filter((f) => f.status === 'wanted' && !f.review_candidate);   // searched, nothing usable
     // Settings > Schedule & Import: may the fingerprints of a confirmed file be submitted to StashDB?
     uploadEnabled = !!appSettings && appSettings.fingerprint_upload_enabled === 'true';
@@ -336,6 +350,7 @@
     if (mySeq !== renderSeq) return;
     // A quiet check (a live push): nothing but the rows removed here changed -> the page stays exactly as it is (filters, pages, open panels).
     const keys = activityKeys(responses, reviews, films);
+    const reviewSig = reviewEntries(reviews, filmsReview).map(([k, sig]) => `${k}|${sig}`).join('\n');
     if (quiet && lastActivityKeys && sameKeys(lastActivityKeys, keys)) {
       liveDetach = previousDetach; // the subscription goes on
       return;
@@ -387,18 +402,20 @@
     // A quiet check whose only news is rows that came or went (a grab started, a retry, a dismiss): the tabs that are shown take them in without a
     // rebuild, so nothing else on the page (filters, pages, open panels, the other tabs) is touched. Anything else changed (a review decision, a new
     // stuck scene that needs its reason, a tab that was empty before) falls through to the full rebuild below.
-    if (quiet && liveSections && liveSections.node.isConnected && container.contains(liveSections.node)
-        && liveSections.reviews === JSON.stringify(reviews || {}) && liveSections.filmsReview === filmsReview.map((f) => `${f.id}:${f.status}`).join()) {
+    if (quiet && liveSections && liveSections.node.isConnected && container.contains(liveSections.node)) {
       const S = liveSections;
+      // Needs review: only the rows that came, went or changed are touched (a list that was empty has no rows to update: full build)
+      const reviewOk = S.reviews === reviewSig || !!(S.review && S.review._setReviews && S.review._setReviews(reviews, filmsReview));
       const stuckWas = new Set(S.stuck._rowKeys ? S.stuck._rowKeys() : []);
       const mr = (list) => movieRows(list, S.progressElements, container);
       // [tab, its rows, its movies]: a tab that was empty has no list to update (it was drawn as a bare note): fine while it stays empty
       const tabs = [[S.downloading, downloading, filmsDownloading], [S.stuck, stuck, filmsStuck], [S.failed, window.SRW.groupByScene(failed), filmsFailed],
         [S.failed && S.failed._missing, sourceMissing, filmsMissing]];
-      const fits = !stuck.some((r) => !stuckWas.has(sceneKey(r)))
+      const fits = reviewOk && !stuck.some((r) => !stuckWas.has(sceneKey(r)))
         && tabs.every(([g, rows, films]) => (g && g._setRows) || !(rows.length || films.length));
       if (fits) {
         tabs.forEach(([g, rows, films]) => { if (g && g._setRows) g._setRows(rows, mr(films)); });
+        S.reviews = reviewSig;
         lastActivityKeys = keys;
         locallyRemoved.clear();
         liveDetach = previousDetach; // the subscription goes on
@@ -468,7 +485,7 @@
     sections.forEach(([, , g]) => { g.open = true; g.classList.add('srw-panel-flat'); });
     const byKey = Object.fromEntries(sections.map(([key, , g]) => [key, g]));
     liveSections = { node: wrap, downloading: byKey.downloading, stuck: byKey.stuck, failed: byKey.failed, progressElements,
-      reviews: JSON.stringify(reviews || {}), filmsReview: filmsReview.map((f) => `${f.id}:${f.status}`).join() };
+      reviews: reviewSig, review: byKey.review };
     wrap.classList.add('srw-activity-tabbed');
     wrap.appendChild(window.SRW.buildPaneTabs(
       sections.map(([key, short, g]) => ({ key, label: () => window.SRW.sectionTabLabel(g, short), pane: g, watch: g.querySelector('summary') })),
@@ -1277,40 +1294,45 @@
 
     function decisionButtons(onAccept, onReject, title, onAcceptScene = null, onUndoReject = null) {
       const status = el('span', { className: 'srw-key-status' });
+      const buttons = [];
+      // While an answer is on its way NO decision button is left to click (v0.297.6): Accept / Reject / Accept as one scene are hidden and disabled and
+      // the status text stands in their place, so a second click can never send the opposite decision. They come back only when the action fails.
+      const lock = (busy) => buttons.forEach((b) => { b.disabled = busy; b.classList.toggle('srw-decision-busy', busy); });
       const run = async (fn, label, undo = null) => {
+        lock(true);
         status.textContent = ` ${label}...`;
         try {
           const result = await fn();
-          if (result && result.error) { status.textContent = ` error: ${result.error}`; return; }
+          if (result && result.error) { status.textContent = ` error: ${result.error}`; lock(false); return; }
           if (undo) window.SRW.dismissedNotice(`Rejected: ${title}`, 'Blocklisted for this scene.', undo, () => render(container));
           render(container);
         } catch (err) {
           status.textContent = ` error: ${err.message}`;
+          lock(false);
         }
       };
-      return [
-        el('button', {
-          className: 'srw-btn srw-btn-primary', textContent: 'Accept',
-          onClick: (e) => confirmInline(e.currentTarget, `Download "${title}"?`, () => run(onAccept, 'grabbing')),
-        }),
-        onAcceptScene ? el('button', {
+      buttons.push(el('button', {
+        className: 'srw-btn srw-btn-primary', textContent: 'Accept',
+        onClick: (e) => confirmInline(e.currentTarget, `Download "${title}"?`, () => run(onAccept, 'grabbing')),
+      }));
+      if (onAcceptScene) {
+        buttons.push(el('button', {
           className: 'srw-btn', textContent: 'Accept as one scene',
           title: 'The file is only one scene (part) of this movie: it joins the movie\'s Group and the movie stays on the wishlist for the other parts',
           onClick: (e) => confirmInline(e.currentTarget, `Download "${title}" as ONE SCENE of the movie? The movie stays wanted.`, () => run(onAcceptScene, 'grabbing')),
-        }) : null,
-        el('button', {
-          className: 'srw-btn', textContent: 'Reject',
-          onClick: (e) => confirmInline(e.currentTarget, `Blocklist "${title}" for this scene?`,
-            () => run(onReject, 'rejecting', onUndoReject), { danger: true }),
-        }),
-        status,
-      ];
+        }));
+      }
+      buttons.push(el('button', {
+        className: 'srw-btn', textContent: 'Reject',
+        onClick: (e) => confirmInline(e.currentTarget, `Blocklist "${title}" for this scene?`,
+          () => run(onReject, 'rejecting', onUndoReject), { danger: true }),
+      }));
+      return [...buttons, status];
     }
 
-    const ul = el('ul', { className: 'srw-release-list' });
-    wishlist.forEach((r) => {
+    const wishlistRow = (r) => {
       const c = r.review_candidate || {};
-      ul.appendChild(reviewRow([
+      return reviewRow([
         el('span', { className: 'srw-history-category', textContent: 'Wishlist' }),
         el('a', {
           className: 'srw-release-title', href: sceneUrl(r.provider, r.scene_stashdb_id),
@@ -1322,11 +1344,11 @@
         () => window.SRW.runOp('releases_review_candidate_reject', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id }),
         c.title, null,
         () => window.SRW.runOp('releases_review_candidate_restore', { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id }),
-      ), window.SRW.buildReleaseThumb(r)));
-    });
-    filmsReview.forEach((f) => { // movies: the automatic movie search found a plausible release (Reject = never this release for this movie)
+      ), window.SRW.buildReleaseThumb(r));
+    };
+    const filmRow = (f) => { // movies: the automatic movie search found a plausible release (Reject = never this release for this movie)
       const c = f.review_candidate || {};
-      ul.appendChild(reviewRow([
+      return reviewRow([
         el('span', { className: 'srw-history-category', textContent: f.upgrade ? 'Upgrade · Movie' : 'Movie' }),
         el('span', { className: 'srw-release-title', textContent: `${f.title}${f.year ? ` (${f.year})` : ''}` }),
         f.upgrade ? el('span', { className: 'srw-release-date', textContent: `now ${f.owned_height || '?'}p -- accepting replaces the file (the old one goes to the recycle bin)` }) : null,
@@ -1336,12 +1358,12 @@
         () => window.SRW.runOp('films_review_reject', { id: f.id }),
         c.title,
         () => window.SRW.runOp('films_review_accept', { id: f.id, as_scene: true }),
-      ), movieThumb(f)));
-    });
-    upgrades.forEach((u) => {
+      ), movieThumb(f));
+    };
+    const upgradeRow = (u) => {
       const c = u.review_candidate || {};
       const now = u.cur_width ? `now ${u.cur_width}x${u.cur_height}` : '';
-      ul.appendChild(reviewRow([
+      return reviewRow([
         el('span', {
           className: 'srw-history-category',
           textContent: `Upgrade · ${UPGRADE_REASON_LABEL[u.reason] || u.reason}`,
@@ -1355,8 +1377,37 @@
         () => window.SRW.runOp('upgrades_review_accept', { id: u.id }),
         () => window.SRW.runOp('upgrades_review_reject', { id: u.id }),
         c.title,
-      ), reviewThumb(u.scene_id ? `/scene/${u.scene_id}/screenshot` : null, u.scene_id ? `/scenes/${u.scene_id}` : null)));
-    });
+      ), reviewThumb(u.scene_id ? `/scene/${u.scene_id}/screenshot` : null, u.scene_id ? `/scenes/${u.scene_id}` : null));
+    };
+
+    // The list: one <li> per decision, in the order the sidecar sends. A quiet refresh (_setReviews) takes in only what came, went or changed.
+    const ul = el('ul', { className: 'srw-release-list' });
+    const builders = { wishlist: wishlistRow, film: filmRow, upgrade: upgradeRow };
+    const rowFor = ([key, sig, kind, item]) => { const li = builders[kind](item); li._key = key; li._sig = sig; return li; };
+    reviewEntries(reviews, filmsReview).forEach((entry) => ul.appendChild(rowFor(entry)));
+    const summaryEl = group.querySelector(':scope > summary');
+    group._setReviews = (newReviews, newFilmsReview) => {
+      const want = reviewEntries(newReviews, newFilmsReview);
+      if ((newReviews && newReviews.error) || !want.length) return false; // an error or an empty list is drawn by the full build
+      const have = new Map([...ul.children].map((li) => [li._key, li]));
+      const keep = new Set(want.map((e) => e[0]));
+      have.forEach((li, key) => { if (!keep.has(key)) li.remove(); });
+      let prev = null;
+      want.forEach((entry) => {
+        let li = have.get(entry[0]);
+        if (!li || li._sig !== entry[1]) { // new, or what it shows changed: this row is built again, the others stay
+          const fresh = rowFor(entry);
+          if (li) li.replaceWith(fresh);
+          li = fresh;
+        }
+        const at = prev ? prev.nextSibling : ul.firstChild;
+        if (li !== at) ul.insertBefore(li, at); // only a row that is out of place moves
+        prev = li;
+      });
+      const label = `Needs review — ${want.length}`;
+      if (summaryEl.textContent !== label) summaryEl.textContent = label;
+      return true;
+    };
     group.appendChild(ul);
     return group;
   }

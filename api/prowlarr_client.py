@@ -33,7 +33,7 @@ class ProwlarrClient:
         cats = item.get("categories") or []
         return not cats or any(isinstance(c.get("id"), int) and 6000 <= c["id"] < 7000 for c in cats)
 
-    def search(self, query, categories=(6000,), limit=100):
+    def search(self, query, categories=(6000,), limit=100, timeout=None):
         """Raw passthrough of Prowlarr's own `/api/v1/search` results --
         no normalization here (see indexer_search.py's
         normalize_prowlarr_release() for that; this client stays a thin
@@ -49,7 +49,7 @@ class ProwlarrClient:
         blank = not str(query or "").strip()
         if blank:
             params["categories"] = ",".join(str(c) for c in categories)
-        resp = self.session.get(f"{self.base}/search", params=params, timeout=self.timeout)
+        resp = self.session.get(f"{self.base}/search", params=params, timeout=timeout or self.timeout)  # `timeout`: this call only (manual search retry)
         resp.raise_for_status()
         results = resp.json()
         return results if blank else [r for r in results if self._is_xxx(r)]
