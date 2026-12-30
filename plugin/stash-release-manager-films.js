@@ -25,8 +25,7 @@
   function rowActions(buttons) {
     const { el } = window.SRW;
     const box = el('div', { className: 'srw-row-actions' }, buttons);
-    box.appendChild(el('button', { type: 'button', className: 'srw-btn srw-more', textContent: '⋯', title: 'More actions', 'aria-label': 'More actions',
-      onClick: () => box.classList.toggle('srw-open') }));
+    box.appendChild(window.SRW.moreButton(box));
     return box;
   }
 

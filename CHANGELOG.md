@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.319.2
+- Narrow screens: the "..." menu of a row lies over the page; rows and columns no longer move.
+- Import folder: the source rows fold their buttons into that menu.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.319.1
 - Folder trees: guide lines, a plain folder outline, the source folder on top.
 - Rebuild the sidecar container and reload the plugin.

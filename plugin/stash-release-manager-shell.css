@@ -225,9 +225,16 @@ a.srw-lnk-ext:not(.srw-lnk-thumb):not(.srw-btn):not(.srw-has-chip)::after { cont
   .srw-rr-actions:has(> :nth-child(3)) > .srw-more { display: inline-flex; }
   .srw-rr-actions:has(> :nth-child(3)):has(> .srw-btn-primary):not(.srw-open) > :not(.srw-btn-primary):not(.srw-more):not(.srw-inline-confirm) { display: none; }
   .srw-rr-actions:has(> :nth-child(3)):not(:has(> .srw-btn-primary)):not(.srw-open) > :not(:first-child):not(.srw-more):not(.srw-inline-confirm) { display: none; }
-  .srw-rr-actions.srw-open { flex-wrap: wrap; justify-content: flex-end; }
-  .srw-rr-actions.srw-open .srw-btn-icon::after { content: attr(aria-label); margin-left: 0.4rem; }
 }
+
+/* The "⋯" menu (moreButton() in core.js): over the page, one action per line, each with its word */
+.srw-bulk-menu.srw-more-menu { align-items: stretch; gap: 0.3rem; width: max-content; min-width: 12rem; max-width: calc(100vw - 16px); padding: 0.4rem; white-space: nowrap; }
+.srw-more-menu .srw-btn { display: inline-flex; justify-content: flex-start; margin: 0; }
+.srw-more-menu .srw-btn[hidden] { display: none; }
+.srw-more-menu .srw-btn-icon::after { content: attr(aria-label); margin-left: 0.5rem; }
+.srw-more-menu .srw-search-actions { display: flex; flex-direction: column; align-items: stretch; gap: 0.3rem; }
+.srw-release-row .srw-rr-actions .srw-more-menu .srw-inline-confirm, .srw-more-menu .srw-inline-confirm.srw-confirm-overlay, .srw-more-menu .srw-inline-confirm {
+  position: static; transform: none; max-width: 18rem; white-space: normal; flex-wrap: wrap; color: #f5f8fa; }
 
 /* Home: the providers button next to "See all" (v0.277.0) */
 .srw-home-tools { display: inline-flex; align-items: center; gap: 0.75rem; }
@@ -258,8 +265,6 @@ a.srw-provider-badge:hover, .srw-seed-line a.srw-linkchip { text-decoration: non
 @container (max-width: 820px) {
   .srw-film-row > .srw-row-actions:has(> :nth-child(3)) > .srw-more { display: inline-flex; }
   .srw-film-row > .srw-row-actions:has(> :nth-child(3)):not(.srw-open) > :not(:first-child):not(.srw-more):not(.srw-inline-confirm) { display: none; }
-  .srw-film-row > .srw-row-actions.srw-open { flex-wrap: wrap; flex: 1 1 100%; }
-  .srw-film-row > .srw-row-actions.srw-open .srw-btn-icon::after { content: attr(aria-label); margin-left: 0.4rem; }
 }
 
 /* ---------- Scenes | Movies (v0.279.0) ---------- */

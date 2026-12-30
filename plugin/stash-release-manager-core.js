@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.319.1';
+  const PLUGIN_VERSION = '0.319.2';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2504,6 +2504,47 @@
   const providerBadge = (key, href) => el(href ? 'a' : 'span', { className: `srw-provider-badge srw-provider-badge-${key}`, textContent: providerLabel(key),
     ...(href ? { href, target: '_blank', rel: 'noopener noreferrer', title: `Open on ${providerLabel(key)} (new tab)` } : {}) });
 
+  // "⋯" of a row on a narrow screen (v0.319.2): the buttons that do not fit open in a menu that lies OVER the page, so no row or column moves.
+  // The buttons themselves are moved into the menu and back, so their handlers, questions and state stay as they are.
+  function moreButton(box) {
+    let close = null;
+    const more = el('button', { type: 'button', className: 'srw-btn srw-more', textContent: '⋯', title: 'More actions', 'aria-label': 'More actions', 'aria-expanded': 'false' });
+    const open = () => {
+      const folded = [...box.children].filter((c) => c !== more && window.getComputedStyle(c).display === 'none' && !c.hidden);
+      if (!folded.length) return;
+      const menu = el('div', { className: 'srw-bulk-menu srw-more-menu' });
+      const places = folded.map((c) => { const mark = document.createComment(''); c.before(mark); return [c, mark]; });
+      box.classList.add('srw-open');
+      folded.forEach((c) => menu.appendChild(c));
+      box.appendChild(menu);
+      more.setAttribute('aria-expanded', 'true');
+      // under the "⋯", opening to the side that has the room
+      const rect = box.getBoundingClientRect();
+      const wanted = rect.left + more.offsetLeft + more.offsetWidth - menu.offsetWidth;
+      menu.style.left = `${Math.round(Math.max(8, Math.min(wanted, document.documentElement.clientWidth - menu.offsetWidth - 8)) - rect.left)}px`;
+      const outside = (e) => { if (!box.contains(e.target)) close(); };
+      const escape = (e) => { if (e.key === 'Escape') close(); };
+      // a picked action closes the menu; one that asks first keeps it open until the question is answered, a search button shows its result there
+      menu.addEventListener('click', (e) => {
+        if (!e.target.closest('button, a') || e.target.closest('.srw-search-actions')) return;
+        window.setTimeout(() => { if (close && !menu.querySelector('.srw-inline-confirm')) close(); }, 0);
+      });
+      document.addEventListener('pointerdown', outside, true);
+      document.addEventListener('keydown', escape);
+      close = () => {
+        close = null;
+        document.removeEventListener('pointerdown', outside, true);
+        document.removeEventListener('keydown', escape);
+        places.forEach(([c, mark]) => mark.replaceWith(c));
+        menu.remove();
+        box.classList.remove('srw-open');
+        more.setAttribute('aria-expanded', 'false');
+      };
+    };
+    more.addEventListener('click', () => (close ? close() : open()));
+    return more;
+  }
+
   function arrangeReleaseRow(li, r) {
     const has = (c, ...names) => names.some((n) => c.classList.contains(n));
     const kids = [...li.children];
@@ -2546,8 +2587,7 @@
     ]));
     const box = el('div', { className: 'srw-rr-actions' }, actions);
     // "⋯" (only shown on a narrow screen, see shell.css): the row's other actions fold out
-    box.appendChild(el('button', { type: 'button', className: 'srw-btn srw-more', textContent: '⋯', title: 'More actions', 'aria-label': 'More actions',
-      onClick: () => box.classList.toggle('srw-open') }));
+    box.appendChild(moreButton(box));
     li.appendChild(box);
     wide.forEach((c) => li.appendChild(c));
     return li;
@@ -4273,7 +4313,7 @@
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
-    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
+    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
   };
   startActivityWatch();
   loadProviders();

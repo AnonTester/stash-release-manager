@@ -2040,7 +2040,7 @@
       if (shown && !src) { resultSlot.replaceChildren(); shown = null; }
       else if (src && src.signature && src.signature !== shown.signature && !analysing) markStale();
       restoreAnalysis(r.sources || []);
-      sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => { const choice = folderChoice(s); return el('li', { className: 'srw-release-item' }, [
+      sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => { const choice = folderChoice(s); return foldActions(el('li', { className: 'srw-release-item' }, [
         el('strong', { textContent: s.root }),
         el('span', { className: 'srw-release-date', textContent: s.exists ? `${s.scenes} scene(s) in Stash · ${s.with_id} already identified` : 'folder not found' }),
         choice ? choice.text : null,
@@ -2065,8 +2065,16 @@
             loadSources();
           },
         }),
-      ]); })));
+      ])); })));
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
+    }
+
+    // The buttons of a source row in one box; on a narrow screen all but "Analyse" go into "⋯".
+    function foldActions(li) {
+      const box = el('div', { className: 'srw-rr-actions' }, [...li.children].filter((c) => c.tagName === 'BUTTON'));
+      box.appendChild(window.SRW.moreButton(box));
+      li.appendChild(box);
+      return li;
     }
 
     // Which folders "Analyse" takes: the shared folder tree over the source's subfolders, in a window; the choice is kept in this browser.
