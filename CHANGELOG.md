@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.318.0
+- Import folder: a new tab "In Review" lists the files that carry the review tag (before they were only counted); park them or take them back.
+- Review: Identify dialog: icon buttons for "No source yet", "Reopen" and "Restore"; the extra "Close" button is gone.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.317.0
 - Takes over 0.315.3 - 0.316.1 by AnonTester (below). Rebuild the sidecar container and reload the plugin.
 

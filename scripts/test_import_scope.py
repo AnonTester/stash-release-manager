@@ -62,5 +62,8 @@ imp.stash = Paths()
 found = imp._scenes_in("/data/A (x)")
 check("Stash narrows by path, the folder name is taken literally", Paths.asked == {"value": "^/data/A \\(x\\)/", "modifier": "MATCHES_REGEX"} and [s["id"] for s in found] == ["1"])
 
+row_w = Importer.waiting_row({"id": "5", "title": "", "files": [{"id": "f", "path": "/data/In/A/w.mp4"}]})
+check("a file that waits in Review has its own row", row_w["kind"] == "waiting" and row_w["title"] == "w.mp4" and row_w["scene_id"] == "5")
+
 print("\nFAILED: " + ", ".join(FAILS) if FAILS else "\nall ok")
 sys.exit(1 if FAILS else 0)

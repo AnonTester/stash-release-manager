@@ -527,6 +527,7 @@ def _prune_saved(root, saved):
             continue
         keep.append(i)
     gone = len(items) - len(keep)
+    saved["r"]["waiting"] = [importer.waiting_row(s) for s in current.values() if importer._waits_in_review(s)]  # as they are now
     if gone:
         counts = {}
         for i in keep:
@@ -545,7 +546,7 @@ def import_saved(root: str):
     saved = json.loads(row["value"]) if row else None
     removed = _prune_saved(root, saved) if saved else 0
     if saved:
-        _add_scene_fields(saved["r"].get("items") or [])
+        _add_scene_fields((saved["r"].get("items") or []) + (saved["r"].get("waiting") or []))
     return {"saved": saved, "removed": removed}
 
 
@@ -640,7 +641,7 @@ def import_analyse(root: str, folders: str | None = None):
             result["folders"] = sorted(set(old.get("folders") or []) | mine) if old.get("folders") is not None else None
     result["saved_at"] = int(time.time() * 1000)
     _save_analysis(root, result, result["saved_at"])
-    _add_scene_fields(result["items"])  # for the list's filters; read fresh each time, not kept
+    _add_scene_fields(result["items"] + (result.get("waiting") or []))  # for the list's filters; read fresh each time, not kept
     return result
 
 

@@ -30,6 +30,8 @@ class Imp:
     known = {}
     @staticmethod
     def _waits_in_review(s): return bool(s.get("review"))  # noqa: E704
+    @staticmethod
+    def waiting_row(s): return {"scene_id": s["id"], "path": s["files"][0]["path"], "kind": "waiting"}  # noqa: E704
     def roots(self): return ["/data/A", "/data/B"]  # noqa: E704
     def sources(self): return [{"root": "/data/A", "signature": "s"}, {"root": "/data/B", "signature": "s"}]  # noqa: E704
     answer = None

@@ -2212,6 +2212,10 @@
       if (!ids.size || !shown || shown.root !== root) return;
       const { r, at, stale } = shown;
       r.items = r.items.filter((i) => !ids.has(String(i.scene_id)));
+      // what was just sent to Review moves to the "In Review" tab; what left from there is gone
+      const sent = (res.done || []).filter((i) => i.in_review && i.kind !== 'waiting')
+        .map((i) => ({ ...i, kind: 'waiting', how: 'tagged “Review: Identify Scene”', new_path: null }));
+      r.waiting = (r.waiting || []).filter((i) => !ids.has(String(i.scene_id))).concat(sent);
       r.counts = r.items.reduce((c, i) => ({ ...c, [i.kind]: (c[i.kind] || 0) + 1 }), {});
       if (!stale) { // the folder as it is now is what this shorter list describes
         const src = ((await window.SRW.runOp('import_sources')).sources || []).find((x) => x.root === root);
@@ -2280,8 +2284,9 @@
       // Only what the last "Analyse" looked at; the kept rows of the other folders on request (v0.314.0).
       const folderOfRow = (x) => { const rel = x.path.slice(root.length + 1); return rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''; };
       const scope = r.scope ? new Set(r.scope) : null;
-      const others = scope ? r.items.filter((x) => !scope.has(folderOfRow(x))).length : 0;
-      const rows = scope && !showOthers ? r.items.filter((x) => scope.has(folderOfRow(x))) : r.items;
+      const every = [...r.items, ...(r.waiting || [])];
+      const others = scope ? every.filter((x) => !scope.has(folderOfRow(x))).length : 0;
+      const rows = scope && !showOthers ? every.filter((x) => scope.has(folderOfRow(x))) : every;
       const of = (kind) => rows.filter((x) => x.kind === kind);
       const c = rows.reduce((n, x) => ({ ...n, [x.kind]: (n[x.kind] || 0) + 1 }), {});
       const scopeText = !scope ? '' : ` — analysed: ${r.scope.length > 4 ? `${r.scope.length} folders` : r.scope.map((f) => f || 'files directly in the source').join(', ')}`;
@@ -2297,18 +2302,19 @@
           'Not touched: ambiguous, target name taken, several files in the scene, or a near match of a file older than the release.')),
         tab('unknown', 'Unknown', group('Unknown — name suggestions', of('unknown'), 'unknown', root,
           'No fingerprint match. "Search by name" asks the providers with words from the file name; nothing is imported unless you pick a match. Old films with CD parts belong to the movie handling, not here.')),
+        tab('waiting', 'In Review', group('Waiting in Review: Identify', of('waiting'), 'waiting', root,
+          'These carry the tag “Review: Identify Scene” and are not analysed. Identify them in Library > Review: Identify, park them, or take them back here.')),
       ];
       // (replaceChildren / append turn a null into the text "null": the lists are filtered)
       resultSlot.replaceChildren(...[
         el('h4', { textContent: `${root}${scopeText}` }),
-        el('div', { textContent: `${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown` }),
+        el('div', { textContent: `${c.ready || 0} ready · ${c.movie || 0} movies · ${c.identify || 0} identified by fingerprint · ${c.review || 0} to review · ${c.unknown || 0} unknown · ${c.waiting || 0} in Review` }),
         hint,
         others ? el('label', { className: 'srw-bulk-page-select' }, [
           el('input', { type: 'checkbox', checked: showOthers || undefined, onChange: (e) => { showOthers = e.target.checked; renderAnalysis(root, r, at, note); } }),
           ` Also show the ${others} row(s) of other folders, kept from earlier analyses`]) : null,
         note ? el('p', { className: 'srw-hint', textContent: note }) : null,
-        r.review_waiting ? el('p', { className: 'srw-hint', textContent: `${r.review_waiting} scene(s) tagged "Review: Identify Scene" wait in Library > Review: Identify and are not analysed here.` }) : null,
-        window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown'].find((k) => c[k])),
+        window.SRW.buildPaneTabs(panes, 'srw:import-tab', ['ready', 'movie', 'identify', 'review', 'unknown', 'waiting'].find((k) => c[k])),
         ...panes.map((x) => x.pane),
       ].filter(Boolean));
     }
@@ -2729,7 +2735,51 @@
       });
     }
 
+    // A file that waits in Review (tab "In Review"): park it, or take the tag off so that it is analysed here again.
+    async function backOne(x) {
+      const res = await window.SRW.runOp('compare_review_done', { scene_id: x.scene_id });
+      return res.error || null;
+    }
+    async function parkWaiting(x) {
+      const res = await window.SRW.runOp('compare_review_unmatched', { scene_id: x.scene_id });
+      return res.error || null;
+    }
+    async function backToImport(root, rows) {
+      const ids = new Set(rows.map((x) => String(x.scene_id)));
+      shown.r.waiting = (shown.r.waiting || []).filter((x) => !ids.has(String(x.scene_id)));
+      await reanalyseRow(root, [...ids], status);
+    }
+    function waitingRow(x, root, checkbox) {
+      const rowStatus = el('span', { className: 'srw-key-status' });
+      const act = async (text, step, done) => {
+        window.SRW.setBusy(rowStatus, ` ${text}…`);
+        const error = await step(x);
+        if (error) { rowStatus.textContent = ` error: ${error}`; window.SRW.notify('Import folder', error, 'error'); return; }
+        await done();
+      };
+      const li = el('li', { className: 'srw-release-item' }, [
+        checkbox,
+        el('a', { className: 'srw-release-title', href: `/scenes/${x.scene_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: x.title }),
+        el('span', { className: 'srw-import-where', title: x.path, textContent: short(x.path) }),
+        el('span', { className: 'srw-release-date', textContent: x.how }),
+        window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'),
+        isParkedRow(x) ? null : window.SRW.iconButton('button', 'faBoxArchive', 'Park in _UNMATCHED', {
+          className: 'srw-btn srw-btn-sm', title: 'Moves the file to scenes/_UNMATCHED and takes the review tag off; the scene and its data stay (a backup is made)',
+          onClick: (e) => confirmInline(e.currentTarget, `Move the file of "${x.title}" to scenes/_UNMATCHED? The scene and its data stay; a backup is made.`,
+            () => act('parking', parkWaiting, () => afterImport(root, { done: [x] }, `"${x.title}" is parked in scenes/_UNMATCHED and left this list.`))),
+        }),
+        window.SRW.iconButton('button', 'faRotateLeft', 'Back to import', {
+          className: 'srw-btn srw-btn-sm', title: 'Back to import: takes the tag “Review: Identify Scene” off (a backup is made) and analyses the file here again',
+          onClick: (e) => confirmInline(e.currentTarget, `Take "${x.title}" out of Review: Identify and analyse it here again?`, () => act('taking back', backOne, () => backToImport(root, [x]))),
+        }),
+        rowStatus,
+      ].filter(Boolean));
+      window.SRW.arrangeReleaseRow(li, null);
+      return li;
+    }
+
     function itemRow(x, kind, root, checkbox = null) {
+      if (kind === 'waiting') return waitingRow(x, root, checkbox);
       const rowStatus = el('span', { className: 'srw-key-status' });
       // the folder only when the title is the file name already
       const file = x.path.split('/').pop();
@@ -2795,7 +2845,7 @@
       [/match the same provider scene/, 'copies or parts'], [/scene has \d+ files/, 'several files in the scene'], [/much shorter|min, the provider entry/, 'much shorter than the entry'],
       [/older than/, 'file older than the release'], [/no title\/date\/studio/, 'provider data incomplete'], [/no scene number/, 'no scene number'],
       [/no ThePornDB movie link/, 'film not confirmed'], [/you said/, 'match refused by you'], [/no exact fingerprint/, 'no fingerprint match'],
-      [/already at the target/, 'only needs a scan'], [/already in place/, 'already in place'], [/similar picture/, 'similar picture']];
+      [/Review: Identify/, 'waiting in Review'], [/already at the target/, 'only needs a scan'], [/already in place/, 'already in place'], [/similar picture/, 'similar picture']];
     const reasonOf = (x) => (REASONS.find(([re]) => re.test(x.how || '')) || [null, x.kind === 'review' ? 'not confirmed' : 'to be moved'])[1];
 
     function group(label, items, kind, root, hint) {
@@ -2880,7 +2930,24 @@
           { label: (n) => `Park in _UNMATCHED ${n}`, icon: 'faBoxArchive', title: 'Moves the files to scenes/_UNMATCHED; scene and data stay', accepts: (x) => canReview(x) && !isParkedRow(x),
             run: (rows, btn) => ask(btn, `Move the file(s) of ${rows.length} scene(s) to scenes/_UNMATCHED? Scenes and data stay; backups are made.`, () => each(rows, 'parking', parkOne)) },
         ] : []),
-        { label: (n) => `Check again ${n}`, icon: 'faRotateRight', title: 'Analyses only the ticked files again', accepts: (x) => Boolean(x.file_id),
+        ...(kind === 'waiting' ? [
+          { label: (n) => `Park in _UNMATCHED ${n}`, icon: 'faBoxArchive', title: 'Moves the files to scenes/_UNMATCHED and takes the review tag off', accepts: (x) => !isParkedRow(x),
+            run: (rows, btn) => ask(btn, `Move the file(s) of ${rows.length} scene(s) to scenes/_UNMATCHED? Scenes and data stay; backups are made.`, () => each(rows, 'parking', parkWaiting)) },
+          { label: (n) => `Back to import ${n}`, icon: 'faRotateLeft', title: 'Takes the review tag off and analyses the files here again',
+            run: (rows, btn) => ask(btn, `Take ${rows.length} scene(s) out of Review: Identify and analyse them here again?`, async () => {
+              const back = [];
+              let failed = null;
+              for (let i = 0; i < rows.length; i += 1) {
+                window.SRW.setBusy(bulkStatus, ` taking back ${i + 1} / ${rows.length}…`);
+                const error = await backOne(rows[i]);
+                if (error) failed = error; else back.push(rows[i]);
+              }
+              bulkStatus.textContent = failed ? ` error: ${failed}` : '';
+              if (failed) window.SRW.notify('Import folder', failed, 'error');
+              if (back.length) await backToImport(root, back);
+            }) },
+        ] : []),
+        { label: (n) => `Check again ${n}`, icon: 'faRotateRight', title: 'Analyses only the ticked files again', accepts: (x) => Boolean(x.file_id) && kind !== 'waiting',
           run: async (rows) => {
             window.SRW.setBusy(bulkStatus, ` checking ${rows.length} file(s)…`);
             await reanalyseRow(root, rows.map((x) => x.scene_id), bulkStatus);
@@ -6172,8 +6239,8 @@
       };
       const laterBtn = window.SRW.iconButton('button', 'faClock', 'Later (unresolved)', {
         title: 'Later: I come back to it -- stays tagged in Stash, leaves the Open list', onClick: () => setMark('later') });
-      const noSourceBtn = el('button', { className: 'srw-btn', textContent: 'No source yet', title: 'Looked at, no provider has the facts yet -- still asked every month', onClick: () => setMark('nosource') });
-      const reopenBtn = el('button', { className: 'srw-btn', textContent: 'Reopen', onClick: () => setMark('open') });
+      const noSourceBtn = window.SRW.iconButton('button', ['faMagnifyingGlass', 'faBan'], 'No source yet', { title: 'No source yet: looked at, no provider has the facts yet -- still asked every month', onClick: () => setMark('nosource') });
+      const reopenBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Reopen', { title: 'Reopen: back to the Open list', onClick: () => setMark('open') });
       const parkBtn = window.SRW.iconButton('button', 'faBoxArchive', 'Move to _UNMATCHED', {
         title: 'Parks the file in scenes/_UNMATCHED (old sub folders kept) and takes the review tag off, so it leaves this list' });
       parkBtn.hidden = (s.files || []).some((f) => (f.path || '').includes('/_UNMATCHED/')); // already parked (in any _UNMATCHED folder)
@@ -6192,7 +6259,7 @@
       const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
         title: 'No provider will ever know it: leaves every list but “Dismissed”',
         onClick: async () => { if (await setReviewStatus(s.id, 'dismissed')) { closeReview(); loadReview(); } } });
-      const restoreBtn = el('button', { className: 'srw-btn', textContent: 'Restore', onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
+      const restoreBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
       const doneBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Review done' });
       doneBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Take the tag “Review: Identify Scene” off scene #${s.id}? Everything else on the scene stays; the state is saved to the backup file.`
@@ -6219,8 +6286,7 @@
         el('div', { className: 'srw-cmp-grid srw-cmp-grid-one' }, [col]),
         el('div', { className: 'srw-toolbar' }, [doneBtn, ...(dismissed ? [restoreBtn] : [entry.status && entry.status !== 'open' ? reopenBtn : null,
           entry.status === 'later' ? null : laterBtn, entry.status === 'nosource' ? null : noSourceBtn]), parkBtn,
-          dismissed ? null : dismissBtn,
-          el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => { closeReview(); } })].filter(Boolean)),
+          dismissed ? null : dismissBtn].filter(Boolean)),
       ].filter(Boolean));
     }
 

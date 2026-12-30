@@ -420,6 +420,7 @@ class Importer(Organizer):
         chosen = [s for s in chosen if s not in waiting]
         out = self._analyse_scenes(root, chosen)
         out["review_waiting"] = len(waiting)
+        out["waiting"] = [self.waiting_row(s) for s in scenes if self._waits_in_review(s)]  # their own tab; all folders, the page narrows
         out["signature"] = self.signature(scenes)
         out["folders"] = folders
         return out
@@ -449,6 +450,13 @@ class Importer(Organizer):
         wanted = {str(i) for i in scene_ids or []}
         mine = [s for s in self._scenes_in(root.rstrip("/")) if str(s["id"]) in wanted and not self._waits_in_review(s)]
         return {"items": self._analyse_scenes(root.rstrip("/"), mine)["items"], "scene_ids": sorted(wanted)}
+
+    @staticmethod
+    def waiting_row(scene):
+        """The row of a file that carries the review tag: listed under "In Review", not analysed (v0.318.0)."""
+        path = scene["files"][0]["path"]
+        return {"scene_id": scene["id"], "file_id": scene["files"][0].get("id"), "title": scene.get("title") or os.path.basename(path), "path": path,
+                "kind": "waiting", "how": "tagged “Review: Identify Scene”", "new_path": None, "provider": None, "provider_id": None, "vr": False}
 
     @staticmethod
     def _waits_in_review(scene):
