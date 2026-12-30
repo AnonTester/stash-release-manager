@@ -306,9 +306,8 @@
     const progressWrap = el('div', { className: 'srw-maintenance-progress' });
     const resultsWrap = el('div', { className: 'srw-maintenance-results' });
 
-    const picker = buildFolderTree();
-    content.appendChild(picker.el);
-    content.appendChild(el('div', { className: 'srw-toolbar' }, [startBtn]));
+    const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
+    content.appendChild(el('div', { className: 'srw-toolbar' }, [picker.button, picker.text, startBtn]));
     content.appendChild(progressWrap);
     content.appendChild(resultsWrap);
 
@@ -528,6 +527,35 @@
       // null: nothing ticked (an empty list would mean everything). A fixed tree that is not built yet has its kept ticks.
       getSelection: () => { if (mode === 'full') return []; const p = picked(); return p.length ? p : null; },
     };
+  }
+
+  // The folder tree of a page lives in a window (v0.319.0), so that it never pushes the results down. The page shows the choice as text
+  // next to a folder button. `action` = {label, run(): called after the window closed}. Returns {button, text, getSelection()}.
+  function buildFolderChoice(tree, { title, subtitle = null, action = null }) {
+    const { el } = window.SRW;
+    const text = el('span', { className: 'srw-release-date srw-folder-choice' });
+    const describe = () => {
+      const chosen = tree.getSelection();
+      let what = 'All folders';
+      if (!chosen) what = 'no folder ticked';
+      else if (chosen.length > 3) what = `${chosen.length} folders`;
+      else if (chosen.length) what = chosen.map((p) => p.split('/').filter(Boolean).pop() || '(files directly in the source)').join(', ');
+      text.textContent = `Folders: ${what}`;
+      text.title = chosen && chosen.length ? chosen.join('\n') : '';
+    };
+    const open = () => {
+      let modal = null;
+      const run = action ? el('button', {
+        type: 'button', className: 'srw-btn srw-btn-primary', textContent: action.label,
+        onClick: () => { if (!tree.getSelection()) return; modal.close(); action.run(); },
+      }) : null;
+      const apply = el('button', { type: 'button', className: 'srw-btn', textContent: 'Apply', onClick: () => modal.close() });
+      modal = window.SRW.openModal(title, el('div', {}, [tree.el, el('div', { className: 'srw-toolbar' }, [run, apply].filter(Boolean))]),
+        { size: 'modal-lg', subtitle, onClose: describe });
+    };
+    const button = window.SRW.iconButton('button', 'faFolderTree', 'Choose folders', { className: 'srw-btn srw-btn-sm', title: 'Choose the folders', onClick: open });
+    describe();
+    return { button, text, getSelection: tree.getSelection };
   }
 
   // `pendingCounts` (optional {mismatchCount, reviewCount}) overrides
@@ -2005,9 +2033,11 @@
       if (shown && !src) { resultSlot.replaceChildren(); shown = null; }
       else if (src && src.signature && src.signature !== shown.signature && !analysing) markStale();
       restoreAnalysis(r.sources || []);
-      sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => el('li', { className: 'srw-release-item' }, [
+      sourcesSlot.replaceChildren(el('ul', { className: 'srw-release-list' }, (r.sources || []).map((s) => { const choice = folderChoice(s); return el('li', { className: 'srw-release-item' }, [
         el('strong', { textContent: s.root }),
         el('span', { className: 'srw-release-date', textContent: s.exists ? `${s.scenes} scene(s) in Stash · ${s.with_id} already identified` : 'folder not found' }),
+        choice ? choice.text : null,
+        choice ? choice.button : null,
         s.exists ? window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Analyse', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Analyse: what is each file in the chosen folders (nothing is changed)', onClick: () => analyse(s.root) }) : null,
         s.exists && s.saved_at ? window.SRW.iconButton('button', 'faClockRotateLeft', 'Show last analysis', {
           hidden: shown && shown.root === s.root ? true : undefined, 'data-srw-last': s.root, // gone while that analysis is on screen
@@ -2015,7 +2045,8 @@
           title: `Show the last analysis (${new Date(s.saved_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}); it is kept, nothing is analysed again`,
           onClick: async () => { resultSlot.replaceChildren(); shown = null; if (await showSaved(s.root, s.signature)) loadSources(); },
         }) : null,
-        s.exists ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Finish source', onClick: () => finishSource(s.root) }) : null,
+        s.exists ? window.SRW.iconButton('button', 'faFlagCheckered', 'Finish source', {
+          className: 'srw-btn srw-btn-sm', title: 'Finish source: checks what is left, then takes the folder out of Stash (asks first)', onClick: () => finishSource(s.root) }) : null,
         window.SRW.iconButton('button', 'faXmark', 'Remove from list', {
           className: 'srw-btn srw-btn-sm',
           title: 'Remove from list: only takes the folder off this list; Stash\'s libraries and the files stay as they are',
@@ -2027,27 +2058,25 @@
             loadSources();
           },
         }),
-        folderPicker(s),
-      ]))));
+      ]); })));
       if (!(r.sources || []).length) sourcesSlot.appendChild(el('p', { className: 'srw-hint', textContent: 'No source folder yet. "Add folder" picks one.' }));
     }
 
-    // Which folders "Analyse" takes: the shared folder tree over the source's subfolders; the choice is kept in this browser.
+    // Which folders "Analyse" takes: the shared folder tree over the source's subfolders, in a window; the choice is kept in this browser.
     const chosenFolders = {}; // root -> () => [] everything, a list, or null (nothing ticked)
     const openNodes = new Set(); // the opened folders, kept while the page is open
-    function folderPicker(s) {
+    function folderChoice(s) {
       const folders = s.folders || [];
       delete chosenFolders[s.root];
       if (folders.length < 2) return null;
       const tree = buildFolderTree({ folders, storageKey: `srw:import-folders:${s.root}`, openKeys: openNodes, keyPrefix: `${s.root}\n` });
       chosenFolders[s.root] = tree.getSelection;
-      return tree.el;
+      return buildFolderChoice(tree, { title: 'Folders to analyse', subtitle: s.root, action: { label: 'Analyse', run: () => analyse(s.root) } });
     }
 
     // Add folder (v0.226.0): pick a folder in the shared tree (also one Stash does not know yet), dry run, then add.
-    const addSlot = el('div');
     function openAddFolder() {
-      if (addSlot.childNodes.length) { addSlot.replaceChildren(); return; }
+      let modal = null;
       const checkSlot = el('div');
       let asked = 0;
 
@@ -2074,7 +2103,7 @@
                 window.SRW.setBusy(addStatus, ' working…');
                 const f = await window.SRW.runOp('import_add', { path: r.path });
                 if (f.error || !f.done) { addStatus.textContent = ` not done: ${f.error || (f.problems || []).join('; ')}`; return; }
-                addSlot.replaceChildren();
+                modal.close();
                 status.textContent = ' added -- Stash is scanning it; "Reload" shows the scenes as they appear';
                 loadSources();
               }),
@@ -2084,8 +2113,9 @@
         ].filter(Boolean)));
       }
 
-      addSlot.appendChild(el('div', {}, [el('div', { className: 'srw-hint', textContent: 'Pick the folder (as Stash sees it); it is checked first, nothing is changed yet.' }),
-        buildFolderTree({ single: true, onPick: check }).el, checkSlot]));
+      // the check's answer stands above the tree: below a long tree it would be out of sight
+      modal = window.SRW.openModal('Add import folder', el('div', {}, [el('div', { className: 'srw-hint', textContent: 'Pick the folder (as Stash sees it); it is checked first, nothing is changed yet.' }),
+        checkSlot, buildFolderTree({ single: true, onPick: check }).el]), { size: 'modal-lg' });
     }
 
     async function finishSource(root) {
@@ -3008,7 +3038,6 @@
         el('button', { className: 'srw-btn', textContent: 'Add folder', onClick: openAddFolder }),
         status,
       ]),
-      addSlot,
       sourcesSlot,
       resultSlot,
     ]);

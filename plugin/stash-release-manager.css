@@ -2726,3 +2726,6 @@ label.srw-changed { display: inline-block; }
 /* the "Unsaved changes" question */
 .srw-leave-box p { margin: 0 0 0.6rem; }
 .srw-leave-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; margin-top: 0.75rem; }
+
+/* the chosen folders next to the button that changes them */
+.srw-folder-choice { margin-right: 0.75rem; }
