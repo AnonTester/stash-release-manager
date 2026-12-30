@@ -1167,6 +1167,18 @@ class StashClient:
         scenes = data["findScenes"]["scenes"]
         return scenes[0] if scenes else None
 
+    def scene_id_by_path(self, path):
+        """The id of the scene that holds the file at exactly `path`, or None."""
+        data = self._graphql("query($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: 2}) { scenes { id } } }",
+                             {"f": {"path": {"value": path, "modifier": "EQUALS"}}})
+        scenes = data["findScenes"]["scenes"]
+        return scenes[0]["id"] if scenes else None
+
+    def scene_facts(self, scene_id):
+        """{date, studio, performers} of one scene as Stash has them, for a compare dialog."""
+        s = self._graphql("query($id: ID!) { findScene(id: $id) { date studio { name } performers { name } } }", {"id": str(scene_id)})["findScene"] or {}
+        return {"date": s.get("date"), "studio": (s.get("studio") or {}).get("name"), "performers": [p["name"] for p in s.get("performers") or []]}
+
     def all_scenes_with_stashdb_id(self, endpoint=None):
         """Every local scene carrying a StashDB stash_id, with its
         files' own fingerprints included -- feeds

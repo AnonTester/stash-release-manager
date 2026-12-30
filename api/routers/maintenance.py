@@ -396,6 +396,14 @@ def organize_shared_use(scene_id: str, body: dict):
     return result
 
 
+@router.get("/organize/shared/{scene_id}/candidates")
+def organize_shared_candidates(scene_id: str):
+    result = _organizer().shared_candidates(scene_id)
+    if result.get("error"):
+        raise HTTPException(status_code=404, detail=result["error"])
+    return result
+
+
 @router.post("/organize/shared/{scene_id}/keep")
 def organize_shared_keep(scene_id: str):
     """The scene's tag is right although the file is registered at other scenes too: it is not listed again (and Organize trusts it)."""

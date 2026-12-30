@@ -473,6 +473,36 @@ class Organizer:
         return {"rows": shared_fingerprint.rows(self.db, status), "counts": shared_fingerprint.counts(self.db), "scanned_at": at["value"] if at else None,
                 "scan": self.shared_scan_status()}
 
+    def _holder_of(self, path):
+        """The scene that already has the target name, for "compare both files"; None when Stash does not know the file."""
+        try:
+            return self.stash.scene_id_by_path(path)
+        except Exception:  # noqa: BLE001 - without it the row just has no compare button
+            logger.exception("organize: who holds %s", path)
+            return None
+
+    def shared_candidates(self, scene_id):
+        """For the compare dialog of "Shared fingerprints": the provider scenes of one row with cover and performers, and what Stash says about the
+        file's scene. A candidate whose details cannot be read stays with what the list has."""
+        row = shared_fingerprint.get(self.db, scene_id)
+        if row is None:
+            return {"error": "this scene is not on the list (any more)"}
+        client = self.client_of(row["provider"])
+        out = []
+        for c in json.loads(row["candidates"] or "[]"):
+            if c.get("near"):
+                continue
+            entry = dict(c)
+            try:
+                read = getattr(client, "get_scene_full", None) or client.get_scene_detail
+                d = read(c["id"]) or {}
+                entry["image_url"] = d.get("image_url")
+                entry["performers"] = [name for name in ((p.get("performer") or p).get("name") for p in d.get("performers") or []) if name]
+            except Exception:  # noqa: BLE001
+                logger.exception("shared fingerprint: details of %s", c["id"])
+            out.append(entry)
+        return {"candidates": out, "own": self.stash.scene_facts(scene_id)}
+
     # ---------- per-studio plan ----------
 
     def _studio_folder_name(self, studio):
@@ -670,7 +700,7 @@ class Organizer:
             elif os.path.exists(self.to_local(expected)):
                 # 2026-09-28: two versions of one scene in a folder -- the
                 # target name is taken; the user decides which one to keep.
-                plan["conflict"].append({**item, "reason": "target name already exists"})
+                plan["conflict"].append({**item, "reason": "target name already exists", "other_scene_id": self._holder_of(expected)})
             elif expected.rsplit("/", 1)[0] == file["path"].rsplit("/", 1)[0]:
                 plan["rename"].append(item)
             else:
@@ -684,7 +714,8 @@ class Organizer:
             if len(group) > 1:
                 for key, x in group:
                     plan[key].remove(x)
-                    plan["conflict"].append({**x, "reason": "another file of this plan has the same target name"})
+                    other = next((o["scene_id"] for _, o in group if o["scene_id"] != x["scene_id"]), None)
+                    plan["conflict"].append({**x, "reason": "another file of this plan has the same target name", "other_scene_id": other})
         for key in ("rename", "move", "needs_check", "conflict"):
             plan[key].sort(key=lambda x: x["path"].lower())
         return plan

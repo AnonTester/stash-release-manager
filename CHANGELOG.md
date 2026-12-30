@@ -6,6 +6,12 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.320.0
+- Organize library, Scenes by studio: filter by what is to do, tick studios to rename, move or check several at once.
+- Shared fingerprints: compact rows; "Compare and decide" plays your file next to the provider scenes with covers; "Tag is right" for several rows; filter by studios.
+- A name conflict can be compared file against file. Text buttons of the page are icons now.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.319.4
 - Narrow screens: opening the "..." menu of a row no longer changes the row; the menu flies out to the left of the button.
 - Rebuild the sidecar container and reload the plugin.

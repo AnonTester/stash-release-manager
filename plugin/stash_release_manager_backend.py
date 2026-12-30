@@ -633,6 +633,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
                        {"scene_id": args.get("scene_id"), "stash_id": args.get("stash_id")}, timeout=60)
     elif mode == "organize_shared":
         result = _get(sidecar_url, f"/maintenance/organize/shared?status={args.get('status') or 'open'}", timeout=60)
+    elif mode == "organize_shared_candidates":
+        result = _get(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/candidates", timeout=120)
     elif mode == "organize_shared_keep_safe":
         result = _post(sidecar_url, "/maintenance/organize/shared/keep-safe", {"dry": bool(args.get("dry"))}, timeout=300)
     elif mode == "organize_shared_scan":
