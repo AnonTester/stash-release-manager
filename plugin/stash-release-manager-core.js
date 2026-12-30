@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.319.3';
+  const PLUGIN_VERSION = '0.319.4';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2518,10 +2518,13 @@
       folded.forEach((c) => menu.appendChild(c));
       box.appendChild(menu);
       more.setAttribute('aria-expanded', 'true');
-      // under the "⋯", opening to the side that has the room
+      // flies out to the LEFT of the "⋯" (v0.319.4), level with it, and stays inside the window
       const rect = box.getBoundingClientRect();
-      const wanted = rect.left + more.offsetLeft + more.offsetWidth - menu.offsetWidth;
-      menu.style.left = `${Math.round(Math.max(8, Math.min(wanted, document.documentElement.clientWidth - menu.offsetWidth - 8)) - rect.left)}px`;
+      const at = more.getBoundingClientRect();
+      const left = Math.max(8, at.left - menu.offsetWidth - 6);
+      const top = Math.max(8, Math.min(at.top + at.height / 2 - menu.offsetHeight / 2, window.innerHeight - menu.offsetHeight - 8));
+      menu.style.left = `${Math.round(left - rect.left)}px`;
+      menu.style.top = `${Math.round(top - rect.top)}px`;
       const outside = (e) => { if (!box.contains(e.target)) close(); };
       const escape = (e) => { if (e.key === 'Escape') close(); };
       // a picked action closes the menu; one that asks first keeps it open until the question is answered, a search button shows its result there

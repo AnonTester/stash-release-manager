@@ -222,7 +222,7 @@ a.srw-lnk-ext:not(.srw-lnk-thumb):not(.srw-btn):not(.srw-has-chip)::after { cont
   .srw-subnav-group { flex-wrap: nowrap; }
 
   .srw-rr-actions { position: relative; }
-  .srw-rr-actions:has(> :nth-child(3)) > .srw-more { display: inline-flex; }
+  .srw-rr-actions:has(> :nth-child(3)) > .srw-more, .srw-rr-actions.srw-open > .srw-more { display: inline-flex; }
   .srw-rr-actions:has(> :nth-child(3)):has(> .srw-btn-primary):not(.srw-open) > :not(.srw-btn-primary):not(.srw-more):not(.srw-inline-confirm) { display: none; }
   .srw-rr-actions:has(> :nth-child(3)):not(:has(> .srw-btn-primary)):not(.srw-open) > :not(:first-child):not(.srw-more):not(.srw-inline-confirm) { display: none; }
   .srw-rr-actions:has(> :nth-child(3)):not(.srw-open) > .srw-play-link { display: none; } /* "Play in Stash" is in the menu too */
@@ -264,7 +264,7 @@ a.srw-provider-badge:hover, .srw-seed-line a.srw-linkchip { text-decoration: non
 .srw-film-row > .srw-row-info { flex: 1 1 0; min-width: 0; }
 .srw-film-row > .srw-row-actions { position: relative; flex: 0 0 auto; flex-wrap: nowrap; }
 @container (max-width: 820px) {
-  .srw-film-row > .srw-row-actions:has(> :nth-child(3)) > .srw-more { display: inline-flex; }
+  .srw-film-row > .srw-row-actions:has(> :nth-child(3)) > .srw-more, .srw-film-row > .srw-row-actions.srw-open > .srw-more { display: inline-flex; }
   .srw-film-row > .srw-row-actions:has(> :nth-child(3)):not(.srw-open) > :not(:first-child):not(.srw-more):not(.srw-inline-confirm) { display: none; }
   .srw-film-row > .srw-row-actions:has(> :nth-child(3)):not(.srw-open) > .srw-play-link { display: none; }
 }
