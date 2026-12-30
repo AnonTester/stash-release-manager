@@ -362,7 +362,7 @@
   // Returns {el, getSelection()}: [] = everything, a list = the chosen folders, null = "Selected folders" with nothing ticked.
   // A lazy tree answers with path prefixes (a tick takes everything below), a fixed list with exactly the folders that hold files.
   let treeSeq = 0;
-  function buildFolderTree({ folders = null, single = false, onPick = null, storageKey = null, openKeys = new Set(), keyPrefix = '' } = {}) {
+  function buildFolderTree({ folders = null, single = false, onPick = null, storageKey = null, openKeys = new Set(), keyPrefix = '', rootLabel = null } = {}) {
     const { el } = window.SRW;
     const fixed = Array.isArray(folders);
     const group = `srw-tree-${treeSeq += 1}`;
@@ -373,6 +373,13 @@
     let mode = single ? 'selective' : (kept.mode || 'full');
     const summary = el('p', { className: 'srw-hint' });
     const treeList = el('ul', { className: 'srw-tree' });
+    const folderIcon = () => window.SRW.icon('srwFolderLine', 'srw-tree-folder');
+    // the folder the tree is about stands on top, its subfolders below it
+    let topList = treeList;
+    if (rootLabel) {
+      topList = el('ul', {});
+      treeList.appendChild(el('li', {}, [el('div', { className: 'srw-tree-row' }, [folderIcon(), el('span', { textContent: rootLabel })].filter(Boolean)), topList]));
+    }
     const roots = [];
     let asked = false;
 
@@ -448,7 +455,7 @@
       });
       if (fixed && !node.kids) none(); else { node.open = fixed && openKeys.has(key); draw(); }
       if (node.kids) node.kids.forEach((k) => list.appendChild(row(k)));
-      return el('li', {}, [el('div', { className: 'srw-tree-row' }, [toggle, el('label', {}, [node.box, ` ${node.name}`]), note]), list]);
+      return el('li', {}, [el('div', { className: 'srw-tree-row' }, [toggle, el('label', {}, [node.box, folderIcon(), ` ${node.name}`].filter(Boolean)), note]), list]);
     }
 
     // The fixed list as a tree: a folder that has files of its own AND subfolders gets an entry for its own files.
@@ -479,7 +486,7 @@
       if (asked) return;
       asked = true;
       if (fixed) {
-        fixedRoots().forEach((n) => { roots.push(n); treeList.appendChild(row(n)); });
+        fixedRoots().forEach((n) => { roots.push(n); topList.appendChild(row(n)); });
         show();
         return;
       }
@@ -2069,7 +2076,7 @@
       const folders = s.folders || [];
       delete chosenFolders[s.root];
       if (folders.length < 2) return null;
-      const tree = buildFolderTree({ folders, storageKey: `srw:import-folders:${s.root}`, openKeys: openNodes, keyPrefix: `${s.root}\n` });
+      const tree = buildFolderTree({ folders, rootLabel: s.root, storageKey: `srw:import-folders:${s.root}`, openKeys: openNodes, keyPrefix: `${s.root}\n` });
       chosenFolders[s.root] = tree.getSelection;
       return buildFolderChoice(tree, { title: 'Folders to analyse', subtitle: s.root, action: { label: 'Analyse', run: () => analyse(s.root) } });
     }

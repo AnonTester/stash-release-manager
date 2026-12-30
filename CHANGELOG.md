@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.319.1
+- Folder trees: guide lines, a plain folder outline, the source folder on top.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.319.0
 - Import folder and Fingerprint check: the folder tree opens in a window; the page shows the chosen folders next to a folder button.
 - "Add folder" uses a window too; "Finish source" is an icon button.

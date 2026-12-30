@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.319.0';
+  const PLUGIN_VERSION = '0.319.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -1175,6 +1175,9 @@
   const OWN_ICONS = {
     srwFileCheck: { icon: [384, 512, [], '', 'M64 16h156c8 0 16 3 22 9l110 110c6 6 9 13 9 22v291c0 27-21 48-48 48H64c-27 0-48-21-48-48V64c0-27 21-48 48-48z'
       + 'M72 300L118 254L164 300L274 190L320 236L164 392z'] },
+    // a plain outline folder for the folder trees (the filled one of FontAwesome looks like a file manager's)
+    srwFolderLine: { icon: [512, 512, [], '', 'M56 80h132c8 0 15 3 21 9l39 39h208c22 0 40 18 40 40v224c0 22-18 40-40 40H56c-22 0-40-18-40-40V120c0-22 18-40 40-40z'
+      + 'M52 116v280h408V164H233l-48-48z'] },
   };
 
   function icon(name, extraClass = '') {
