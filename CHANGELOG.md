@@ -6,6 +6,42 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.317.0
+- Takes over 0.315.3 - 0.316.1 by AnonTester (below). Rebuild the sidecar container and reload the plugin.
+
+## 0.316.1 (by AnonTester)
+- **A dead torrent no longer stays in qBittorrent for days.** A torrent that downloaded nothing real (stuck in "downloading metadata", or at 0 %, below the "Real progress" limit) and has made no progress for **8 hours** is now given up even when no other torrent was found: another one is searched for right away (scenes), the dead one is removed from qBittorrent with its partial data and blocked by its hash, and the scene or movie goes back to the search queue (Wishlist / Needs review as usual). Upgrade downloads are treated the same (the library file was never touched; the candidate goes back on the upgrade list). The time counts only while the client and the sidecar were both watching, as before. "Keep waiting" in Queue > Stuck holds it back; a torrent with real progress is still only flagged.
+- New setting Settings > Search & Quality > Torrents: "Remove a dead torrent after this many hours without progress" (default 8, 0 = never, the old behaviour). History says "Dead torrent removed and blocked".
+
+## 0.316.0 (by AnonTester)
+- **Settings: one Save for the whole page.** The options on the Settings tabs no longer have a Save button each. Change as many as you like, in any tab: a bar at the bottom of the page says "N unsaved changes" and has **Save changes** and **Reset** (back to the saved values). It is active as soon as something differs from the saved value and stays fixed to the bottom of the window while there are unsaved changes; a changed row is marked "unsaved". Save writes every changed option in one request; an option the server refuses (for example a number out of range) stays marked with its error while the others are saved. Switches that used to save the moment you clicked them (content scope, video encoder, torrent options, the Organized hook, hardlinks, permissions, ...) are part of it now too.
+- **A question before unsaved settings are lost.** Following a link or a menu entry (also Jump to), pressing F5 / Ctrl+R, or browser Back while settings are unsaved opens "Unsaved changes": **Save and leave**, **Discard changes** or **Cancel**. Closing the tab, the browser's own reload button and typing another address can only get the browser's own "Leave page?" prompt (browsers allow no custom dialog or Save button there).
+- Unchanged: the edit window of a connection (URL, API key, its sync intervals, colour) and the Setup guide keep their own Save buttons, because they are forms of their own; so do the buttons that do something (Check, Sync now, Clean up now, Restart, ...).
+- New plugin operation `settings_set_many` (the sidecar is unchanged).
+
+## 0.315.9 (by AnonTester)
+- **A finished download is imported at once.** The import loop only looked every 15 minutes and the torrent monitor every 30, so a finished download waited up to a quarter of an hour. A new watcher asks the download clients every 30 seconds (Settings > Search quality > "Look for finished downloads every", 0 = off, never faster than every 10 s) about the downloads this program started and no others (qBittorrent: one request for those hashes; SABnzbd: one history request); a download that has just finished starts an import run, the same trigger as a finished Stash scan or the SABnzbd webhook. A job is reported once, so a download that cannot be imported is not kicked every 30 s. The import loop and the torrent monitor stay as the safety net.
+- **Photo sets are no longer grabbed as scenes.** With Imageset switched off (the default), results whose release name says IMAGESET, PICSET, PHOTOSET or PICTURESET are dropped from every search, whatever category the indexer gave them (Knaben, which relays other trackers, only files them under the generic XXX category, so a 0.33 GB set of 120 JPEGs was grabbed for a scene).
+- **A download that holds only pictures fails at once.** If a finished download has pictures (and at most nfo / txt / sfv style files) and no video, the import no longer retries it every 15 minutes for ever: the release name is blocklisted for the scene, the scene is searched again and History says "The download holds only pictures, no video (a photo set)". A torrent stays in the client for you to remove; a usenet download's pictures are removed from the download folder. A folder with an archive that is not unpacked yet or an unfinished file is still waited for.
+
+## 0.315.8 (by AnonTester)
+- **Queue > Stuck, "Already downloaded / in the library": the library scene is shown.** A scene whose title, date and studio match a scene of your library, but whose file fingerprints do not prove it, is only reported as "maybe in the library", and nothing said which scene that was. The row now has a line under it: the Stash scene as a link, which stash-box ids it carries, its file (name, length, resolution, hash types), what the provider has for the wanted scene and why that is not enough (e.g. the library file has only an oshash and a ThePornDB id, the provider has only a phash). The answer is kept for ten minutes, so the page does not ask Stash on every visit.
+
+## 0.315.7 (by AnonTester)
+- **Covers in the Queue lists (Stuck, Wanted, ...) show their corner tag again.** A row that already shows its provider as a pill (StashDB / ThePornDB) was skipped by the link labels, and its cover got the plain "↗" arrow of a text link instead of the tag in the bottom-left corner. The cover now always carries the tag ("StashDB ↗", "ThePornDB ↗" or "Stash" for a scene of your library); the title of such a row still gets no second tag.
+
+## 0.315.6 (by AnonTester)
+- **Last search: a failed search request is one short phrase.** A timeout used to print the library's whole sentence with the host, the port and "Read timed out. (read timeout=30)" once per query. It now reads "timed out after 30 s" (or "could not connect to the search backend"), and the closing "Error:" line names a reason once instead of once per query. Older logs are shortened the same way when shown.
+
+## 0.315.5 (by AnonTester)
+- **Settings > Search & Quality > Search backend: the "Platform names" field no longer runs over the Save button on a portrait screen.** The field had a fixed width of 28rem; it is now at most that wide and never wider than its box, and under 700 px it sits on its own line with Save below it. Wide screens look as before.
+
+## 0.315.4 (by AnonTester)
+- **Import failed: "Other video, keep file" is now "Keep as a separate video", and only shown when "Use for <scene>" is not offered.** When the file's fingerprints confirm another scene that can take it, "Use for <scene>" already keeps the file as that scene, so the two buttons did the same thing. The remaining case is explained in its text: it tries a scene only the release name points to and otherwise keeps the file as a video of its own. The action itself is unchanged.
+
+## 0.315.3 (by AnonTester)
+- **The Import failed comparison (Queue > Failed) stays two columns on a portrait screen.** The two videos (your file / the downloaded file) and the two scenes under them (the scene you wanted / the download matches) used to stack into one long column under 1100 px, with very large players. They now stay side by side (stacking only on a phone-sized width), the players are smaller, and a cover and its text wrap inside a narrow column.
+
 ## 0.315.2
 - **Import folder:** rows can be ticked to import, park, send to Review or check several files at once. It loads much faster on large libraries (Stash narrows the scenes by folder).
 - "Park in _UNMATCHED" touches nothing while Stash's job queue is busy, and a failed move leaves no tag behind.

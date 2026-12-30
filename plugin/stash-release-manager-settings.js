@@ -75,6 +75,99 @@
     return wrap;
   }
 
+  // ---- One Save for the whole Settings page (v0.316.0) ----------------------------------------------------------------------------------
+  // The Settings page has a draft (SRW.createSettingsDraft): its rows have no Save button of their own, the Save / Reset bar at the end of the
+  // page writes every changed option in one go. `draft` is null on the Setup guide (a wizard, one step at a time) and for the self-contained
+  // edit windows of a connection: rows built there keep the old Save button next to them.
+  let draft = null;
+  let painters = [];
+
+  // A control counts as gone only after it has been in the page and left it again (a section built but not yet appended is still alive).
+  function liveCheck(control) {
+    let seen = false;
+    return () => { if (control.isConnected) seen = true; return control.isConnected || !seen; };
+  }
+
+  // One saved value. spec: { key, label, controls: [elements whose input/change edits it], read(), write(v), onSaved?(v), save?(v) -> {error}, modal? }
+  // Drafted: registers the value and appends only a small status (" unsaved" / the error); otherwise the old Save button + status.
+  function saveSetting(section, spec) {
+    const { el } = window.SRW;
+    const status = el('span', { className: 'srw-key-status' });
+    if (draft && !spec.modal) {
+      status.classList.add('srw-draft-status');
+      const field = draft.field({
+        key: spec.key, label: spec.label || spec.key, read: spec.read, write: spec.write, save: spec.save, onSaved: spec.onSaved,
+        isLive: liveCheck(spec.controls[0]),
+      });
+      spec.controls.forEach((c) => { c.addEventListener('input', field.touch); c.addEventListener('change', field.touch); });
+      painters.push({ field, status, control: spec.controls[0] });
+      section.appendChild(status);
+      return { field, status };
+    }
+    const saveNow = async () => {
+      const value = spec.read();
+      const result = spec.save ? await spec.save(value) : await window.SRW.runOp('settings_set', { key: spec.key, value });
+      status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
+      if (!(result && result.error) && spec.onSaved) spec.onSaved(value);
+    };
+    if (spec.autoSave) spec.controls.forEach((c) => c.addEventListener('change', saveNow)); // a switch that always saved by itself keeps doing so outside the Settings page
+    else section.appendChild(el('button', { className: 'srw-btn', textContent: 'Save', onClick: saveNow }));
+    section.appendChild(status);
+    return { status };
+  }
+
+  // Paints the draft: "unsaved" / error beside each row, an accent on a changed row (same colours as the Save bar).
+  function paintDraft() {
+    painters = painters.filter((p) => p.field.isLive === undefined || p.field.isLive());
+    painters.forEach(({ field, status, control }) => {
+      const dirty = field.isDirty();
+      status.textContent = field.error ? ` error: ${field.error}` : (dirty ? ' unsaved' : '');
+      status.dataset.warn = field.error || dirty ? '1' : '';
+      const row = (status.closest && status.closest('.srw-setting-row')) || (control && control.closest && control.closest('label'));
+      if (row) row.classList.toggle('srw-changed', dirty || !!field.error);
+    });
+  }
+
+  // The bar: "N unsaved changes", Save changes, Reset. Sticky at the bottom of the viewport while there is something to save.
+  function buildSaveBar() {
+    const { el, notify } = window.SRW;
+    const info = el('span', { className: 'srw-savebar-info' });
+    const result = el('span', { className: 'srw-savebar-result' });
+    const saveBtn = el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Save changes' });
+    const resetBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Reset', title: 'Back to the saved values' });
+    const bar = el('div', { className: 'srw-savebar' }, [info, result, el('span', { className: 'srw-savebar-actions' }, [resetBtn, saveBtn])]);
+    async function save() {
+      saveBtn.disabled = true; resetBtn.disabled = true;
+      result.textContent = ' saving…';
+      const r = await draft.saveAll();
+      if (r.failed.length) {
+        const text = `${r.failed.length} not saved: ${r.failed.map((f) => `${f.label} (${f.error})`).join('; ')}`;
+        result.textContent = ` ${text}`;
+        notify('Settings', text, 'error');
+      } else if (r.saved.length) {
+        result.textContent = ` saved ${r.saved.length}`;
+        notify('Settings', `Saved ${r.saved.length} setting${r.saved.length === 1 ? '' : 's'}.`, 'success');
+        setTimeout(() => { if (!draft.count()) result.textContent = ''; }, 3000);
+      }
+      paint();
+      return !r.failed.length;
+    }
+    function paint() {
+      const n = draft.count();
+      bar.classList.toggle('srw-savebar-dirty', n > 0);
+      info.textContent = n ? `${n} unsaved change${n === 1 ? '' : 's'}` : 'No unsaved changes';
+      info.title = n ? draft.labels().join('\n') : '';
+      saveBtn.disabled = !n; resetBtn.disabled = !n;
+      paintDraft();
+    }
+    saveBtn.addEventListener('click', save);
+    resetBtn.addEventListener('click', () => { draft.resetAll(); result.textContent = ''; });
+    draft.onChange(() => { paint(); window.SRW.leaveGuard.changed(); });
+    window.SRW.leaveGuard.set({ count: () => draft.count(), save, discard: () => draft.resetAll() });
+    paint();
+    return bar;
+  }
+
   // Greying out settings that do nothing under the chosen Whisparr scope: see SRW.createScopeStateRegistry() in core.js (shared with Maintenance).
   const createScopeStateRegistry = () => window.SRW.createScopeStateRegistry();
 
@@ -89,7 +182,7 @@
       [...parent.children].forEach((label) => {
         if (label.tagName !== 'LABEL' || label.parentNode !== parent) return;
         const next = label.nextElementSibling;
-        if (!next || next.tagName !== 'BUTTON' || !label.querySelector('input, select, textarea')) return;
+        if (!next || (next.tagName !== 'BUTTON' && !next.classList.contains('srw-draft-status')) || !label.querySelector('input, select, textarea')) return;
         const row = document.createElement('div');
         row.className = 'srw-setting-row';
         if (label.querySelector('input[type="checkbox"], input[type="radio"]')) row.classList.add('srw-setting-row-check');
@@ -126,6 +219,10 @@
   async function render(container) {
     const { el } = window.SRW;
     container.innerHTML = '';
+    // One draft for the whole page (all tabs): the rows below register in it, the Save bar at the end writes them (see saveSetting)
+    window.SRW.leaveGuard.clear();
+    draft = window.SRW.createSettingsDraft({ runOp: (mode, args) => window.SRW.runOp(mode, args) });
+    painters = [];
     container.appendChild(window.SRW.buildPageHeader('settings'));
 
     // Fetched once here instead of once per section builder (each used
@@ -275,7 +372,7 @@
       showTab(key);
       // Full path, not just '#key': Stash's <base href="/"> would resolve a bare fragment against the site root and the
       // router would then drop this page (v0.98.3).
-      try { history.replaceState(null, '', `${location.pathname}${location.search}#${key}`); } catch (e) { /* ignore */ }
+      try { history.replaceState(history.state, '', `${location.pathname}${location.search}#${key}`); } catch (e) { /* ignore */ }
     });
     const building = {};
     // Builds a lazy panel once (a second call gets the same promise); a failure is shown in the panel, and the next visit tries again.
@@ -322,7 +419,7 @@
       })();
     }
     watchSettingRows(tabContent);
-
+    container.appendChild(buildSaveBar());
   }
 
   // One labeled input + Save button, wired to a single settings_set key.
@@ -343,24 +440,16 @@
   // (sync intervals, quality-profile dropdowns, ...) don't need it --
   // saving one of those doesn't change whether a connection counts as
   // configured.
-  function buildConnectionField(section, { label, key, value, placeholder, isSecret, onSaved }) {
+  // `inline` (v0.316.0): a field in a Settings tab is part of the page's single Save; the others (the edit window of a connection, the setup guide) keep their own button.
+  function buildConnectionField(section, { label, key, value, placeholder, isSecret, onSaved, inline = false }) {
     const { el } = window.SRW;
     const input = el('input', {
       type: isSecret ? 'password' : 'text', autocomplete: 'off',
       placeholder: placeholder || '', value: value || '',
     });
-    const status = el('span', { className: 'srw-key-status' });
     section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key, value: input.value });
-        status.textContent = ' saved';
-        setTimeout(() => { status.textContent = ''; }, 2000);
-        if (onSaved) onSaved(key, input.value);
-      },
-    }));
-    section.appendChild(status);
+    saveSetting(section, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; }, modal: !inline,
+      onSaved: (v) => { if (onSaved) onSaved(key, v); } });
     section.appendChild(el('br'));
   }
 
@@ -567,17 +656,8 @@
         ...profiles.map((p) => el('option', { value: String(p.id), textContent: `${p.name} (#${p.id})` })),
       ]);
       select.value = settings[key] || '';
-      const status = el('span', { className: 'srw-key-status' });
-      section.appendChild(el('label', {}, [`${label}: `, select]));
-      section.appendChild(el('button', {
-        className: 'srw-btn', textContent: 'Save',
-        onClick: async () => {
-          await window.SRW.runOp('settings_set', { key, value: select.value });
-          status.textContent = ' saved';
-          setTimeout(() => { status.textContent = ''; }, 2000);
-        },
-      }));
-      section.appendChild(status);
+      section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, select]));
+      saveSetting(section, { key, label: `Whisparr quality profile (${label})`, controls: [select], read: () => select.value, write: (v) => { select.value = v; } });
       section.appendChild(el('br'));
     }
     buildProfileField('Normal', 'whisparr_quality_profile_id');
@@ -585,13 +665,8 @@
 
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Safety sweep' }));
     const sweepInput = el('input', { type: 'number', min: '1', step: '1', value: settings.safety_sweep_interval_hours || '24' });
-    section.appendChild(el('label', {}, ['Interval (hours): ', sweepInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'safety_sweep_interval_hours', value: sweepInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'safety_sweep_interval_hours' }, ['Interval (hours): ', sweepInput]));
+    saveSetting(section, { key: 'safety_sweep_interval_hours', label: 'Safety sweep interval (hours)', controls: [sweepInput], read: () => sweepInput.value, write: (v) => { sweepInput.value = v; } });
 
     // Blocklist sync (2026-09-23) -- see whisparr_blocklist_sync.py's
     // own module docstring for why this is a periodic pull rather than
@@ -610,15 +685,9 @@
       type: 'number', min: '1', step: '1',
       value: settings.whisparr_blocklist_sync_interval_hours || '24',
     });
-    section.appendChild(el('label', {}, ['Sync interval (hours): ', blocklistIntervalInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', {
-          key: 'whisparr_blocklist_sync_interval_hours', value: blocklistIntervalInput.value,
-        });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'whisparr_blocklist_sync_interval_hours' }, ['Sync interval (hours): ', blocklistIntervalInput]));
+    saveSetting(section, { key: 'whisparr_blocklist_sync_interval_hours', label: 'Whisparr blocklist sync interval (hours)', controls: [blocklistIntervalInput],
+      read: () => blocklistIntervalInput.value, write: (v) => { blocklistIntervalInput.value = v; } });
     const blocklistSyncStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('br'));
     section.appendChild(el('button', {
@@ -655,13 +724,9 @@
       type: 'number', min: '0.1', step: '0.1',
       value: settings.import_check_interval_hours || '1',
     });
-    section.appendChild(el('label', {}, ['Check interval (hours): ', checkIntervalInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'import_check_interval_hours', value: checkIntervalInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'import_check_interval_hours' }, ['Check interval (hours): ', checkIntervalInput]));
+    saveSetting(section, { key: 'import_check_interval_hours', label: 'Whisparr import check interval (hours)', controls: [checkIntervalInput],
+      read: () => checkIntervalInput.value, write: (v) => { checkIntervalInput.value = v; } });
     const checkStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('br'));
     section.appendChild(el('button', {
@@ -1408,14 +1473,10 @@
     const settingsNow = await window.SRW.runOp('settings_get_all').catch(() => ({}));
     const removeBox = el('input', { type: 'checkbox' });
     removeBox.checked = String((settingsNow && settingsNow.remove_completed_downloads) || 'false') === 'true';
-    const removeStatus = el('span', { className: 'srw-key-status' });
-    removeBox.addEventListener('change', async () => {
-      const r = await window.SRW.runOp('settings_set', { key: 'remove_completed_downloads', value: removeBox.checked ? 'true' : 'false' });
-      removeStatus.textContent = r && r.error ? ` error: ${r.error}` : ' saved';
-    });
     torrentsBlock.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Torrents: after seeding' }));
     torrentsBlock.appendChild(el('label', {}, [removeBox, ' Remove a finished torrent (with its files) from the client once its seeding goal is reached']));
-    torrentsBlock.appendChild(removeStatus);
+    saveSetting(torrentsBlock, { key: 'remove_completed_downloads', label: 'Remove a finished torrent from the client', controls: [removeBox], autoSave: true,
+      read: () => (removeBox.checked ? 'true' : 'false'), write: (v) => { removeBox.checked = v === 'true'; } });
     torrentsBlock.appendChild(el('p', { className: 'srw-hint', textContent: 'Off by default, like the *arr applications. Only torrents this program grabbed and imported are touched, and only when qBittorrent itself reports the seed ratio / seed time limit as reached (torrent paused or stopped). The library keeps its own copy (hard link or copy).' }));
   }
 
@@ -1791,18 +1852,9 @@
         : kind === 'text' ? el('input', { type: 'text', placeholder: o.placeholder || '', style: 'width: 22rem' })
           : el('input', { type: 'number', min: o.min, max: o.max, step: o.step });
       input.value = settings[key] || def;
-      const status = el('span', { className: 'srw-key-status' });
       box.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
-      box.appendChild(el('button', {
-        className: 'srw-btn', textContent: 'Save',
-        onClick: async () => {
-          const result = await window.SRW.runOp('settings_set', { key, value: input.value });
-          if (!(result && result.error)) { settings[key] = input.value; if (o && o.saved) o.saved(input.value); }
-          status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-          setTimeout(() => { status.textContent = ''; }, 2000);
-        },
-      }));
-      box.appendChild(status);
+      saveSetting(box, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; },
+        onSaved: (v) => { settings[key] = v; if (o && o.saved) o.saved(v); } });
       box.appendChild(el('br'));
     };
     const WHERE = [['nas', 'On this sidecar'], ['worker', 'On an encode worker (another machine)']];
@@ -1918,19 +1970,10 @@
       }));
       const vrCheckbox = el('input', { type: 'checkbox' });
       vrCheckbox.checked = settings.vr_search_enabled === 'true';
-      const vrStatus = el('span', { className: 'srw-key-status' });
-      assignWrap.appendChild(el('label', {}, [vrCheckbox, ' Enable VR search']));
-      assignWrap.appendChild(el('button', {
-        className: 'srw-btn', textContent: 'Save',
-        onClick: async () => {
-          const value = vrCheckbox.checked ? 'true' : 'false';
-          await window.SRW.runOp('settings_set', { key: 'vr_search_enabled', value });
-          settings.vr_search_enabled = value;
-          vrStatus.textContent = ' saved';
-          setTimeout(() => { vrStatus.textContent = ''; }, 2000);
-        },
-      }));
-      assignWrap.appendChild(vrStatus);
+      assignWrap.appendChild(el('label', { 'data-setting-key': 'vr_search_enabled' }, [vrCheckbox, ' Enable VR search']));
+      saveSetting(assignWrap, { key: 'vr_search_enabled', label: 'Enable VR search', controls: [vrCheckbox],
+        read: () => (vrCheckbox.checked ? 'true' : 'false'), write: (v) => { vrCheckbox.checked = v === 'true'; },
+        onSaved: (v) => { settings.vr_search_enabled = v; } });
       assignWrap.appendChild(el('br'));
 
       // Size caps for non-VR releases (2026-09-28) -- VR has its own
@@ -1944,17 +1987,8 @@
       }));
       [['max_file_gb', 'Up to 1440p (GB)', '8'], ['max_file_gb_2160', '2160p (GB)', '12'], ['max_file_gb_2160_source', '2160p as the source of a re-encode (GB)', '25']].forEach(([key, label, def]) => {
         const input = el('input', { type: 'number', min: '0', step: '0.5', value: settings[key] || def });
-        const status = el('span', { className: 'srw-key-status' });
-        assignWrap.appendChild(el('label', {}, [`${label}: `, input]));
-        assignWrap.appendChild(el('button', {
-          className: 'srw-btn', textContent: 'Save',
-          onClick: async () => {
-            const result = await window.SRW.runOp('settings_set', { key, value: input.value });
-            status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-            setTimeout(() => { status.textContent = ''; }, 2000);
-          },
-        }));
-        assignWrap.appendChild(status);
+        assignWrap.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
+        saveSetting(assignWrap, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; } });
         assignWrap.appendChild(el('br'));
       });
 
@@ -1965,27 +1999,21 @@
         textContent: 'Choice: the best resolution is taken when it has plenty of seeders; with only a few, a lower resolution that has several times as many seeders wins. '
           + 'A torrent nobody seeds, or whose size cannot fit the scene\'s length (probably mislabelled), is only a last resort. A name without a resolution is judged from the scene\'s length and the size. '
           + 'Monitor: the running torrents are checked regularly. One that makes no progress for the stall time, with nothing real downloaded, is replaced by another torrent when the search finds one '
-          + '(the old one is removed with its data and never used again); without another torrent it is shown as stuck in Queue > Stuck. One with real progress is only flagged, never given up.',
+          + '(the old one is removed with its data and never used again); without another torrent it is shown as stuck in Queue > Stuck, and given up after the time set below: '
+          + 'removed with its data, blocked, and the scene or movie goes back to the search queue. One with real progress is only flagged, never given up.',
       }));
       [['torrent_min_seeders', 'Fewer seeders than this = last resort', '1', { min: '0', step: '1' }],
         ['torrent_plenty_seeders', 'Plenty of seeders (the best resolution is taken at this many)', '10', { min: '1', step: '1' }],
         ['torrent_lower_res_factor', 'A lower resolution wins with this many times the seeders', '3', { min: '1', step: '0.5' }],
         ['torrent_health_minutes', 'Check running torrents every (minutes, 0 = off)', '30', { min: '0', step: '5' }],
+        ['download_watch_seconds', 'Look for finished downloads every (seconds, 0 = off): they are imported at once', '30', { min: '0', step: '10' }],
         ['torrent_stall_hours', 'No progress for (hours) counts as stalled', '1', { min: '0.5', step: '0.5' }],
         ['torrent_real_progress_percent', 'Real progress (% downloaded): such a torrent is never given up', '5', { min: '0', max: '100', step: '1' }],
-        ['torrent_alt_search_hours', 'Look for another torrent at most every (hours)', '6', { min: '0.5', step: '0.5' }]].forEach(([key, label, def, o]) => {
+        ['torrent_alt_search_hours', 'Look for another torrent at most every (hours)', '6', { min: '0.5', step: '0.5' }],
+        ['torrent_give_up_hours', 'Remove a dead torrent (nothing real downloaded) after this many hours without progress, 0 = never', '8', { min: '0', step: '1' }]].forEach(([key, label, def, o]) => {
         const input = el('input', { type: 'number', min: o.min, max: o.max, step: o.step, value: settings[key] || def });
-        const status = el('span', { className: 'srw-key-status' });
-        assignWrap.appendChild(el('label', {}, [`${label}: `, input]));
-        assignWrap.appendChild(el('button', {
-          className: 'srw-btn', textContent: 'Save',
-          onClick: async () => {
-            const result = await window.SRW.runOp('settings_set', { key, value: input.value });
-            status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-            setTimeout(() => { status.textContent = ''; }, 2000);
-          },
-        }));
-        assignWrap.appendChild(status);
+        assignWrap.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
+        saveSetting(assignWrap, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; } });
         assignWrap.appendChild(el('br'));
       });
 
@@ -2004,17 +2032,8 @@
           : kind === 'text' ? el('input', { type: 'text', placeholder: o.placeholder || '', style: 'width: 22rem' })
             : el('input', { type: 'number', min: o.min, max: o.max, step: o.step });
         input.value = settings[key] || def;
-        const status = el('span', { className: 'srw-key-status' });
-        assignWrap.appendChild(el('label', {}, [`${label}: `, input]));
-        assignWrap.appendChild(el('button', {
-          className: 'srw-btn', textContent: 'Save',
-          onClick: async () => {
-            const result = await window.SRW.runOp('settings_set', { key, value: input.value });
-            status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-            setTimeout(() => { status.textContent = ''; }, 2000);
-          },
-        }));
-        assignWrap.appendChild(status);
+        assignWrap.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
+        saveSetting(assignWrap, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; } });
         assignWrap.appendChild(el('br'));
       });
     }
@@ -2025,18 +2044,9 @@
         ...profiles.map((p) => el('option', { value: String(p.id), textContent: `${p.name} (#${p.id})` })),
       ]);
       select.value = settings[key] || '';
-      const status = el('span', { className: 'srw-key-status' });
-      assignWrap.appendChild(el('label', {}, [`${label}: `, select]));
-      assignWrap.appendChild(el('button', {
-        className: 'srw-btn', textContent: 'Save',
-        onClick: async () => {
-          await window.SRW.runOp('settings_set', { key, value: select.value });
-          settings[key] = select.value;
-          status.textContent = ' saved';
-          setTimeout(() => { status.textContent = ''; }, 2000);
-        },
-      }));
-      assignWrap.appendChild(status);
+      assignWrap.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, select]));
+      saveSetting(assignWrap, { key, label: `Quality profile (${label})`, controls: [select], read: () => select.value, write: (v) => { select.value = v; },
+        onSaved: (v) => { settings[key] = v; } });
       assignWrap.appendChild(el('br'));
     }
 
@@ -2153,18 +2163,9 @@
       select.appendChild(opt);
     });
     select.value = info.backend;
-    const status = el('span', { className: 'srw-key-status' });
-    const saveBtn = el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'search_backend', value: select.value });
-        status.textContent = result.error ? ` error: ${result.error}` : ' saved';
-        if (!result.error && !info.available[select.value]) status.textContent += ' (warning: not configured yet)';
-      },
-    });
-    section.appendChild(el('label', {}, ['Search with: ', select]));
-    section.appendChild(saveBtn);
-    section.appendChild(status);
+    section.appendChild(el('label', { 'data-setting-key': 'search_backend' }, ['Search with: ', select]));
+    saveSetting(section, { key: 'search_backend', label: 'Search backend', controls: [select], read: () => select.value, write: (v) => { select.value = v; },
+      onSaved: (v) => { if (!info.available[v]) window.SRW.notify('Search backend', 'Saved, but this backend is not configured yet.', 'warning'); } });
     if (!info.explicit) {
       section.appendChild(el('p', {
         className: 'srw-hint',
@@ -2353,38 +2354,21 @@
     ]);
 
     const tagInput = el('input', { type: 'text', value: watchlistTagName });
-    const tagStatus = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, ['Watchlist tag: ', tagInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'watchlist_tag_name', value: tagInput.value });
-        if (result.error) { tagStatus.textContent = ` error: ${result.error}`; return; }
-        watchlistTagName = tagInput.value.trim();
-        tagStatus.textContent = ' saved';
-      },
-    }));
-    section.appendChild(tagStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'watchlist_tag_name' }, ['Watchlist tag: ', tagInput]));
+    saveSetting(section, { key: 'watchlist_tag_name', label: 'Watchlist tag', controls: [tagInput], read: () => tagInput.value, write: (v) => { tagInput.value = v; },
+      onSaved: (v) => { watchlistTagName = String(v).trim(); } });
     section.appendChild(el('br'));
 
     // Global default From (2026-09-26): entries without their own From
     // only store/load scenes released on or after this date.
     const defaultFromInput = el('input', { type: 'date', value: defaultWindowFrom });
-    const defaultFromStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('label', {
+      'data-setting-key': 'default_window_from',
       title: 'Entries without their own From date only store/load scenes released on or after this date '
         + '(scan, Missing from Catalog, Auto → Wishlist). Empty = no limit.',
     }, ['Default date window From: ', defaultFromInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'default_window_from', value: defaultFromInput.value });
-        if (result.error) { defaultFromStatus.textContent = ` error: ${result.error}`; return; }
-        defaultWindowFrom = defaultFromInput.value;
-        defaultFromStatus.textContent = ' saved';
-      },
-    }));
-    section.appendChild(defaultFromStatus);
+    saveSetting(section, { key: 'default_window_from', label: 'Default date window From', controls: [defaultFromInput], read: () => defaultFromInput.value,
+      write: (v) => { defaultFromInput.value = v; }, onSaved: (v) => { defaultWindowFrom = v; } });
     section.appendChild(el('br'));
 
     // Catalog of new watchlist entries (v0.198.1)
@@ -2394,19 +2378,13 @@
       el('option', { value: 'auto', textContent: 'Automatically in the background' }),
     ]);
     catalogSelect.value = settings.catalog_on_watch || 'off';
-    const catalogStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('label', {
+      'data-setting-key': 'catalog_on_watch',
       title: 'What happens when a Studio/Performer newly lands on the watchlist. Automatic loads every year inside the date window (From above) '
         + 'as "Missing from Catalog" entries. StashDB and added stash-boxes (FansDB, JAVStash ...); not ThePornDB.',
     }, ['Load the catalog of new entries: ', catalogSelect]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'catalog_on_watch', value: catalogSelect.value });
-        catalogStatus.textContent = result.error ? ` error: ${result.error}` : ' saved';
-      },
-    }));
-    section.appendChild(catalogStatus);
+    saveSetting(section, { key: 'catalog_on_watch', label: 'Load the catalog of new entries', controls: [catalogSelect], read: () => catalogSelect.value,
+      write: (v) => { catalogSelect.value = v; } });
     section.appendChild(el('br'));
 
     const status = el('p', { className: 'srw-key-status' });
@@ -2806,16 +2784,8 @@
     const limitInput = el('input', {
       type: 'number', min: '20', max: '1000', step: '20', value: settings.list_view_page_size || '100',
     });
-    const status = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, ['List view: entries per page: ', limitInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'list_view_page_size', value: limitInput.value });
-        status.textContent = result.error ? ` error: ${result.error}` : ' saved';
-      },
-    }));
-    section.appendChild(status);
+    section.appendChild(el('label', { 'data-setting-key': 'list_view_page_size' }, ['List view: entries per page: ', limitInput]));
+    saveSetting(section, { key: 'list_view_page_size', label: 'List view: entries per page', controls: [limitInput], read: () => limitInput.value, write: (v) => { limitInput.value = v; } });
     section.appendChild(el('p', {
       className: 'srw-hint',
       textContent: 'Filters and "Dismiss all N matching" always cover every matching release, on all pages; "Dismiss N on this page" only the current page. Applies to the scene and the movie lists.',
@@ -3005,41 +2975,30 @@
     const { el } = window.SRW;
     const off = new Set(String(settings.excluded_categories != null ? settings.excluded_categories : '6050,6060')
       .split(',').map((s) => parseInt(s, 10)).filter(Boolean));
-    const status = el('span', { className: 'srw-key-status' });
     const boxes = SEARCH_CATEGORIES.map(([id, name]) => {
       const box = el('input', { type: 'checkbox' });
       box.checked = !off.has(id);
       box.dataset.id = String(id);
-      box.addEventListener('change', async () => {
-        const excluded = boxes.filter((b) => !b.checked).map((b) => b.dataset.id).join(',');
-        const result = await window.SRW.runOp('settings_set', { key: 'excluded_categories', value: excluded });
-        status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-      });
       return box;
     });
     section.appendChild(el('p', { className: 'srw-hint', textContent: 'Result categories to search (applies to every search, the RSS pull and manual search): an unticked category is dropped from the results. '
       + 'A pack of many scenes or a set of pictures is never the one scene wanted, so Pack and Imageset are off by default; JAV and Creator stay on for the stash-boxes that have them.' }));
     section.appendChild(el('div', { className: 'srw-category-row' }, SEARCH_CATEGORIES.map(([id, name], i) =>
       el('label', { style: 'margin-right:14px;white-space:nowrap' }, [boxes[i], ` ${name} (${id})`]))));
-    section.appendChild(status);
+    // one value for the whole group: the unticked ids, comma separated
+    saveSetting(section, { key: 'excluded_categories', label: 'Result categories to search', controls: boxes, autoSave: true,
+      read: () => boxes.filter((b) => !b.checked).map((b) => b.dataset.id).join(','),
+      write: (v) => { const dropped = new Set(String(v).split(',').filter(Boolean)); boxes.forEach((b) => { b.checked = !dropped.has(b.dataset.id); }); } });
   }
 
   function appendSettingRow(section, { label, key, value, hint, min, max, step, options, text }) {
     const { el } = window.SRW;
     const control = options
       ? el('select', {}, options.map(([v, text]) => el('option', { value: v, textContent: text })))
-      : text ? el('input', { type: 'text', style: 'width: 28rem' }) : el('input', { type: 'number', min, max, step });
+      : text ? el('input', { type: 'text', className: 'srw-setting-text-input' }) : el('input', { type: 'number', min, max, step }); // width: CSS (28rem, never wider than the box)
     control.value = value;
-    const status = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, control]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key, value: control.value });
-        status.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-      },
-    }));
-    section.appendChild(status);
+    section.appendChild(el('label', { 'data-setting-key': key, className: text ? 'srw-setting-text' : '' }, [`${label}: `, control]));
+    saveSetting(section, { key, label, controls: [control], read: () => control.value, write: (v) => { control.value = v; } });
     if (hint) section.appendChild(el('p', { className: 'srw-hint srw-setting-hint', textContent: hint })); // under the field (v0.254.1)
   }
 
@@ -3115,23 +3074,13 @@
       el('h4', { textContent: 'Watcher Schedule' }),
     ]);
     const scanInput = el('input', { type: 'number', min: '0.5', step: '0.5', value: settings.scan_interval_hours || '6' });
-    section.appendChild(el('label', {}, ['Scan interval (hours): ', scanInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'scan_interval_hours', value: scanInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'scan_interval_hours' }, ['Scan interval (hours): ', scanInput]));
+    saveSetting(section, { key: 'scan_interval_hours', label: 'Scan interval (hours)', controls: [scanInput], read: () => scanInput.value, write: (v) => { scanInput.value = v; } });
 
     const recheckInput = el('input', { type: 'number', min: '0', step: '1', value: settings.review_recheck_interval_days || '30' });
     section.appendChild(el('br'));
-    section.appendChild(el('label', {}, ['Re-check unresolved Review scenes every (days, 0 = off): ', recheckInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'review_recheck_interval_days', value: recheckInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'review_recheck_interval_days' }, ['Re-check unresolved Review scenes every (days, 0 = off): ', recheckInput]));
+    saveSetting(section, { key: 'review_recheck_interval_days', label: 'Re-check unresolved Review scenes every (days, 0 = off)', controls: [recheckInput], read: () => recheckInput.value, write: (v) => { recheckInput.value = v; } });
 
     // Scan method (2026-09-25) -- see routers/settings.py's scan_mode.
     const scanModeSelect = el('select', {}, [
@@ -3139,17 +3088,9 @@
       el('option', { value: 'per_entry', textContent: 'Per watchlist entry (original, one request per entry)' }),
     ]);
     scanModeSelect.value = settings.scan_mode || 'feed';
-    const scanModeStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('br'));
-    section.appendChild(el('label', {}, ['Scan method: ', scanModeSelect]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'scan_mode', value: scanModeSelect.value });
-        scanModeStatus.textContent = result.error ? ` error: ${result.error}` : ' saved';
-      },
-    }));
-    section.appendChild(scanModeStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'scan_mode' }, ['Scan method: ', scanModeSelect]));
+    saveSetting(section, { key: 'scan_mode', label: 'Scan method', controls: [scanModeSelect], read: () => scanModeSelect.value, write: (v) => { scanModeSelect.value = v; } });
 
     // Milestone 3 (2026-09-19): how often the periodic indexer re-scan
     // loop retries a 'sent_to_whisparr' release that hasn't been grabbed
@@ -3159,15 +3100,8 @@
     const indexerSearchInput = el('input', {
       type: 'number', min: '0.5', step: '0.5', value: settings.indexer_search_interval_hours || '2',
     });
-    section.appendChild(el('label', {}, ['Interval (hours): ', indexerSearchInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', {
-          key: 'indexer_search_interval_hours', value: indexerSearchInput.value,
-        });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'indexer_search_interval_hours' }, ['Interval (hours): ', indexerSearchInput]));
+    saveSetting(section, { key: 'indexer_search_interval_hours', label: 'Indexer search re-scan: interval (hours)', controls: [indexerSearchInput], read: () => indexerSearchInput.value, write: (v) => { indexerSearchInput.value = v; } });
     appendSettingRow(section, {
       label: 'Search mode', key: 'search_mode', value: settings.search_mode || 'polling',
       options: [['polling', 'Polling (own queries per release)'], ['rss', 'RSS (one feed pull per run, searched locally)']],
@@ -3213,46 +3147,24 @@
     const filmDays = el('input', { type: 'number', min: '1', step: '1', value: settings.film_search_min_days || '7' });
     const filmRecentDays = el('input', { type: 'number', min: '1', step: '1', value: settings.film_search_recent_days || '60' });
     const filmRecentMin = el('input', { type: 'number', min: '1', step: '1', value: settings.film_search_recent_min_days || '1' });
-    const filmStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('p', { className: 'srw-hint', textContent: 'Searches the indexers for the movies on the Movies wishlist (1-3 requests per movie) and proposes the best plausible release in Queue > Review. Nothing is downloaded without your Accept. Where Whisparr searches (Settings > General > Workflow: “Whisparr searches + downloads, this sidecar imports” or “Full Whisparr management”) the movies registered in Whisparr are left to Whisparr; this search then covers only the others.' }));
-    section.appendChild(el('label', {}, [filmEnabled, ' Search automatically']));
-    section.appendChild(el('label', {}, ['Run every (hours): ', filmInterval]));
-    section.appendChild(el('label', {}, ['Movies per run: ', filmPerRun]));
-    section.appendChild(el('label', {}, ['Ask the same movie again after (days): ', filmDays]));
-    section.appendChild(el('label', {}, ['A movie is new for (days after its release, or still to come): ', filmRecentDays]));
-    section.appendChild(el('label', {}, ['A new movie is asked again after (days): ', filmRecentMin]));
-    const filmSave = el('div', { className: 'srw-setting-save' }, [
-      el('button', {
-        className: 'srw-btn', textContent: 'Save',
-        onClick: async () => {
-          const pairs = [['film_search_enabled', filmEnabled.checked ? 'true' : 'false'], ['film_search_interval_hours', filmInterval.value],
-            ['film_search_per_run', filmPerRun.value], ['film_search_min_days', filmDays.value],
-            ['film_search_recent_days', filmRecentDays.value], ['film_search_recent_min_days', filmRecentMin.value]];
-          for (const [key, value] of pairs) {
-            const r = await window.SRW.runOp('settings_set', { key, value });
-            if (r && r.error) { filmStatus.textContent = ` error: ${r.error}`; return; }
-          }
-          filmStatus.textContent = ' saved';
-        },
-      }),
-      filmStatus,
-    ]);
-    section.appendChild(filmSave);
+    section.appendChild(el('label', { 'data-setting-key': 'film_search_enabled' }, [filmEnabled, ' Search automatically']));
+    saveSetting(section, { key: 'film_search_enabled', label: 'Movie search: search automatically', controls: [filmEnabled],
+      read: () => (filmEnabled.checked ? 'true' : 'false'), write: (v) => { filmEnabled.checked = v === 'true'; } });
+    [['film_search_interval_hours', 'Run every (hours)', filmInterval], ['film_search_per_run', 'Movies per run', filmPerRun],
+      ['film_search_min_days', 'Ask the same movie again after (days)', filmDays],
+      ['film_search_recent_days', 'A movie is new for (days after its release, or still to come)', filmRecentDays],
+      ['film_search_recent_min_days', 'A new movie is asked again after (days)', filmRecentMin]].forEach(([key, label, input]) => {
+      section.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));
+      saveSetting(section, { key, label: `Movie search: ${label}`, controls: [input], read: () => input.value, write: (v) => { input.value = v; } });
+    });
 
     // v0.131.0: new movies of the watched ThePornDB studios -> Movies wishlist > Suggestions (api/film_feed.py). ONE feed request per run.
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'New movies of watched studios (Movies wishlist > Suggestions)' }));
     const feedInterval = el('input', { type: 'number', min: '1', step: '1', value: settings.film_feed_interval_hours || '6' });
-    const feedStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('p', { className: 'srw-hint', textContent: 'Reads ThePornDB\'s feed of newly added movies (normally ONE request per run) and puts the movies of your directly watched studios into the Suggestions. Studios on the "Probably inactive" list and VR studios are left out, known and dismissed movies are not suggested again. Nothing is searched or downloaded before you accept a suggestion. The first run only sets the starting point (no back catalogue). 999 = paused.' }));
-    section.appendChild(el('label', {}, ['Run every (hours): ', feedInterval]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const r = await window.SRW.runOp('settings_set', { key: 'film_feed_interval_hours', value: feedInterval.value });
-        feedStatus.textContent = r && r.error ? ` error: ${r.error}` : ' saved';
-      },
-    }));
-    section.appendChild(feedStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'film_feed_interval_hours' }, ['Run every (hours): ', feedInterval]));
+    saveSetting(section, { key: 'film_feed_interval_hours', label: 'New movies of watched studios: run every (hours)', controls: [feedInterval], read: () => feedInterval.value, write: (v) => { feedInterval.value = v; } });
 
     return section;
   }
@@ -3313,22 +3225,13 @@
       const input = el('input', { type: 'checkbox' });
       input.checked = current === 'both' || current === key;
       boxes[key] = input;
-      input.addEventListener('change', async () => {
+      input.addEventListener('change', () => {
         if (!boxes.scenes.checked && !boxes.movies.checked) { input.checked = true; status.textContent = ' at least one must stay on'; return; }
-        const value = boxes.scenes.checked && boxes.movies.checked ? 'both' : (boxes.scenes.checked ? 'scenes' : 'movies');
-        Object.values(boxes).forEach((b) => { b.disabled = true; });
-        const res = await window.SRW.runOp('settings_set', { key: 'content_scope', value });
-        if (res && res.error) {
-          status.textContent = ` error: ${res.error}`;
-          input.checked = !input.checked; Object.values(boxes).forEach((b) => { b.disabled = false; }); return;
-        }
-        window.SRW.resetContentScope();
-        status.textContent = ' saved -- reloading…';
-        setTimeout(() => window.location.reload(), 700);
+        status.textContent = '';
       });
       return el('label', { style: 'display:block;margin:4px 0' }, [input, ` ${label}`]);
     });
-    return el('div', { className: 'srw-settings-section' }, [
+    const section = el('div', { className: 'srw-settings-section' }, [
       el('h4', { textContent: 'Content' }),
       el('p', { className: 'srw-hint', textContent: 'What this plugin and the sidecar look after. “Scenes”: new scene releases of your watched studios and performers (calendar, wishlist, searches, upgrades). '
         + '“Movies / Groups”: new movies of your watched studios (suggestions, wishlist, movie search, groups). The area that is switched off disappears from the Releases page, Maintenance and the studio / performer / group pages, and its background jobs stop; '
@@ -3336,6 +3239,12 @@
       ...rows,
       status,
     ]);
+    // One value: both / scenes / movies. Saving it reloads the page (the pages, menus and settings of the switched-off area change).
+    saveSetting(section, { key: 'content_scope', label: 'Content (scenes / movies)', controls: Object.values(boxes), autoSave: true,
+      read: () => (boxes.scenes.checked && boxes.movies.checked ? 'both' : (boxes.scenes.checked ? 'scenes' : 'movies')),
+      write: (v) => { boxes.scenes.checked = v === 'both' || v === 'scenes'; boxes.movies.checked = v === 'both' || v === 'movies'; },
+      onSaved: () => { window.SRW.resetContentScope(); status.textContent = ' saved -- reloading…'; setTimeout(() => window.location.reload(), 700); } });
+    return section;
   }
 
   // Milestone 2 (2026-09-17): this sidecar imports/renames/moves a
@@ -3422,22 +3331,20 @@
       }
     }
 
-    wrap.appendChild(el('label', {}, ['Preset: ', select]));
+    wrap.appendChild(el('label', { 'data-setting-key': 'whisparr_scope_preset' }, ['Preset: ', select]));
     wrap.appendChild(noteLine);
-    const saveStatus = el('span', { className: 'srw-key-status' });
-    wrap.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const fileImportSource = optionFor(select.value).fileImportSource;
-        await window.SRW.runOp('settings_set', { key: 'whisparr_scope_preset', value: select.value });
-        await window.SRW.runOp('settings_set', { key: 'file_import_source', value: fileImportSource });
+    // One value, three writes: the preset, the file import source derived from it, and the sync of Whisparr's own import handling
+    saveSetting(wrap, { key: 'whisparr_scope_preset', label: 'Whisparr scope preset', controls: [select], read: () => select.value,
+      write: (v) => { select.value = v; showNote(); onSourceChange(optionFor(v).fileImportSource, v); },
+      save: async (value) => {
+        const first = await window.SRW.runOp('settings_set', { key: 'whisparr_scope_preset', value });
+        if (first && first.error) return first;
+        const second = await window.SRW.runOp('settings_set', { key: 'file_import_source', value: optionFor(value).fileImportSource });
+        if (second && second.error) return second;
         await window.SRW.runOp('file_import_sync_source');
-        saveStatus.textContent = ' saved';
-        setTimeout(() => { saveStatus.textContent = ''; }, 2000);
-        refreshStatus();
+        return {};
       },
-    }));
-    wrap.appendChild(saveStatus);
+      onSaved: () => { refreshStatus(); } });
     wrap.appendChild(el('button', {
       className: 'srw-btn srw-btn-primary', textContent: 'Apply to Whisparr',
       onClick: async (e) => {
@@ -3480,11 +3387,11 @@
     }));
     buildConnectionField(downloadsMountWrap, {
       label: 'Completed downloads folder, as the client calls it (SABnzbd: its complete folder)', key: 'sabnzbd_downloads_root_path',
-      value: settings.sabnzbd_downloads_root_path, placeholder: '/downloads',
+      value: settings.sabnzbd_downloads_root_path, placeholder: '/downloads', inline: true,
     });
     buildConnectionField(downloadsMountWrap, {
       label: '... as this program sees it (the folder mounted into this container)', key: 'local_downloads_mount',
-      value: settings.local_downloads_mount, placeholder: '/downloads',
+      value: settings.local_downloads_mount, placeholder: '/downloads', inline: true,
     });
     // Only meaningful for the 'sidecar_sabnzbd' source -- previously
     // always shown regardless (a real bug the user caught: the hint
@@ -3498,18 +3405,12 @@
     section.downloadsMountWrap = downloadsMountWrap; // the setup guide shows just this part
 
     const intervalInput = el('input', { type: 'number', min: '0.1', step: '0.1', value: settings.file_import_interval_hours || '0.25' });
-    section.appendChild(el('label', {}, ['Check interval (hours): ', intervalInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'file_import_interval_hours', value: intervalInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'file_import_interval_hours' }, ['Check interval (hours): ', intervalInput]));
+    saveSetting(section, { key: 'file_import_interval_hours', label: 'File import: check interval (hours)', controls: [intervalInput], read: () => intervalInput.value, write: (v) => { intervalInput.value = v; } });
 
     // Fingerprint upload (v0.106.7): off by default -- a submission is public at StashDB and cannot be undone.
     const uploadBox = el('input', { type: 'checkbox' });
     uploadBox.checked = settings.fingerprint_upload_enabled === 'true';
-    const uploadStatus = el('span', { className: 'srw-key-status' });
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Fingerprints' }));
     section.appendChild(el('p', {
       className: 'srw-hint',
@@ -3517,19 +3418,9 @@
         + 'also submit the file\'s fingerprints to StashDB ("Correct + submit to StashDB", with your Stash\'s StashDB account, like the tagger\'s '
         + '"Submit fingerprints"). It is public and cannot be undone, so it is off until you allow it. Without it that button is locked.',
     }));
-    section.appendChild(el('label', {}, [uploadBox, ' Allow submitting fingerprints to StashDB']));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const value = uploadBox.checked ? 'true' : 'false';
-        const result = await window.SRW.runOp('settings_set', { key: 'fingerprint_upload_enabled', value });
-        if (result && result.error) { uploadStatus.textContent = ` error: ${result.error}`; return; }
-        settings.fingerprint_upload_enabled = value;
-        uploadStatus.textContent = ' saved';
-        setTimeout(() => { uploadStatus.textContent = ''; }, 2000);
-      },
-    }));
-    section.appendChild(uploadStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'fingerprint_upload_enabled' }, [uploadBox, ' Allow submitting fingerprints to StashDB']));
+    saveSetting(section, { key: 'fingerprint_upload_enabled', label: 'Allow submitting fingerprints to StashDB', controls: [uploadBox],
+      read: () => (uploadBox.checked ? 'true' : 'false'), write: (v) => { uploadBox.checked = v === 'true'; }, onSaved: (v) => { settings.fingerprint_upload_enabled = v; } });
 
     const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run file import now' });
     const runStatus = el('span', { className: 'srw-key-status' });
@@ -3585,39 +3476,22 @@
         + 'overwritten outright — the safety net the 2026-09-19 data-loss incident didn’t have.',
     }));
     const recycleBinPathInput = el('input', { type: 'text', value: settings.recycle_bin_path || '.recycle-bin' });
-    section.appendChild(el('label', {}, ['Path (relative to the library mount): ', recycleBinPathInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'recycle_bin_path', value: recycleBinPathInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'recycle_bin_path' }, ['Path (relative to the library mount): ', recycleBinPathInput]));
+    saveSetting(section, { key: 'recycle_bin_path', label: 'Recycle bin: path (relative to the library mount)', controls: [recycleBinPathInput], read: () => recycleBinPathInput.value, write: (v) => { recycleBinPathInput.value = v; } });
     section.appendChild(el('br'));
 
     const cleanupDaysInput = el('input', {
       type: 'number', min: '0', step: '1', value: settings.recycle_bin_cleanup_days || '7',
     });
-    section.appendChild(el('label', {}, ['Delete after (days): ', cleanupDaysInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'recycle_bin_cleanup_days', value: cleanupDaysInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'recycle_bin_cleanup_days' }, ['Delete after (days): ', cleanupDaysInput]));
+    saveSetting(section, { key: 'recycle_bin_cleanup_days', label: 'Recycle bin: delete after (days)', controls: [cleanupDaysInput], read: () => cleanupDaysInput.value, write: (v) => { cleanupDaysInput.value = v; } });
 
     const cleanupIntervalInput = el('input', {
       type: 'number', min: '1', step: '1', value: settings.recycle_bin_cleanup_interval_hours || '24',
     });
     section.appendChild(el('br'));
-    section.appendChild(el('label', {}, ['Check interval (hours): ', cleanupIntervalInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', {
-          key: 'recycle_bin_cleanup_interval_hours', value: cleanupIntervalInput.value,
-        });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'recycle_bin_cleanup_interval_hours' }, ['Check interval (hours): ', cleanupIntervalInput]));
+    saveSetting(section, { key: 'recycle_bin_cleanup_interval_hours', label: 'Recycle bin: check interval (hours)', controls: [cleanupIntervalInput], read: () => cleanupIntervalInput.value, write: (v) => { cleanupIntervalInput.value = v; } });
 
     const cleanupStatus = el('span', { className: 'srw-key-status' });
     const cleanupBtn = el('button', {
@@ -3693,17 +3567,8 @@
     const historyDaysInput = el('input', {
       type: 'number', min: '0', step: '1', value: settings.history_retention_days || '14',
     });
-    const historyStatus = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, ['Keep entries for (days): ', historyDaysInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'history_retention_days', value: historyDaysInput.value });
-        historyStatus.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-        setTimeout(() => { historyStatus.textContent = ''; }, 2000);
-      },
-    }));
-    section.appendChild(historyStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'history_retention_days' }, ['Keep entries for (days): ', historyDaysInput]));
+    saveSetting(section, { key: 'history_retention_days', label: 'History: keep entries for (days)', controls: [historyDaysInput], read: () => historyDaysInput.value, write: (v) => { historyDaysInput.value = v; } });
 
     // SABnzbd's Archive (v0.222.3): its duplicate detection reads it, so an old entry can block a re-grab with "Duplicate NZB"
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'SABnzbd archive' }));
@@ -3714,17 +3579,8 @@
     const archiveDaysInput = el('input', {
       type: 'number', min: '0', step: '1', value: settings.sab_archive_purge_days || '30',
     });
-    const archiveStatus = el('span', { className: 'srw-key-status' });
-    section.appendChild(el('label', {}, ['Remove entries older than (days): ', archiveDaysInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        const result = await window.SRW.runOp('settings_set', { key: 'sab_archive_purge_days', value: archiveDaysInput.value });
-        archiveStatus.textContent = result && result.error ? ` error: ${result.error}` : ' saved';
-        setTimeout(() => { archiveStatus.textContent = ''; }, 2000);
-      },
-    }));
-    section.appendChild(archiveStatus);
+    section.appendChild(el('label', { 'data-setting-key': 'sab_archive_purge_days' }, ['Remove entries older than (days): ', archiveDaysInput]));
+    saveSetting(section, { key: 'sab_archive_purge_days', label: 'SABnzbd archive: remove entries older than (days)', controls: [archiveDaysInput], read: () => archiveDaysInput.value, write: (v) => { archiveDaysInput.value = v; } });
 
     return section;
   }
@@ -3782,24 +3638,23 @@
       modeRow.hidden = !sw.checked;
       state.textContent = !sw.checked ? ' off' : (mode.value === 'on' ? ' ON: scenes you mark Organized are moved' : ' ON, preview only: nothing is moved');
     };
-    const save = async () => {
-      const value = !sw.checked ? 'off' : mode.value;
-      const r = await window.SRW.runOp('settings_set', { key: 'organized_hook', value });
-      if (r.error) { window.SRW.notify('Organized hook', r.error, 'error'); return; }
-      settings.organized_hook = value;
-      show();
-    };
-    sw.addEventListener('change', save);
-    mode.addEventListener('change', save);
+    sw.addEventListener('change', show);
+    mode.addEventListener('change', show);
     show();
-    return el('div', { className: 'srw-settings-section' }, [
+    const hookSection = el('div', { className: 'srw-settings-section' }, [
       el('h4', { textContent: 'Organized hook' }),
       el('p', { className: 'srw-hint', textContent: 'Off by default -- you decide whether to use it. When it is on, marking a scene Organized in Stash moves/renames it: a movie scene (in ONE group of Stash) '
         + 'goes to the movie template (Naming > Movies/Groups), a scene in an import source folder with a matching provider id goes to the naming scheme -- the same plan as Library > Import folder, '
         + 'for that one scene, and a scene with a provider id in the library folder scenes/ is brought to the naming scheme the way Organize library does it (fingerprint-checked, title and date from the provider, the studio in its provider spelling). Other scenes are left alone and History says why. Start with Preview. While another plugin that renames files (renamerOnUpdate ...) is enabled in Stash '
         + 'the hook is held back, see the Safety check above. The plugin has to be reloaded once for Stash to know the hook.' }),
-      el('label', {}, [sw, ' Move / rename a scene when I mark it Organized in Stash']), state, modeRow,
+      el('label', { 'data-setting-key': 'organized_hook' }, [sw, ' Move / rename a scene when I mark it Organized in Stash']), state, modeRow,
     ]);
+    // one value: off / preview / on
+    saveSetting(hookSection, { key: 'organized_hook', label: 'Organized hook', controls: [sw, mode], autoSave: true,
+      read: () => (!sw.checked ? 'off' : mode.value),
+      write: (v) => { sw.checked = v !== 'off'; mode.value = v === 'on' ? 'on' : 'preview'; show(); },
+      onSaved: (v) => { settings.organized_hook = v; show(); } });
+    return hookSection;
   }
 
   function buildFileNamingSection(settings) {
@@ -3828,22 +3683,12 @@
         + 'Illegal characters of file names are replaced by a space; a name longer than the file system allows has its title shortened.',
     }));
     const sceneFormatInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.scene_naming_format || '' });
-    section.appendChild(el('label', { className: 'srw-wide' }, ['Scene Format: ', sceneFormatInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'scene_naming_format', value: sceneFormatInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'scene_naming_format', className: 'srw-wide' }, ['Scene Format: ', sceneFormatInput]));
+    saveSetting(section, { key: 'scene_naming_format', label: 'Naming: scene file format', controls: [sceneFormatInput], read: () => sceneFormatInput.value, write: (v) => { sceneFormatInput.value = v; } });
 
     const folderFormatInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.scene_folder_format || '' });
-    section.appendChild(el('label', { className: 'srw-wide' }, ['Scene Folder Format: ', folderFormatInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'scene_folder_format', value: folderFormatInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'scene_folder_format', className: 'srw-wide' }, ['Scene Folder Format: ', folderFormatInput]));
+    saveSetting(section, { key: 'scene_folder_format', label: 'Naming: scene folder format', controls: [folderFormatInput], read: () => folderFormatInput.value, write: (v) => { folderFormatInput.value = v; } });
 
     // Movies (v0.194.0): the same template language for films -- downloads of the Movies wishlist, Import folder / "Organized" hook for grouped scenes.
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Movies/Groups' }));
@@ -3856,14 +3701,10 @@
       el('code', { textContent: `{${t.token}}` }), el('span', { textContent: ` — ${t.desc}` })]))));
     const movieFolderInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.movie_folder_format || 'Movies/{Movie Title}< ({Movie Year})>' });
     const movieFileInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.movie_naming_format || '{Movie Title}< ({Movie Year})>< - part {Part Number}> {Quality Full}' });
-    const saveMovieFormat = (key, input) => async (e) => {
-      const r = await window.SRW.runOp('settings_set', { key, value: input.value });
-      if (r.error) window.SRW.notify('Naming', r.error, 'error'); else window.SRW.notify('Naming', 'Saved.', 'success');
-    };
-    section.appendChild(el('label', { className: 'srw-wide' }, ['Movie Folder Format: ', movieFolderInput]));
-    section.appendChild(el('button', { className: 'srw-btn', textContent: 'Save', onClick: saveMovieFormat('movie_folder_format', movieFolderInput) }));
-    section.appendChild(el('label', { className: 'srw-wide' }, ['Movie File Format: ', movieFileInput]));
-    section.appendChild(el('button', { className: 'srw-btn', textContent: 'Save', onClick: saveMovieFormat('movie_naming_format', movieFileInput) }));
+    [['movie_folder_format', 'Movie Folder Format', movieFolderInput], ['movie_naming_format', 'Movie File Format', movieFileInput]].forEach(([key, label, input]) => {
+      section.appendChild(el('label', { className: 'srw-wide', 'data-setting-key': key }, [`${label}: `, input]));
+      saveSetting(section, { key, label, controls: [input], read: () => input.value, write: (v) => { input.value = v; } });
+    });
 
     // Example under the format fields (v0.193.0): what the formats, replacement rules and tag folders -- also unsaved edits -- produce. Writes nothing.
     const previewBox = el('div', { className: 'srw-hint', style: 'margin: 0.5rem 0;' });
@@ -3895,7 +3736,9 @@
       if (!Array.isArray(rules)) rules = [];
       const box = el('div');
       const rows = el('div');
-      const status = el('span', { className: 'srw-key-status' });
+      let field = null; // the draft field of this list (null where the rows keep their own Save button)
+      const touch = () => { if (field) field.touch(); };
+      const cleanRules = () => rules.filter((r) => fields.some((f) => String(r[f.name] || '').trim()));
       const draw = () => {
         rows.replaceChildren(...rules.map((rule, i) => {
           const inputs = fields.map((f) => {
@@ -3903,27 +3746,24 @@
               ? el('select', {}, f.options.map((o) => el('option', { value: o, textContent: o })))
               : el('input', { type: 'text', placeholder: f.placeholder, style: `width: ${f.width || '12rem'};` });
             control.value = rule[f.name] || f.default || '';
-            control.addEventListener('input', () => { rule[f.name] = control.value; previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); });
+            control.addEventListener('input', () => { rule[f.name] = control.value; previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); touch(); });
             return control;
           });
-          const move = (d) => () => { const j = i + d; if (j < 0 || j >= rules.length) return; [rules[i], rules[j]] = [rules[j], rules[i]]; draw(); previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); };
+          const move = (d) => () => { const j = i + d; if (j < 0 || j >= rules.length) return; [rules[i], rules[j]] = [rules[j], rules[i]]; draw(); previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); touch(); };
           return el('div', { className: 'srw-toolbar' }, [...inputs,
             el('button', { className: 'srw-btn', textContent: '↑', title: 'Up (higher priority / earlier)', onClick: move(-1) }),
             el('button', { className: 'srw-btn', textContent: '↓', title: 'Down', onClick: move(1) }),
-            el('button', { className: 'srw-btn', textContent: 'Remove', onClick: () => { rules.splice(i, 1); draw(); previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); } })]);
+            el('button', { className: 'srw-btn', textContent: 'Remove', onClick: () => { rules.splice(i, 1); draw(); previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); touch(); } })]);
         }));
       };
       box.append(el('p', { className: 'srw-subsection-heading', textContent: title }), el('p', { className: 'srw-hint', textContent: hint }), rows,
         el('div', { className: 'srw-toolbar' }, [
-          el('button', { className: 'srw-btn', textContent: addLabel, onClick: () => { rules.push({}); draw(); } }),
-          el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Save', onClick: async () => {
-            const clean = rules.filter((r) => fields.some((f) => String(r[f.name] || '').trim()));
-            const r = await window.SRW.runOp('settings_set', { key, value: JSON.stringify(clean) });
-            status.textContent = r.error ? ` error: ${r.error}` : ' saved';
-            if (!r.error) { rules = clean; settings[key] = JSON.stringify(clean); draw(); }
-          } }),
-          status]));
+          el('button', { className: 'srw-btn', textContent: addLabel, onClick: () => { rules.push({}); draw(); } })]));
       draw();
+      // the list as one JSON value (empty rows left out); the page's Save writes it, a re-draw of the rows follows
+      field = saveSetting(box, { key, label: title, controls: [rows], read: () => JSON.stringify(cleanRules()),
+        write: (v) => { try { rules = JSON.parse(v); } catch (e) { rules = []; } draw(); previewExtra = { ...previewExtra, [previewKey]: rules }; refreshPreview(); },
+        onSaved: (v) => { rules = cleanRules(); settings[key] = v; draw(); } }).field || null;
       return box;
     }
     section.appendChild(ruleEditor({
@@ -3944,10 +3784,10 @@
     const hardlinksInput = el('input', { type: 'checkbox' });
     hardlinksInput.checked = (settings.use_hardlinks || 'true') === 'true';
     const hardlinksLabel = el('label', {}, [hardlinksInput, ' Use hardlinks instead of copy']);
-    hardlinksInput.addEventListener('change', async () => {
-      await window.SRW.runOp('settings_set', { key: 'use_hardlinks', value: hardlinksInput.checked ? 'true' : 'false' });
-    });
+    hardlinksLabel.dataset.settingKey = 'use_hardlinks';
     section.appendChild(hardlinksLabel);
+    saveSetting(section, { key: 'use_hardlinks', label: 'Use hardlinks instead of copy', controls: [hardlinksInput], autoSave: true,
+      read: () => (hardlinksInput.checked ? 'true' : 'false'), write: (v) => { hardlinksInput.checked = v === 'true'; } });
 
     // Whisparr's own Media Management > Permissions section (Set
     // Permissions / chmod Folder / chown Group), added 2026-09-19 --
@@ -3958,32 +3798,20 @@
     const setPermissionsInput = el('input', { type: 'checkbox' });
     setPermissionsInput.checked = (settings.set_permissions || 'false') === 'true';
     const setPermissionsLabel = el('label', {}, [setPermissionsInput, ' Set permissions on import']);
-    setPermissionsInput.addEventListener('change', async () => {
-      await window.SRW.runOp('settings_set', {
-        key: 'set_permissions', value: setPermissionsInput.checked ? 'true' : 'false',
-      });
-    });
+    setPermissionsLabel.dataset.settingKey = 'set_permissions';
     section.appendChild(setPermissionsLabel);
+    saveSetting(section, { key: 'set_permissions', label: 'Set permissions on import', controls: [setPermissionsInput], autoSave: true,
+      read: () => (setPermissionsInput.checked ? 'true' : 'false'), write: (v) => { setPermissionsInput.checked = v === 'true'; } });
     section.appendChild(el('br'));
 
     const chmodInput = el('input', { type: 'text', value: settings.chmod_folder || '755', style: 'width: 5rem;' });
-    section.appendChild(el('label', {}, ['Chmod folder: ', chmodInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'chmod_folder', value: chmodInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'chmod_folder' }, ['Chmod folder: ', chmodInput]));
+    saveSetting(section, { key: 'chmod_folder', label: 'Permissions: chmod folder', controls: [chmodInput], read: () => chmodInput.value, write: (v) => { chmodInput.value = v; } });
 
     const chownGroupInput = el('input', { type: 'text', value: settings.chown_group || '', placeholder: '(not set)' });
     section.appendChild(el('br'));
-    section.appendChild(el('label', {}, ['Chown group: ', chownGroupInput]));
-    section.appendChild(el('button', {
-      className: 'srw-btn', textContent: 'Save',
-      onClick: async () => {
-        await window.SRW.runOp('settings_set', { key: 'chown_group', value: chownGroupInput.value });
-      },
-    }));
+    section.appendChild(el('label', { 'data-setting-key': 'chown_group' }, ['Chown group: ', chownGroupInput]));
+    saveSetting(section, { key: 'chown_group', label: 'Permissions: chown group', controls: [chownGroupInput], read: () => chownGroupInput.value, write: (v) => { chownGroupInput.value = v; } });
 
     return section;
   }
@@ -4196,6 +4024,7 @@
   // The Watchlist page (v0.147.0): the list of watched studios/performers plus Probably inactive and Hidden studios as tabs (the Source setting is in Settings > General since v0.148.0).
   // Lives in this file because it shares the builders above; a file of its own is part of the later cleanup.
   async function renderWatchlistPage(container) {
+    draft = null; painters = []; window.SRW.leaveGuard.clear(); // the rows of this page keep their own Save buttons
     const { el } = window.SRW;
     container.innerHTML = '';
     container.appendChild(window.SRW.buildPageHeader('watchlist'));
@@ -4223,6 +4052,7 @@
   }
 
   async function renderWatchlist(container) {
+    draft = null; painters = []; window.SRW.leaveGuard.clear(); // the rows of this page keep their own Save buttons
     const { el } = window.SRW;
     const wrap = container.querySelector('.srw-watchlist-wrap');
     wrap.textContent = 'Loading...';
@@ -4298,6 +4128,7 @@
   // done is read from the real state (GET /setup/status), not from a stored flag. "Later" is remembered by this browser only.
   const SETUP_LATER_KEY = 'srw:setup-later';
   async function renderSetup(container) {
+    draft = null; painters = []; window.SRW.leaveGuard.clear(); // the rows of this page keep their own Save buttons
     const { el, notify } = window.SRW;
     container.innerHTML = '';
     container.appendChild(window.SRW.buildPageHeader('settings'));

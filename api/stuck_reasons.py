@@ -171,6 +171,6 @@ def reasons(db, scenes, today=None):
             group, detail, torrents = classify(row["last_search_result"], details, row["day"], fallback_days, today, limits)
             if row["last_search_result"] == "daily_grab_cap":
                 detail = indexer_search.grab_cap_text(db)  # with the limit as it is set now
-            out[f"{provider}:{sid}"] = {"group": group, "detail": detail, "torrents": torrents,
+            out[f"{provider}:{sid}"] = {"group": group, "detail": detail, "torrents": torrents, "result": row["last_search_result"],
                                         "too_large": too_large_results((details or {}).get("candidates"), limits)}
     return out

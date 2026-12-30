@@ -927,8 +927,42 @@ def stuck_reasons(body: dict):
     """Why each of these wishlist scenes is stuck (Activity > Stuck's Reason filter, v0.264.0), see stuck_reasons.py. Read-only.
     {"scenes": [{provider, scene_stashdb_id}]} -> {"groups": [{key, label}], "reasons": {"provider:id": {group, detail, torrents}}}."""
     import stuck_reasons
-    return {"groups": [{"key": k, "label": label} for k, label in stuck_reasons.GROUPS],
-            "reasons": stuck_reasons.reasons(_db, body.get("scenes") or [])}
+    found = stuck_reasons.reasons(_db, body.get("scenes") or [])
+    _add_library_matches(found)
+    return {"groups": [{"key": k, "label": label} for k, label in stuck_reasons.GROUPS], "reasons": found}
+
+
+_library_match_cache = {}  # "provider:id" -> (read at, description or None): the Stuck page asks on every visit, Stash and the provider need not answer each time
+LIBRARY_MATCH_TTL = 600
+
+
+def _add_library_matches(found):
+    """`library` on every stuck scene whose last result is "a scene with the same title, date and studio is in the library" (maybe_in_library): the Stash
+    scene it is about, its ids and file hashes and what the provider has, so the user can judge whether it is the wanted scene (owned_check.describe())."""
+    import owned_check
+    keys = [k for k, v in found.items() if v.get("result") == "maybe_in_library"]
+    now = time.time()
+    todo = [k for k in keys if k not in _library_match_cache or now - _library_match_cache[k][0] > LIBRARY_MATCH_TTL]
+    if todo:
+        wanted = []
+        with _db.connect() as conn:
+            for k in todo:
+                provider, _, sid = k.partition(":")
+                row = conn.execute("SELECT provider, scene_stashdb_id, title, studio_name, COALESCE(scene_date, substr(scene_created, 1, 10)) AS scene_date FROM release "
+                                   "WHERE provider = ? AND scene_stashdb_id = ? LIMIT 1", (provider, sid)).fetchone()
+                if row:
+                    wanted.append(dict(row))
+        try:
+            described = owned_check.describe(_get_stash_client(), _get_provider_client, wanted)
+        except Exception:
+            logger.warning("releases: describing the library matches failed", exc_info=True)
+            described = {}
+        for r in wanted:
+            _library_match_cache[f"{r['provider']}:{r['scene_stashdb_id']}"] = (now, described.get(r["scene_stashdb_id"]))
+    for k in keys:
+        hit = _library_match_cache.get(k)
+        if hit and hit[1]:
+            found[k]["library"] = hit[1]
 
 
 @router.post("/fill-cast")

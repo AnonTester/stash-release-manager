@@ -213,15 +213,22 @@
                 + (renamerNote(res).trim() || ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : why ? `It was NOT renamed: ${why.reason || 'see Library > Organize library'}.` : 'It already had the right name.')), bad ? 'error' : 'success');
             })), 'srw-btn srw-btn-primary'));
       }
-      options.push(option(['faFilm', 'faCheck'], 'Other video, keep file',
-        found && found.source !== 'name' && !found.duplicate_of ? `Keep the file as “${found.title}” (tagged, named for the library), take the download out of the client, blocklist it and search “${r.title}” again.`
-          : `Keep the file in the library as a video of its own (named after the title, date and studio in Stash), blocklist the download and search “${r.title}” again. Nothing is deleted.`,
-        (e) => confirmInline(e.currentTarget, `Keep the file, remove the download from the download client, blocklist it and search “${r.title}” again? Nothing is deleted from the library.`,
-          () => run('Other video, keep file', 'releases_keep_file', {}, (res) => {
-            const what = res.placed ? `The file now belongs to “${res.title}” (tagged).` : `The file is kept${(res.left_to_renamer || []).length ? '' : ` as ${res.new_path}`}.`;
-            notify('Other video, keep file', `${what}${renamerNote(res)} “${r.title}” is searched again.${res.placed || res.blocklisted_title ? '' : ' The download’s name is unknown, so it could not be blocklisted.'}`,
-              res.placed || res.blocklisted_title ? 'success' : 'error');
-          }))));
+      // "Keep as a separate video" (before: "Other video, keep file", v0.315.4): "Use for X" above already keeps the file as the scene X when X is
+      // confirmed by the file's fingerprints and can take it -- the two did the same thing then, so this one is only offered when it is not.
+      // Otherwise it tries X anyway (a match from the release name only) and, when no scene fits, keeps the file as a video of its own.
+      if (!v.can_use_for_found) {
+        const KEEP = 'Keep as a separate video';
+        const mayTry = found && !found.duplicate_of;
+        options.push(option(['faFilm', 'faCheck'], KEEP,
+          mayTry ? `Tries to keep the file as “${found.title}” (tagged, named for the library)${found.source === 'name' ? ' — only the release name points to it, the file’s fingerprints do not confirm it' : ''}. If that scene cannot take it, the file stays in the library as a video of its own (named from the data in Stash). Either way the download is taken out of the client and blocklisted and “${r.title}” is searched again. Nothing is deleted.`
+            : `Keep the file in the library as a video of its own (named after the title, date and studio in Stash), blocklist the download and search “${r.title}” again. Nothing is deleted.`,
+          (e) => confirmInline(e.currentTarget, `Keep the file, remove the download from the download client, blocklist it and search “${r.title}” again? Nothing is deleted from the library.`,
+            () => run(KEEP, 'releases_keep_file', {}, (res) => {
+              const what = res.placed ? `The file now belongs to “${res.title}” (tagged).` : `The file is kept${(res.left_to_renamer || []).length ? '' : ` as ${res.new_path}`}.`;
+              notify(KEEP, `${what}${renamerNote(res)} “${r.title}” is searched again.${res.placed || res.blocklisted_title ? '' : ' The download’s name is unknown, so it could not be blocklisted.'}`,
+                res.placed || res.blocklisted_title ? 'success' : 'error');
+            }))));
+      }
       options.push(option('faRotateRight', v.wanted_elsewhere ? 'Discard anyway' : 'Discard download and search again',
         `The file goes to the recycle bin (restorable in Settings), the download is blocklisted and ${v.is_upgrade ? 'the upgrade stays wanted' : `“${r.title}” goes back on the wishlist`}.`
           + (v.wanted_elsewhere ? ` Note: the file is a scene you want (“${found.title}”).` : ''),
@@ -785,6 +792,17 @@
           title: r.last_search_at ? `Last checked: ${r.last_search_at.slice(0, 16).replace('T', ' ')}` : '',
           textContent: r._why ? r._why.detail : window.SRW.searchStatusLabel(r.download_job_id, r.last_search_result, r.own_search_from),
         }));
+      }
+      // "A scene with the same title, date and studio is in the library": the Stash scene it is about, as a link, with its ids and file hashes and what
+      // the provider has for the wanted scene, to judge whether it is the same scene (v0.315.8; the sidecar finds it, owned_check.describe()).
+      const library = showSearchStatus && r._why && r._why.library;
+      if (library) {
+        li.push(el('div', { className: 'srw-library-match' }, [
+          document.createTextNode('In your library: '),
+          el('a', { href: `/scenes/${library.scene_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open this scene in your Stash',
+            textContent: library.title || `scene ${library.scene_id}` }),
+          document.createTextNode(` — ${library.text}`),
+        ]));
       }
       // A result the size limit refused (v0.264.2): "Accept anyway" downloads the smallest of them (the sizes and the limit are in the reason text; the
       // others can be picked in Last search). The grab does not look at the limit again; it is the same call as Grab in Last search.

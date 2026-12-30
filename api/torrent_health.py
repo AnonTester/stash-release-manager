@@ -13,6 +13,9 @@ the grab is not fire-and-forget. `run()` looks at every torrent the sidecar star
   blocked by hash; when there is no other one the state is `stuck` and the search is repeated every `torrent_alt_search_hours`;
 * qBittorrent state `error` / `missingFiles`, or the torrent is gone from the client -> `error` / `missing`: flagged; the same switch rule as
   for a dead torrent applies when nothing was downloaded;
+* a dead torrent (nothing real downloaded: stuck in "downloading metadata", or at 0 %) that has made no progress for `torrent_give_up_hours` (8) of
+  observed time is given up even when no other torrent was found (v0.316.1): another one is searched for right away (a scene), the dead one is
+  removed with its partial data and blocked by its hash, and the scene / movie is back in the search queue. 0 = never. "Keep waiting" holds it back;
 * a stuck / stalled torrent that moves again is `ok` again, and is still watched.
 
 Nothing is ever deleted unless a replacement was grabbed first (or the user says so). `classify()` is a pure function of the torrent, the
@@ -37,7 +40,7 @@ GONE_DETAIL = "removed from the download client"
 
 
 def default_cfg():
-    return {"stall_s": 3600.0, "real_progress": 0.05, "alt_s": 6 * 3600.0, "max_gap_s": 5400.0}
+    return {"stall_s": 3600.0, "real_progress": 0.05, "alt_s": 6 * 3600.0, "max_gap_s": 5400.0, "give_up_s": 8 * 3600.0}
 
 
 def load_cfg(db):
@@ -49,7 +52,7 @@ def load_cfg(db):
             return float(default)
     minutes = num("torrent_health_minutes", 30)
     return {"stall_s": num("torrent_stall_hours", 1) * 3600, "real_progress": num("torrent_real_progress_percent", 5) / 100,
-            "alt_s": num("torrent_alt_search_hours", 6) * 3600,
+            "alt_s": num("torrent_alt_search_hours", 6) * 3600, "give_up_s": max(num("torrent_give_up_hours", 8), 0) * 3600,
             # two looks further apart than this are not "continuous" (2.5 rounds, at least 30 minutes)
             "max_gap_s": max(2.5 * minutes * 60, 1800.0)}
 
@@ -148,7 +151,7 @@ def error_text(raw, found=None):
 def classify(torrent, prev, now, cfg, error_found=None):
     """What to make of one torrent right now. `torrent` = the client's dict or None (not in the client), `prev` = the stored row (dict) or None
     (first sight). Returns {state, detail, progress, max_progress, last_progress_change_at, stalled_since, stalled_s, done, action} where action
-    is 'switch' (look for another torrent now) or 'none'.
+    is 'switch' (look for another torrent now), 'remove' (a dead torrent without progress for `give_up_s`: give it up, see run()) or 'none'.
 
     The stall time is OBSERVED time, never wall-clock: neither the sidecar nor the download client runs all the time. Two looks at most
     `max_gap_s` apart with no progress in between add the time between them; a longer gap (the sidecar was off, the client was off or
@@ -216,7 +219,10 @@ def classify(torrent, prev, now, cfg, error_found=None):
     if real:
         out.update(state=STALLED, detail=detail)  # flagged only: it had real progress, it is never given up
         return out
-    return dead(STUCK, detail)
+    verdict = dead(STUCK, detail)
+    if cfg.get("give_up_s") and stalled_s >= cfg["give_up_s"] and not kept:   # `real` is False here
+        verdict["action"] = "remove"
+    return verdict
 
 
 # -- the stored rows ---------------------------------------------------------------------------------------------------------------
@@ -317,7 +323,7 @@ def run(db, hooks, now=None, client_factory=None):
     now = time.time() if now is None else now
     cfg = load_cfg(db)
     make_client = client_factory or client_for
-    summary = {"checked": 0, "problems": 0, "switched": 0, "unreachable": 0, "offline": 0}
+    summary = {"checked": 0, "problems": 0, "switched": 0, "removed": 0, "unreachable": 0, "offline": 0}
     by_client = {}
     for t in targets(db):
         by_client.setdefault(t["client_id"], []).append(t)
@@ -366,6 +372,21 @@ def run(db, hooks, now=None, client_factory=None):
                 "seeds": (torrent or {}).get("num_complete") if torrent else None, "peers": (torrent or {}).get("num_incomplete") if torrent else None,
                 "availability": (torrent or {}).get("availability") if torrent else None, "raw_state": (torrent or {}).get("state"),
             }
+            if verdict["action"] == "remove":
+                # dead for the give-up time: another torrent if the search finds one (scenes), otherwise the dead one goes anyway
+                outcome = ""
+                if t["kind"] == "scene" and not t.get("upgrade"):
+                    try:
+                        outcome = _switch(db, t, torrent, client, hooks)
+                    except Exception:
+                        logger.exception("torrent health: looking for an alternative failed for %r", t["title"])
+                if outcome == "grabbed":
+                    summary["switched"] += 1
+                    delete_row(db, client_id, job_id)
+                    continue
+                _abandon_row(db, {**row, "detail": verdict["detail"]}, auto=True)
+                summary["removed"] += 1
+                continue
             if verdict["action"] == "switch" and not t.get("upgrade"):
                 row["last_alt_search_at"] = now
                 try:
@@ -486,6 +507,14 @@ def abandon(db, client_id, job_id):
     row = get_row(db, client_id, job_id)
     if row is None:
         return {"error": "this torrent is not on the monitor's list (any more)"}
+    return _abandon_row(db, row)
+
+
+def _abandon_row(db, row, auto=False):
+    """The work of abandon(). `auto` = the monitor gave a dead torrent up by itself (the notes and the History entry say so)."""
+    client_id, job_id = row["client_id"], row["job_id"]
+    detail = row.get("detail") or ""
+    why = detail.split(" -- ")[0] if detail.startswith("no progress for") else "no progress"
     client = _client_of(db, client_id)
     if client is not None:
         remove_torrent(client, row["job_id"])
@@ -493,7 +522,8 @@ def abandon(db, client_id, job_id):
         import release_repo
         release_repo.add_review_rejected_title(db, row["provider"], row["scene_id"], "hash:" + row["job_id"])
         release_repo.set_download_job_for_scene(db, row["provider"], row["scene_id"], None, None)
-        release_repo.set_search_result_for_scene(db, row["provider"], row["scene_id"], "download failed: torrent removed by hand")
+        release_repo.set_search_result_for_scene(db, row["provider"], row["scene_id"],
+                                                 f"download failed: {why}, torrent removed" if auto else "download failed: torrent removed by hand")
         try:  # an UPGRADE download: its candidate must not stay 'grabbed' (it refused every new "add as upgrade"); back on the upgrade list
             import upgrades
             upgrades.return_to_upgrade_list(db, row["provider"], row["scene_id"])
@@ -504,12 +534,16 @@ def abandon(db, client_id, job_id):
         import film_repo
         film = film_repo.get(db, row["film_id"])
         if film:
-            msg = f"The torrent was removed ({row['detail']}) -- back on the wishlist"
+            msg = (f"The torrent was removed automatically ({why}) -- back on the wishlist" if auto
+                   else f"The torrent was removed ({row['detail']}) -- back on the wishlist")
             film_repo.update(db, film["id"], **film_import._fail_back(film), download_job_id=None, download_client_id=None, import_error=msg,
                              last_search_result="download_failed",
                              rejected_titles=[*film.get("rejected_titles", []), "hash:" + row["job_id"]])
     delete_row(db, client_id, job_id)
-    _history(row, "warning", f"Torrent removed by hand, back in the search queue: {row['title']}")
+    if auto:
+        _history(row, "warning", f"Dead torrent removed and blocked ({why}), back in the search queue: {row['title']}")
+    else:
+        _history(row, "warning", f"Torrent removed by hand, back in the search queue: {row['title']}")
     return {"ok": True}
 
 

@@ -78,6 +78,28 @@ def source_missing_message(error, local_path, client_path):
             "check the download client's folder pair: the folder as the client calls it / as this program sees it")
 
 
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
+# What sits next to pictures in a photo set (or next to any release) without being a video; anything else (an archive that is not unpacked yet,
+# a partial file) means the download may still be turning into a video, so it is waited for.
+HARMLESS_EXTENSIONS = {".nfo", ".txt", ".sfv", ".md5", ".url", ".diz", ".db", ".ini", ".xml", ".m3u", ".html", ".htm"}
+
+
+def pictures_only(local_path):
+    """True when `local_path` is a folder that holds pictures and nothing that could be, or become, a video (v0.315.9): a photo set that was
+    grabbed as a scene. Such a download never imports, so it is rejected at once instead of being retried for ever."""
+    if not os.path.isdir(local_path):
+        return False
+    images = 0
+    for _root, _dirs, files in os.walk(local_path):
+        for name in files:
+            ext = os.path.splitext(name)[1].lower()
+            if ext in IMAGE_EXTENSIONS:
+                images += 1
+            elif ext not in HARMLESS_EXTENSIONS:
+                return False
+    return images > 0
+
+
 def _find_media_file(local_path):
     """`local_path` may already be a single file (some releases) or a
     folder (most -- the release's own folder, possibly alongside nfo/
@@ -390,6 +412,8 @@ def _import_one(db, stash_client, stashdb_client, source_item, source_remote_roo
         # existing automatic per-cycle retry keep running unchanged.
         # Only the reason becomes visible now (Activity page's "Stuck"
         # section), where it was previously silent.
+        if pictures_only(local_output_path):
+            return _reject_pictures_only(db, provider, stash_id, local_output_path, keep_source=keep_source)
         error = source_missing_message(e, local_output_path, source_item["output_path"])
         release_repo.set_import_error_for_scene(db, provider, stash_id, "source_missing", error)
         history.scene("warning", "import", "Downloaded file not found -- retrying automatically", provider, stash_id,
@@ -575,6 +599,30 @@ def _reject_unreadable(db, provider, stash_id, source_file, local_output_path,
         logger.exception("couldn't move the unreadable download %s to the recycle bin", source_file)
     release_repo.set_download_job_for_scene(db, provider, stash_id, None, None)
     release_repo.set_import_error_for_scene(db, provider, stash_id, "unreadable", detail)
+    history.scene("warning", "import", f"Download rejected: {detail}", provider, stash_id)
+    return {"stash_id": stash_id, "status": "failed", "error": detail}
+
+
+def _reject_pictures_only(db, provider, stash_id, local_output_path, keep_source=False):
+    """The finished download holds only pictures (a photo set, v0.315.9): there is nothing to import and a retry never helps. Like
+    _reject_unreadable(): this release name is blocklisted for the scene and the scene is searched again. A torrent stays in the client (the
+    user's to remove); a usenet download's pictures are removed from the download folder (nothing of value, nothing left to retry)."""
+    rows = release_repo.list_rows_for_scene(db, provider, stash_id)
+    title = rows[0].get("grabbed_title") if rows else None
+    detail = ("The download holds only pictures, no video (a photo set) -- nothing was imported; the release is blocklisted "
+              + ("(the torrent stays in the client)" if keep_source else "(its files were removed from the download folder)")
+              + " and the scene is searched again")
+    logger.warning("scene %s: %s", stash_id, detail)
+    if title:
+        release_repo.add_review_rejected_title(db, provider, stash_id, title, exact=True)
+    if not keep_source:
+        try:
+            _delete_extra_files(local_output_path)
+            _cleanup_source_dir(local_output_path)
+        except Exception:
+            logger.exception("couldn't clean the pictures-only download %s", local_output_path)
+    release_repo.set_download_job_for_scene(db, provider, stash_id, None, None)
+    release_repo.set_import_error_for_scene(db, provider, stash_id, "pictures_only", detail)
     history.scene("warning", "import", f"Download rejected: {detail}", provider, stash_id)
     return {"stash_id": stash_id, "status": "failed", "error": detail}
 

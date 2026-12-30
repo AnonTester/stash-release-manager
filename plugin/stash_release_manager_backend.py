@@ -414,6 +414,14 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
                                                                   if args.get(k) is not None}, timeout=15)
     elif mode == "settings_set":
         result = _put(sidecar_url, f"/settings/{args.get('key')}", {"value": args.get("value")})
+    elif mode == "settings_set_many":
+        # The Settings page's single Save (v0.316.0): every changed option in one call (one Python process). Each key goes through the same
+        # sidecar validation as settings_set; a failing key does not stop the others, its own answer carries the error.
+        results = []
+        for item in args.get("items") or []:
+            one = _put(sidecar_url, f"/settings/{item.get('key')}", {"value": item.get("value")})
+            results.append({"key": item.get("key"), "error": one["error"]} if isinstance(one, dict) and one.get("error") else {"key": item.get("key"), "ok": True})
+        result = {"results": results}
     elif mode == "connections_check":
         # Each provider gets its own real request (Stash/StashDB/
         # Whisparr GraphQL or REST calls, ThePornDB's stash-box GraphQL)

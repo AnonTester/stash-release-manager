@@ -363,9 +363,11 @@ DEFAULTS = {
     "torrent_plenty_seeders": "10",        # the best resolution is taken without comparison when it has at least this many
     "torrent_lower_res_factor": "3",       # a lower resolution wins when it has this many times the seeders of the best one
     "torrent_health_minutes": "30",        # how often the running torrents are checked (0 = never)
+    "download_watch_seconds": "30",        # how often the download clients are asked whether a download finished, to import it at once (0 = off, min 10)
     "torrent_stall_hours": "1",            # no progress for this long = stalled
     "torrent_real_progress_percent": "5",  # a stalled torrent with at least this much is never given up
     "torrent_alt_search_hours": "6",       # a stuck torrent looks for an alternative at most this often
+    "torrent_give_up_hours": "8",          # a dead torrent (nothing real downloaded) without progress this long is removed and blocked (0 = never)
     "max_file_gb": "8",
     "max_file_gb_2160": "12",
     "max_file_gb_2160_source": "25",       # a 2160p release above max_file_gb_2160 is still a last-resort source for the re-encode up to this size (0 = never)
@@ -770,8 +772,8 @@ def set_one(key: str, body: dict):
     if key == "list_view_page_size" and not (value.isdigit() and 20 <= int(value) <= 1000):
         raise HTTPException(400, f"list_view_page_size must be a whole number between 20 and 1000, got {value!r}")
     _torrent_ranges = {"torrent_min_seeders": (0, 1000), "torrent_plenty_seeders": (1, 100000), "torrent_lower_res_factor": (1, 1000),
-                       "torrent_health_minutes": (0, 1440), "torrent_stall_hours": (0.5, 720),
-                       "torrent_real_progress_percent": (0, 100), "torrent_alt_search_hours": (0.5, 720)}
+                       "torrent_health_minutes": (0, 1440), "download_watch_seconds": (0, 3600), "torrent_stall_hours": (0.5, 720),
+                       "torrent_real_progress_percent": (0, 100), "torrent_alt_search_hours": (0.5, 720), "torrent_give_up_hours": (0, 720)}
     if key in _torrent_ranges:
         low, high = _torrent_ranges[key]
         try:

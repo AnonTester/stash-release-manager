@@ -984,6 +984,20 @@ def safe_info_url(url):
 
 # Keys of a stored candidate that carry the indexer's API key (a Prowlarr / Newznab download or magnet link): the sidecar uses them
 # to start the download, the browser never needs them.
+def short_search_error(error):
+    """One short line for a failed search request, for the search log ("Last search") and the history (v0.315.6). The raw text of a timeout is a
+    paragraph with the host, the port and the library's wording; this keeps what matters: that it timed out and after how long, that the backend
+    could not be reached, or the first 160 characters of anything else. Takes an exception or its text."""
+    text = str(error or "").strip()
+    low = text.lower()
+    if "timed out" in low or "timeout" in low:
+        m = re.search(r"(?:read |connect )?timeout=(\d+(?:\.\d+)?)", text)
+        return f"timed out after {m.group(1).rstrip('0').rstrip('.') if '.' in m.group(1) else m.group(1)} s" if m else "timed out"
+    if "connection refused" in low or "failed to establish a new connection" in low or "max retries exceeded" in low or "name or service not known" in low:
+        return "could not connect to the search backend"
+    return re.sub(r"\s+", " ", text)[:160]
+
+
 CANDIDATE_PRIVATE_KEYS = ("downloadUrl", "magnetUrl")
 
 
@@ -1888,7 +1902,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
                     batch = search_source.search(q)
                 except Exception as e:
                     logger.warning("indexer_search: query %r failed for movie %s: %s", q, movie_id, e)
-                    queries_sent.append({"query": q, "results": None, "error": str(e)})
+                    queries_sent.append({"query": q, "results": None, "error": short_search_error(e)})
                     continue
                 queries_sent.append({"query": q, "results": len(batch), "error": None})
                 for r in batch:
@@ -1899,7 +1913,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
                 if _viable_lead(releases, scene_title, scene_date, performer_names, rejected_titles, taken_titles, studio_names):
                     break  # something that could really be taken found, no need to widen the search
             if queries_sent and all(q["error"] for q in queries_sent):
-                raise RuntimeError("; ".join(q["error"] for q in queries_sent))
+                raise RuntimeError("; ".join(dict.fromkeys(q["error"] for q in queries_sent)))  # the same reason once, not once per query
             priorities = search_source.indexer_priorities()
         elif whisparr_client is None or movie_id is None:
             # Whisparr-free release (2026-09-25, handoff.send_to_sidecar())
@@ -1922,11 +1936,11 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
             grabbed = _grab_from_previous_log(db, provider, scene_stashdb_id, previous, rejected_titles, load_torrent_settings(db))
             if grabbed is not None:
                 return _finish(RESULT_GRABBED, grabbed)
-        _log(error=str(e))
+        _log(error=short_search_error(e))
         if previous and previous.get("candidates") and not dry_run:
             # the failed search does not wipe what the last one found: "Last" keeps showing it (marked with its time)
             release_repo.set_search_details_for_scene(db, provider, scene_stashdb_id, {
-                "backend": backend, "queries": queries_sent, "error": str(e), "total": previous.get("total", 0),
+                "backend": backend, "queries": queries_sent, "error": short_search_error(e), "total": previous.get("total", 0),
                 "candidates": previous["candidates"], "kept_from": previous.get("kept_from") or previous.get("searched_at")})
         return _finish(RESULT_SEARCH_FAILED)
 

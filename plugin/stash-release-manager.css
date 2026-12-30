@@ -1948,7 +1948,7 @@ a.srw-ext-title::after { content: ' ↗'; font-size: 0.8em; font-weight: 400; op
   flex-wrap: nowrap;
 }
 .srw-release-row.srw-release-row-nothumb { grid-template-columns: minmax(0, 1fr) auto; }
-.srw-release-row > .srw-review-candidate { grid-column: 1 / -1; }
+.srw-release-row > .srw-review-candidate, .srw-release-row > .srw-library-match { grid-column: 1 / -1; }
 .srw-rr-info { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
 .srw-rr-entity, .srw-rr-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.6rem; min-width: 0; }
 .srw-rr-title { min-width: 0; overflow-wrap: anywhere; }
@@ -2435,7 +2435,7 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 /* The grid of a release row is thumbnail | text | buttons: a tick box in front needs its own column or everything moves one column to the right. */
 .srw-release-row.srw-has-select { grid-template-columns: auto auto minmax(0, 1fr) auto; }
 .srw-release-row.srw-has-select.srw-release-row-nothumb { grid-template-columns: auto minmax(0, 1fr) auto; }
-.srw-release-row.srw-has-select > .srw-review-candidate, .srw-release-row.srw-has-select > .srw-manual-search-panel, .srw-release-row.srw-has-select > .srw-rr-slot { grid-column: 1 / -1; }
+.srw-release-row.srw-has-select > .srw-review-candidate, .srw-release-row.srw-has-select > .srw-library-match, .srw-release-row.srw-has-select > .srw-manual-search-panel, .srw-release-row.srw-has-select > .srw-rr-slot { grid-column: 1 / -1; }
 @media (max-width: 700px) {
   .srw-release-row.srw-has-select { grid-template-columns: auto auto minmax(0, 1fr); }
   .srw-release-row.srw-has-select.srw-release-row-nothumb { grid-template-columns: auto minmax(0, 1fr); }
@@ -2683,3 +2683,46 @@ button.srw-tree-toggle { cursor: pointer; }
 .srw-group-tools { flex-basis: 100%; width: 100%; }
 .srw-group-video { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.15rem 0; }
 .srw-group-video label { margin: 0; overflow-wrap: anywhere; }
+
+/* Import failed (Queue > Failed) comparison dialog: always two columns side by side -- the two videos on the first row, the two scenes under
+   them -- also on a portrait screen (the plain grid collapses to one column under 1100 px); only a phone-sized width stacks them. The players
+   get smaller with the column, and a cover and its text wrap inside a narrow column instead of pushing it wider. (v0.315.3) */
+.srw-wf .srw-cmp-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.6rem; }
+@media (max-width: 560px) { .srw-wf .srw-cmp-grid { grid-template-columns: minmax(0, 1fr); } }
+.srw-wf .srw-cmp-video { max-height: 40vh; }
+.srw-wf-boxbody { flex-wrap: wrap; }
+.srw-wf-boxbody > a { flex: 0 1 auto; max-width: 100%; }
+.srw-wf-boxbody > div { flex: 1 1 10rem; min-width: 0; }
+.srw-wf-cover { max-width: min(16rem, 100%); }
+
+/* A text setting of the plain settings sections (Search backend > Platform names): 28rem wide but never wider than its box, so on a portrait screen it
+   no longer runs over the edge and the Save button; under 700 px the field sits on its own line with room around it. (v0.315.5) */
+.srw-setting-text-input { width: 28rem; max-width: 100%; box-sizing: border-box; }
+.srw-settings-section > label.srw-setting-text { max-width: 100%; }
+@media (max-width: 700px) {
+  .srw-settings-section > label.srw-setting-text { display: block; }
+  .srw-settings-section > label.srw-setting-text > .srw-setting-text-input { display: block; margin: 0.25rem 0 0.5rem; }
+  .srw-settings-section > label.srw-setting-text + .srw-btn { margin-top: 0.1rem; }
+}
+
+/* Queue > Stuck, "a scene with the same title, date and studio is in the library": the library scene (a link) and what could prove it is the same (v0.315.8) */
+.srw-library-match { font-size: 0.93em; opacity: 0.9; padding: 0.3rem 0.6rem; border-left: 3px solid var(--srw-warning, #e0b050); overflow-wrap: anywhere; }
+
+/* Settings: one Save / Reset bar for the whole page (v0.316.0). Sticks to the bottom of the window while something is unsaved. */
+.srw-savebar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 1.25rem 0 0; padding: 0.6rem 0.9rem; border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 4px; background: var(--bs-body-bg, #1a1a1a); }
+.srw-savebar .srw-savebar-info { font-weight: 600; opacity: 0.75; }
+.srw-savebar .srw-savebar-result { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; font-size: 0.93em; opacity: 0.9; }
+.srw-savebar .srw-savebar-actions { display: flex; gap: 0.5rem; margin-left: auto; }
+.srw-savebar-dirty { position: sticky; bottom: 0; z-index: 30; border-color: var(--srw-warning, #e0b050); box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.45); }
+.srw-savebar-dirty .srw-savebar-info { opacity: 1; color: var(--srw-warning, #e0b050); }
+.srw-savebar .srw-btn:disabled { opacity: 0.45; cursor: default; }
+@media (max-width: 700px) { .srw-savebar .srw-savebar-actions { width: 100%; justify-content: flex-end; margin-left: 0; } }
+/* a row with an unsaved value, and the note beside it */
+.srw-changed { box-shadow: -5px 0 0 -1px var(--srw-warning, #e0b050); }
+label.srw-changed { display: inline-block; }
+.srw-draft-status { min-width: 0; }
+.srw-draft-status:empty { display: none; }
+/* the "Unsaved changes" question */
+.srw-leave-box p { margin: 0 0 0.6rem; }
+.srw-leave-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; margin-top: 0.75rem; }

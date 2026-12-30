@@ -404,6 +404,105 @@ check("dismiss (movie): dismissed, job cleared; an upgrade goes back to imported
 _fr.get, _fr.update = _o2
 th._client_of = _o[5]
 
+# -- giving a dead torrent up (v0.316.1): no progress for torrent_give_up_hours with nothing real downloaded -> removed, blocked, back in the queue
+G = {**CFG, "give_up_s": 8 * H}
+def at(hours, **prev):
+    """A stored row of a dead torrent that has been stalled for `hours`, as the looks 30 min apart would have left it."""
+    return {"state": "stuck", "progress": 0.0, "max_progress": 0.0, "last_checked_at": 1000.0, "stalled_s": hours * H, "raw_state": "metaDL", **prev}
+def verdict_after(hours, torrent=None, cfg=G, **prev):
+    return th.classify(torrent or tor(state="metaDL"), at(hours, **prev), 1000.0 + M, cfg)
+check("give up: 7 h without progress: not yet", verdict_after(7)["action"] != "remove")
+check("give up: 8 h without progress (downloading metadata): remove", verdict_after(7.6)["action"] == "remove" and verdict_after(7.6)["state"] == "stuck")
+check("give up: 8 h at 0 % in 'downloading': remove", verdict_after(7.6, tor(state="stalledDL"))["action"] == "remove")
+check("give up: it does not wait for the 6 h alternative-search pause", verdict_after(7.6, last_alt_search_at=1000.0)["action"] == "remove")
+check("give up: real progress is never given up", verdict_after(20, tor(progress=0.4, state="stalledDL"), max_progress=0.4)["action"] == "none")
+check("give up: 'keep waiting' holds it back", verdict_after(20, keep_until=10 ** 9)["action"] != "remove")
+check("give up: 0 = never", verdict_after(200, cfg={**G, "give_up_s": 0})["action"] != "remove")
+check("give up: it moves again: no removal", verdict_after(20, tor(progress=0.1, dlspeed=1000, state="downloading"))["action"] == "none")
+check("give up: a paused torrent is never removed", verdict_after(20, tor(state="pausedDL"))["action"] == "none")
+check("the default setting is 8 h", th.default_cfg()["give_up_s"] == 8 * H)
+
+import upgrades as _gu
+_gl = {"job": [], "result": [], "back": []}
+_go = (release_repo.set_download_job_for_scene, release_repo.set_search_result_for_scene, _gu.return_to_upgrade_list, th._client_of, th.load_cfg)
+release_repo.set_download_job_for_scene = lambda db, p, sc, cl, j: _gl["job"].append((p, sc, cl, j))
+release_repo.set_search_result_for_scene = lambda db, p, sc, r: _gl["result"].append((p, sc, r))
+_gu.return_to_upgrade_list = lambda db, p, sc: _gl["back"].append((p, sc))
+th.load_cfg = lambda db: G
+searches = []
+none_found = {"switch_scene": lambda t: (searches.append(t["job_id"]), False)[1]}
+def fresh(torrents, tgt=None):
+    global c
+    d, c = setup(torrents, tgt)
+    th._client_of = lambda db, cid: c
+    blocked.clear(); logged.clear(); searches.clear()
+    for k in _gl: _gl[k].clear()
+    return d
+
+d = fresh([tor(state="metaDL")])
+s = go(d, none_found, c, 0, 7.5 * H)
+check("run: 7.5 h dead, no alternative: still there, flagged stuck", th.get_row(d, 1, HASH)["state"] == "stuck" and c.deleted == [] and blocked == [])
+s = go(d, none_found, c, 7.5 * H + M, 8 * H)
+check("run: after 8 h the dead torrent goes WITH its data and is blocked by its hash", c.deleted == [(HASH, True)] and blocked == [("stashdb", "s1", "hash:" + HASH)])
+check("run: the scene is back in the search queue (job cleared, note says why), the row is gone",
+      _gl["job"] == [("stashdb", "s1", None, None)] and _gl["result"] and _gl["result"][0][2].startswith("download failed: no progress for 8.") and th.get_row(d, 1, HASH) is None)
+check("run: an alternative was searched for first (at 1 h, 7 h and when giving up)", len(searches) == 3)
+check("run: the summary counts it and History says what happened", s["removed"] == 1 and any("Dead torrent removed and blocked" in str(a) for a in logged))
+th.targets = lambda db: []   # the job is cleared, so the monitor no longer sees it
+s2 = go(d, none_found, c, 8.5 * H, 9 * H)
+check("run: nothing more happens afterwards", c.deleted == [(HASH, True)] and s2["removed"] == 0)
+
+# an alternative turns up at the last moment: it replaces the dead one (the usual switch), nothing is requeued
+d = fresh([tor(state="metaDL")])
+late = {"switch_scene": lambda t: (searches.append(1), len(searches) >= 3)[1]}
+s = go(d, late, c, 0, 8 * H)
+check("run: alternative found when giving up: switched like before (deleted, blocked), not sent back to the queue",
+      s["switched"] == 1 and s["removed"] == 0 and c.deleted == [(HASH, True)] and blocked == [("stashdb", "s1", "hash:" + HASH)] and _gl["job"] == [])
+
+# indexers not answering when it is time: the dead torrent goes all the same
+d = fresh([tor(state="metaDL")])
+s = go(d, {"switch_scene": lambda t: (searches.append(1), "failed")[1]}, c, 0, 8 * H)
+check("run: the search failing does not keep a dead torrent", c.deleted == [(HASH, True)] and _gl["job"] == [("stashdb", "s1", None, None)])
+
+# 'keep waiting' and real progress keep it
+d = fresh([tor(state="metaDL")])
+go(d, none_found, c, 0, 2 * M)
+th.keep_waiting(d, 1, HASH, hours=48, now=2 * M)
+go(d, none_found, c, 3 * M, 12 * H)
+check("run: 'keep waiting' is respected", c.deleted == [] and th.get_row(d, 1, HASH) is not None)
+d = fresh([tor(progress=0.4, state="stalledDL")])
+go(d, none_found, c, 0, 20 * H)
+check("run: 40 % and dead for 20 h: flagged only", c.deleted == [] and th.get_row(d, 1, HASH)["state"] == "stalled")
+
+# the setting off
+th.load_cfg = lambda db: {**G, "give_up_s": 0}
+d = fresh([tor(state="metaDL")])
+go(d, none_found, c, 0, 30 * H)
+check("run: give-up setting 0: dead torrents stay (stuck) as before", c.deleted == [] and th.get_row(d, 1, HASH)["state"] == "stuck")
+th.load_cfg = lambda db: G
+
+# an upgrade download: removed too (the library file was never touched), its candidate goes back on the upgrade list
+d = fresh([tor(state="metaDL")], target(upgrade=True))
+go(d, none_found, c, 0, 8 * H)
+check("run: an upgrade download is given up as well: removed, blocked, candidate back on the upgrade list, no alternative grabbed on its own",
+      c.deleted == [(HASH, True)] and blocked == [("stashdb", "s1", "hash:" + HASH)] and _gl["back"] == [("stashdb", "s1")] and searches == [])
+
+# a movie: removed, blocked by hash, back on the wishlist with a note
+import film_repo as _gf
+_gfu = []
+_gfo = (_gf.get, _gf.update)
+_gf.get = lambda db, i: {"id": i, "title": "M", "rejected_titles": []}
+_gf.update = lambda db, i, **f: _gfu.append(f)
+d = fresh([tor(state="metaDL")], target(kind="film", film_id=5, provider=None, scene_id=None))
+go(d, none_found, c, 0, 8 * H)
+check("run: a movie is given up too: torrent removed, blocked by hash, back on the wishlist with the reason",
+      c.deleted == [(HASH, True)] and _gfu and _gfu[0]["rejected_titles"] == ["hash:" + HASH] and _gfu[0]["download_job_id"] is None
+      and "automatically" in _gfu[0]["import_error"] and searches == [])
+_gf.get, _gf.update = _gfo
+release_repo.set_download_job_for_scene, release_repo.set_search_result_for_scene, _gu.return_to_upgrade_list, th._client_of, th.load_cfg = _go
+
+# the hand-pressed Remove still says "by hand"
+
 print("\nALL OK" if not fails else f"\n{len(fails)} FAILED")
 sys.exit(1 if fails else 0)
 

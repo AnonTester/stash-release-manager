@@ -104,6 +104,8 @@
   function go(path, { replace = false } = {}) {
     const url = `${BASE}${path}`;
     if (url === window.location.pathname + window.location.search && !replace) return;
+    // unsaved Settings: ask first (Save and leave / Discard / Cancel); the question calls go() again once it is answered
+    if (url.split('#')[0] !== window.location.pathname + window.location.search && SRW.leaveGuard && !SRW.leaveGuard.allow(() => go(path, { replace }))) return;
     try { (replace ? history.replaceState : history.pushState).call(history, null, '', url); } catch (e) { window.location.href = url; return; }
     // The navigation watcher compares the address on every DOM change and on popstate; this makes it look right now.
     window.dispatchEvent(new PopStateEvent('popstate'));
@@ -558,6 +560,8 @@
     let shown = []; let sel = 0;
     const act = (e) => {
       close();
+      // leaving the Settings page with unsaved changes: ask first, then run this entry again
+      if (e.path && `${BASE}${e.path.split('#')[0]}` !== window.location.pathname && SRW.leaveGuard && !SRW.leaveGuard.allow(() => act(e))) return;
       if (e.run) e.run(); else if (e.path && e.path.includes('#')) { const [p, h] = e.path.split('#'); history.pushState(null, '', `${BASE}${p}#${h}`); window.dispatchEvent(new PopStateEvent('popstate')); if (state.route.hub === 'settings') window.location.reload(); } else go(e.path);
     };
     const draw = () => {
@@ -658,9 +662,11 @@
     const isThumb = !text && a.querySelector('img');
     const titleLike = text.length > 6 && c.kind !== 'performer' && c.kind !== 'studio' && !a.closest('button, .srw-btn, .srw-rr-actions, .srw-cal-actions, .srw-sidenav, .srw-subnav, .srw-hubnav, .srw-pager, .srw-chip, .srw-linkchip, .srw-cal-pill, .srw-cal-day')
       && (c.kind === 'scene' || c.kind === 'group' || c.kind === 'movie' || c.type === 'box');
-    // a release row names its provider in a pill already: no second tag behind the title or on the cover (v0.277.0)
-    if (c.type === 'box' && a.closest('li.srw-release-item')?.querySelector('.srw-provider-badge')) return;
+    // A release row names its provider in a pill already: no second tag behind the TITLE (v0.277.0). The cover keeps its corner tag (v0.315.7): without
+    // it the cover of such a row got the plain "↗" arrow of the text links instead, and covers looked different from row to row (Stash / StashDB / arrow).
+    const rowNamesProvider = c.type === 'box' && !!a.closest('li.srw-release-item')?.querySelector('.srw-provider-badge');
     if (isThumb) { a.dataset.linkLabel = c.type === 'local' ? 'Stash' : `${c.label} ↗`; a.classList.add('srw-lnk-thumb'); }
+    else if (rowNamesProvider) return;
     else if (titleLike) {
       const chip = el('span', { className: `srw-linkchip srw-linkchip-${c.type}`, title: where, textContent: c.type === 'local' ? 'Stash' : `${c.label} ↗` });
       if (c.provider) chip.dataset.provider = c.provider;

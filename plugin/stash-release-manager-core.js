@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.315.2';
+  const PLUGIN_VERSION = '0.317.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -224,7 +224,7 @@
       value = output?.output ?? output ?? {};
     }
     // A saved setting / download client / stash-box makes the overview's kept connection status stale (Settings > Connections > Overview).
-    if (!(value && value.error) && (/^(settings_set|(download_clients|metadata_providers)_(create|update|delete))$/.test(mode)
+    if (!(value && value.error) && (/^(settings_set|settings_set_many|(download_clients|metadata_providers)_(create|update|delete))$/.test(mode)
         || (mode === 'stash_sync' && (args.add || args.overwrite)))) {
       try { window.localStorage.setItem('srw:conn-changed', String(Date.now())); } catch (e) { /* no storage */ }
     }
@@ -591,6 +591,177 @@
 
     return { type: 'other', path };
   }
+
+  // draft begin
+  // The unsaved changes of the Settings page (v0.316.0). Every option registers as a field (key, how to read / write its control); the page has
+  // ONE Save and ONE Reset instead of a Save button per option. DOM-free (the page passes `isLive` and `write`), so node can test it.
+  //   field({ key, label, read, write, save?, onSaved?, isLive? }) -> { touch, setError, key }   touch() after the control changed
+  //   dirtyFields() / count() / labels()    what differs from the saved value now
+  //   saveAll({ only? })                    the dirty fields (only those keys) in ONE settings_set_many call, in registration order; a field with
+  //                                         its own `save(value)` is saved by that. -> { saved: [key], failed: [{ key, label, error }] }
+  //   resetAll()                            every dirty field back to its saved value
+  // A field whose control is gone (its section was drawn again) is dropped, its pending value is kept by key and written into the new control
+  // when that key registers again: an edit survives a re-draw. onSaved callbacks run after ALL fields were sent.
+  function createSettingsDraft({ runOp: ask }) {
+    const fields = [];
+    const pending = new Map();   // key -> value typed but not saved (survives a re-draw of its control)
+    const savedValues = new Map(); // key -> value saved in this session (a re-drawn control is built from older page data)
+    const listeners = [];
+    const changed = () => listeners.forEach((cb) => { try { cb(); } catch (e) { /* a painter must not stop a save */ } });
+    const isDirty = (f) => f.read() !== f.original;
+    function prune() {
+      for (let i = fields.length - 1; i >= 0; i -= 1) {
+        const f = fields[i];
+        if (f.isLive && !f.isLive()) {
+          if (isDirty(f)) pending.set(f.key, f.read());
+          fields.splice(i, 1);
+        }
+      }
+    }
+    function field(spec) {
+      prune(); // a dead control with an unsaved value hands it over to `pending` before its replacement asks for it
+      const f = { error: '', ...spec };
+      if (savedValues.has(f.key)) f.write(savedValues.get(f.key));
+      f.original = f.read();
+      if (pending.has(f.key) && pending.get(f.key) !== f.original) f.write(pending.get(f.key)); // typed before the control was drawn again
+      fields.push(f);
+      f.isDirty = () => isDirty(f);
+      f.touch = () => { if (f.error && !isDirty(f)) f.error = ''; changed(); };
+      f.setError = (msg) => { f.error = msg || ''; changed(); };
+      return f;
+    }
+    const dirtyFields = () => { prune(); return fields.filter(isDirty); };
+    async function saveAll({ only = null } = {}) {
+      const targets = dirtyFields().filter((f) => !only || only.includes(f.key));
+      const saved = [];
+      const failed = [];
+      if (!targets.length) return { saved, failed };
+      const sent = new Map(targets.map((f) => [f, f.read()]));
+      const outcome = new Map();
+      const plain = targets.filter((f) => !f.save);
+      if (plain.length) {
+        let r;
+        try { r = await ask('settings_set_many', { items: plain.map((f) => ({ key: f.key, value: sent.get(f) })) }); } catch (e) { r = { error: String((e && e.message) || e) }; }
+        plain.forEach((f, i) => {
+          const one = r && Array.isArray(r.results) ? (r.results[i] || {}) : { error: (r && r.error) || 'no answer' };
+          outcome.set(f, one.error ? String(one.error) : '');
+        });
+      }
+      for (const f of targets.filter((x) => x.save)) {
+        let r;
+        try { r = await f.save(sent.get(f)); } catch (e) { r = { error: String((e && e.message) || e) }; }
+        outcome.set(f, r && r.error ? String(r.error) : '');
+      }
+      const after = [];
+      targets.forEach((f) => {
+        const error = outcome.get(f);
+        if (error) { f.error = error; failed.push({ key: f.key, label: f.label || f.key, error }); return; }
+        f.original = sent.get(f); f.error = '';
+        savedValues.set(f.key, f.original); pending.delete(f.key);
+        saved.push(f.key);
+        if (f.onSaved) after.push(() => f.onSaved(f.original));
+      });
+      changed();
+      after.forEach((fn) => { try { fn(); } catch (e) { console.error('[settings] onSaved failed:', e); } });
+      return { saved, failed };
+    }
+    function resetAll() {
+      dirtyFields().forEach((f) => { f.write(f.original); f.error = ''; pending.delete(f.key); });
+      changed();
+    }
+    return {
+      field, dirtyFields, saveAll, resetAll,
+      saveKeys: (keys) => saveAll({ only: keys }),
+      count: () => dirtyFields().length,
+      labels: () => dirtyFields().map((f) => f.label || f.key),
+      errorOf: (key) => (fields.find((f) => f.key === key) || {}).error || '',
+      onChange: (cb) => { listeners.push(cb); },
+    };
+  }
+  // draft end
+
+  // Leaving a page with unsaved settings (v0.316.0). The Settings page registers {count, save, discard}; while it has changes:
+  //  - a click on a link to another page, the shell's go(), the refresh keys and browser Back ask first: Save and leave / Discard / Cancel;
+  //  - closing the tab, the browser's own reload button or a typed address can only get the BROWSER's own "leave this page?" prompt (no custom
+  //    dialog or Save button is allowed there).
+  const leaveGuard = (() => {
+    let cfg = null;
+    let installed = false;
+    let sentinel = false;
+    let skipNext = false;
+    const dirty = () => !!cfg && cfg.count() > 0;
+    function ask(proceed, onCancel) {
+      if (document.querySelector('.srw-leave-modal')) return;
+      const n = cfg.count();
+      const text = el('p', { textContent: `You have ${n} unsaved settings change${n === 1 ? '' : 's'}. Save them before you leave this page?` });
+      const status = el('p', { className: 'srw-hint' });
+      let modal = null;
+      let done = false;
+      const finish = (go) => { if (done) return; done = true; if (modal) modal.close(); if (go) proceed(); else if (onCancel) onCancel(); };
+      const buttons = [
+        el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Save and leave', onClick: async (e) => {
+          buttons.forEach((b) => { b.disabled = true; }); status.textContent = 'Saving…';
+          const ok = await cfg.save();
+          if (ok) finish(true);
+          else { done = true; modal.close(); if (onCancel) onCancel(); }   // errors stay on their rows, the page stays
+        } }),
+        el('button', { type: 'button', className: 'srw-btn srw-btn-danger', textContent: 'Discard changes', onClick: () => { cfg.discard(); finish(true); } }),
+        el('button', { type: 'button', className: 'srw-btn', textContent: 'Cancel', onClick: () => finish(false) }),
+      ];
+      modal = openModal('Unsaved changes', el('div', { className: 'srw-leave-box' }, [text, status, el('div', { className: 'srw-leave-actions' }, buttons)]),
+        { size: 'modal-sm', onClose: () => { if (!done) { done = true; if (onCancel) onCancel(); } } });
+      modal.body.closest('.srw-modal').classList.add('srw-leave-modal');
+    }
+    function install() {
+      if (installed) return;
+      installed = true;
+      document.addEventListener('click', (e) => {
+        if (!dirty() || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+        if (!a || (a.target && a.target !== '_self') || a.hasAttribute('download')) return;
+        let url;
+        try { url = new URL(a.href, window.location.href); } catch (err) { return; }
+        if (!/^https?:$/.test(url.protocol)) return;
+        if (url.origin === window.location.origin && url.pathname === window.location.pathname && url.search === window.location.search) return; // a tab of this page
+        e.preventDefault(); e.stopImmediatePropagation();
+        ask(() => a.click());
+      }, true);
+      document.addEventListener('keydown', (e) => {
+        if (!dirty()) return;
+        const reload = e.key === 'F5' || ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key).toLowerCase() === 'r');
+        if (!reload) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        ask(() => window.location.reload());
+      }, true);
+      window.addEventListener('beforeunload', (e) => {
+        if (!dirty()) return;
+        e.preventDefault(); e.returnValue = '';
+        setTimeout(() => { pageLeaving = false; }, 0); // the user may stay: requests must not be swallowed as if the page were going away
+      });
+      window.addEventListener('popstate', (e) => {
+        if (!e.isTrusted) return;                          // only the browser's own Back / Forward, not the shell's synthetic ones
+        if (skipNext) { skipNext = false; return; }        // our own history.forward() after Cancel: back on the guard entry, nothing to ask
+        if (!cfg || !sentinel || !dirty()) return;
+        sentinel = false;
+        ask(() => window.history.back(), () => { try { skipNext = true; window.history.forward(); sentinel = true; } catch (err) { skipNext = false; } });
+      });
+    }
+    return {
+      set(next) { cfg = next; install(); },
+      clear() { cfg = null; sentinel = false; },
+      active: dirty,
+      // call after the draft changed: the history entry Back lands on is added once, when the first change appears
+      changed() {
+        if (dirty() && !sentinel) { try { window.history.pushState({ srwGuard: 1 }, '', window.location.href); sentinel = true; } catch (e) { /* ignore */ } }
+      },
+      // for code that navigates by itself (the shell's go()): true = go on now, false = the question is open and `resume` runs after Save / Discard
+      allow(resume) {
+        if (!dirty()) return true;
+        ask(resume);
+        return false;
+      },
+    };
+  })();
 
   const navigationCallbacks = [];
   function onNavigate(callback) {
@@ -2151,6 +2322,15 @@
     return clean || raw.trim();
   }
 
+  // A failed search request in one short phrase (v0.315.6). Logs written before the sidecar shortened them hold the library's whole sentence
+  // ("HTTPConnectionPool(host=..., port=...): Read timed out. (read timeout=30)"); the sidecar's own short texts pass through unchanged.
+  function shortSearchError(text) {
+    const t = String(text || '').trim();
+    if (/timed out|timeout/i.test(t)) { const m = t.match(/timeout=(\d+(?:\.\d+)?)/i); return m ? `timed out after ${Number(m[1])} s` : 'timed out'; }
+    if (/connection refused|failed to establish a new connection|max retries exceeded|name or service not known/i.test(t)) return 'could not connect to the search backend';
+    return t.replace(/\s+/g, ' ').slice(0, 160);
+  }
+
   function releaseTitleNode(title, infoUrl, className = 'srw-review-candidate-title') {
     const shown = cleanReleaseTitle(title);
     const changed = shown !== String(title || '');
@@ -2335,7 +2515,7 @@
     // column they widened it and shifted the whole table (v0.235.1).
     const statuses = kids.filter((c) => has(c, 'srw-key-status'));
     const pills = kids.filter((c) => c.classList.contains('srw-film-class'));
-    const wide = kids.filter((c) => has(c, 'srw-review-candidate'));
+    const wide = kids.filter((c) => has(c, 'srw-review-candidate', 'srw-library-match'));
     const used = new Set([...selects, ...thumb, ...entity, ...title, ...pills, ...actions, ...statuses, ...wide]);
     const meta = kids.filter((c) => !used.has(c));
     // The release date comes first in the third line; a date span that just repeats it is dropped.
@@ -2558,14 +2738,14 @@
       // a single `query`; Whisparr builds its own, so neither is set.
       const queries = log.queries || (log.query ? [{ query: log.query, results: log.total }] : []);
       const what = queries.length
-        ? queries.map((q) => `"${q.query}" (${q.error ? `failed: ${q.error}` : `${q.results} result(s)`})`).join(', then ')
+        ? queries.map((q) => `"${q.query}" (${q.error ? `failed: ${shortSearchError(q.error)}` : `${q.results} result(s)`})`).join(', then ')
         : 'its own query (built from the scene)';
       panel.appendChild(el('p', {
         className: 'srw-hint',
         textContent: `${when} — searched ${where} for ${what}. ${log.total} distinct result(s)`
           + `${shown < log.total ? `, showing ${shown}` : ''}.`,
       }));
-      if (log.error) panel.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${log.error}` }));
+      if (log.error) panel.appendChild(el('p', { className: 'srw-hint', textContent: `Error: ${log.error.split('; ').map(shortSearchError).filter((t, i, a) => a.indexOf(t) === i).join('; ')}` }));
       if (log.kept_from) { // the last search failed (the indexers did not answer): the results are those of an older one
         panel.appendChild(el('p', { className: 'srw-review-warning', textContent: `The search failed; the results below are from the search of ${log.kept_from.slice(0, 16)} UTC.` }));
       }
@@ -4081,7 +4261,7 @@
     PLUGIN_ID, PLUGIN_NAME, PLUGIN_VERSION, ICON_BASE, GITHUB_URL, installPageIcons, applyActivityCount,
     getContentScope, resetContentScope, scopeAllows, pageScope, pageAllows, viewKind: null,
     getSettings, runOp, invalidateOps: () => opCache.clear(), sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
-    getRoute, onNavigate, initNavigationWatcher,
+    getRoute, onNavigate, initNavigationWatcher, createSettingsDraft, leaveGuard,
     el, waitForElement, entityIcon, buildPageHeader,
     watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,

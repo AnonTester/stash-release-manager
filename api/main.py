@@ -45,6 +45,7 @@ from sabnzbd_client import SabnzbdClient
 from theporndb_client import ThePornDBClient
 from prowlarr_client import ProwlarrClient
 import category_filter
+import download_watch
 import search_sources
 from search_sources import FeedSource, IndexersSource, ProwlarrSource, UnavailableSource, older_than_feed, next_own_search_at
 import indexer_repo
@@ -2233,6 +2234,26 @@ async def _torrent_health_loop():
         await asyncio.sleep(max(minutes, 5) * 60 if minutes > 0 else 600)
 
 
+_download_watch_state = {}
+
+
+async def _download_watch_loop():
+    """Finished-download watcher (v0.315.9, download_watch.py): every `download_watch_seconds` (0 = off, never faster than 10 s) the download
+    clients are asked about the jobs this sidecar started; a job that just finished starts an import run at once. The import loop and the
+    torrent monitor stay the safety net."""
+    while True:
+        seconds = _get_setting("download_watch_seconds")
+        if seconds > 0:
+            try:
+                finished = await asyncio.to_thread(download_watch.finished_jobs, db, _download_watch_state)
+                if finished:
+                    logger.info("download watch: %d download(s) finished, importing now", len(finished))
+                    _import_after_encode()  # the same "start an import run now" trigger
+            except Exception:
+                logger.exception("download watch failed")
+        await asyncio.sleep(max(seconds, 10) if seconds > 0 else 60)
+
+
 async def _indexer_search_loop():
     while True:
         interval_hours = _get_setting("indexer_search_interval_hours")
@@ -2362,7 +2383,7 @@ async def lifespan(app: FastAPI):
         convert_start_local()  # the sidecar's own Convert thread (idle unless `convert_target` is this sidecar)
         tasks += [asyncio.create_task(loop()) for loop in (
             _scan_loop, _safety_sweep_loop, _stashdb_favorites_loop, _box_favorites_loop, _whisparr_blocklist_sync_loop, _theporndb_identify_loop,
-            _inactive_check_loop, _duplicate_check_loop, _film_search_loop, _film_feed_loop, _import_check_loop, _file_import_loop, _torrent_health_loop,
+            _inactive_check_loop, _duplicate_check_loop, _film_search_loop, _film_feed_loop, _import_check_loop, _file_import_loop, _torrent_health_loop, _download_watch_loop,
             _indexer_search_loop, _recycle_bin_cleanup_loop, _review_recheck_loop)]
     app.state.job_tasks = tasks
     yield

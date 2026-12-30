@@ -1012,7 +1012,7 @@ class StashClient:
             chunk = dates[start:start + 50]
             query = "query {%s}" % " ".join(
                 f'd{i}: findScenes(scene_filter: {{date: {{value: {json.dumps(day)}, modifier: EQUALS}}}}, filter: {{per_page: -1}}) '
-                '{ scenes { id title stash_ids { endpoint stash_id } studio { name } files { duration fingerprints { type value } } } }'
+                '{ scenes { id title stash_ids { endpoint stash_id } studio { name } files { path height duration fingerprints { type value } } } }'
                 for i, day in enumerate(chunk))
             data = self._graphql(query, {})
             out.update({day: data[f"d{i}"]["scenes"] for i, day in enumerate(chunk)})
