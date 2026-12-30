@@ -1967,11 +1967,11 @@ a.srw-ext-title::after { content: ' ↗'; font-size: 0.8em; font-weight: 400; op
 .srw-release-row > .srw-manual-search-panel { grid-column: 1 / -1; order: 0; white-space: normal; }
 
 /* Narrow screens (phones): the buttons no longer sit in a column of their own next to the text (they took half the width and squeezed the
-   title to a letter per line) but in a wrapping line under the thumbnail and text; the thumbnail gets smaller; dates stay in one piece. */
+   title to a letter per line) but in a wrapping line under the thumbnail and text; the thumbnail gets smaller; dates stay in one piece. Buttons that fold into "..." (v0.319.3) stay right of the text. */
 @media (max-width: 700px) {
-  .srw-release-row { grid-template-columns: auto minmax(0, 1fr); }
-  .srw-release-row.srw-release-row-nothumb { grid-template-columns: minmax(0, 1fr); }
-  .srw-release-row > .srw-rr-actions { grid-column: 1 / -1; flex-wrap: wrap; white-space: normal; justify-content: flex-start; }
+  .srw-release-row:where(:not(:has(> .srw-rr-actions > :nth-child(3))), :has(> .srw-rr-actions > .srw-search-actions:first-child)) { grid-template-columns: auto minmax(0, 1fr); }
+  .srw-release-row.srw-release-row-nothumb:where(:not(:has(> .srw-rr-actions > :nth-child(3))), :has(> .srw-rr-actions > .srw-search-actions:first-child)) { grid-template-columns: minmax(0, 1fr); }
+  .srw-release-row:where(:not(:has(> .srw-rr-actions > :nth-child(3))), :has(> .srw-rr-actions > .srw-search-actions:first-child)) > .srw-rr-actions { grid-column: 1 / -1; flex-wrap: wrap; white-space: normal; justify-content: flex-start; }
   .srw-release-row .srw-rr-actions .srw-search-actions { flex-wrap: wrap; }
   .srw-release-row .srw-release-thumb { width: 112px; height: 63px; }
   .srw-release-row .srw-release-thumb.srw-movie-cover { width: auto; height: 100px; max-width: 96px; }
@@ -2437,8 +2437,8 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 .srw-release-row.srw-has-select.srw-release-row-nothumb { grid-template-columns: auto minmax(0, 1fr) auto; }
 .srw-release-row.srw-has-select > .srw-review-candidate, .srw-release-row.srw-has-select > .srw-library-match, .srw-release-row.srw-has-select > .srw-manual-search-panel, .srw-release-row.srw-has-select > .srw-rr-slot { grid-column: 1 / -1; }
 @media (max-width: 700px) {
-  .srw-release-row.srw-has-select { grid-template-columns: auto auto minmax(0, 1fr); }
-  .srw-release-row.srw-has-select.srw-release-row-nothumb { grid-template-columns: auto minmax(0, 1fr); }
+  .srw-release-row.srw-has-select:where(:not(:has(> .srw-rr-actions > :nth-child(3))), :has(> .srw-rr-actions > .srw-search-actions:first-child)) { grid-template-columns: auto auto minmax(0, 1fr); }
+  .srw-release-row.srw-has-select.srw-release-row-nothumb:where(:not(:has(> .srw-rr-actions > :nth-child(3))), :has(> .srw-rr-actions > .srw-search-actions:first-child)) { grid-template-columns: auto minmax(0, 1fr); }
 }
 .srw-bulk-page-select { display: inline-flex; align-items: center; gap: 0.3rem; margin: 0; }
 
@@ -2735,3 +2735,8 @@ label.srw-changed { display: inline-block; }
 
 /* the chosen folders next to the button that changes them */
 .srw-folder-choice { margin-right: 0.75rem; }
+
+/* A source folder of Import folder: the texts wrap among themselves, the buttons stay right of them */
+.srw-release-item.srw-source-row { flex-wrap: nowrap; }
+.srw-source-info { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.srw-source-row > .srw-rr-actions { flex: 0 0 auto; }

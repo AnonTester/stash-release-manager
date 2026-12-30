@@ -2073,7 +2073,8 @@
     function foldActions(li) {
       const box = el('div', { className: 'srw-rr-actions' }, [...li.children].filter((c) => c.tagName === 'BUTTON'));
       box.appendChild(window.SRW.moreButton(box));
-      li.appendChild(box);
+      li.classList.add('srw-source-row');
+      li.append(el('div', { className: 'srw-source-info' }, [...li.children]), box);
       return li;
     }
 
