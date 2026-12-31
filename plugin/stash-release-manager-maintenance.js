@@ -4824,12 +4824,10 @@
     const { el, confirmInline, notify } = window.SRW;
     const status = el('span', { className: 'srw-key-status' });
     const workerLine = el('p', { className: 'srw-hint' });
-    // What is being converted right now (v0.249.6): a queued file leaves "To convert", so its progress is also told here, on every state of the list.
-    const activeLine = el('div', { className: 'srw-hint', hidden: true });
     const list = el('div');
     const MODE_TEXT = { reencode: ['Re-encode', 'The video is encoded again (old codec); the picture size stays'],
                         remux: ['Repack', 'The video is already H.264 and is copied as it is; only the container (and maybe the sound) changes -- takes seconds, loses nothing'] };
-    const STATES = [['open', 'To convert'], ['active', 'Queued / running'], ['failed', 'Failed'], ['done', 'Converted'], ['dismissed', 'Dismissed']];
+    const STATES = [['open', 'To convert'], ['failed', 'Failed'], ['done', 'Converted'], ['dismissed', 'Dismissed']];
     const ACTIVE = ['queued', 'running', 'verifying', 'replacing'];
     const fmtGb = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
     const fmtMin = (sec) => (sec ? `${Math.round(sec / 60)} min` : '?');
@@ -4854,8 +4852,8 @@
     const sortDir = window.SRW.iconButton('button', 'faArrowUp', 'Reverse the order', { className: 'srw-btn',
       onClick: () => { reversed = !reversed; sortDir.replaceChildren(window.SRW.icon(reversed ? 'faArrowDown' : 'faArrowUp')); selected.clear(); view.setFilter({}); } });
     let reversed = false;
-    // After a file is queued the list shows "Queued / running", where the row with its status and remaining time is (it left "To convert").
-    const showActive = () => { stateSelect.value = 'active'; showState(); };
+    // Running and waiting files are on the tab "Jobs" (v0.326.0); queueing one leaves the page where it is and only says so.
+    const queuedNote = (n) => `${n} file(s) queued -- progress on the tab “Jobs”`;
     // the filter bar is built again on a change of its choices: chips and counts
     async function showState() {
       if (stateSelect.value === 'done' || stateSelect.value === 'dismissed') await loadHistory(stateSelect.value);
@@ -4908,7 +4906,7 @@
     const LENGTH_QUESTION = 'Where the source really holds as much video as the converted file had, it is converted again and accepted with that length (the old file then goes to the recycle bin). The others stay failed.';
     const GAPS_QUESTION = 'Parts of the sound cannot be read in the original. In the converted file they are silent, and the old file goes to the recycle bin.';
     const acceptGaps = (targets, btn, what) => confirmInline(btn, `Convert ${what} anyway? ${GAPS_QUESTION}`,
-      () => bulkOp('convert_accept_sound', targets.map((c) => c.id), (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; }));
+      () => bulkOp('convert_accept_sound', targets.map((c) => c.id), (r) => queuedNote(r.queued)));
     async function checkLengths(targets) {
       let queued = 0; let kept = 0; const errors = [];
       for (let i = 0; i < targets.length; i += 1) {
@@ -4924,10 +4922,11 @@
       notify('Convert', `${queued} file(s) queued again, ${kept} not accepted${errors.length ? `, ${errors.length} could not be checked (${errors[0]})` : ''}.`,
         errors.length ? 'error' : 'success');
     }
+    const REPAIR_TITLE = 'Repair: convert the damaged file again; if the normal way fails, the sound and then also the picture are encoded anew';
     // The actions of the selection bar: each one for the selected files it fits.
     const queueRun = (chosen, btn) => confirmInline(btn,
       `Convert ${estimate(chosen)}? The scene stays, the converted file joins it and the old file goes to the recycle bin.${onSidecar ? ' This sidecar converts them; a long list keeps it busy for a long time.' : ' Needs an encode worker.'}`,
-      () => bulkOp('convert_queue', chosen.map((c) => c.id), (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; }));
+      () => bulkOp('convert_queue', chosen.map((c) => c.id), (r) => queuedNote(r.queued)));
     const bulk = window.SRW.buildBulkDismissBar({
       selection, keyOf: (c) => c.id, pick: (c) => c, noun: 'file(s)',
       getPage: () => pageRows, getTotal: () => sorted().length, loadAll: async () => sorted(),
@@ -4938,7 +4937,8 @@
       extraActions: [
         { label: (n) => `Convert ${n}`, icon: 'faRightLeft', primary: true, title: 'Convert: queue the selected files; they are converted one after the other',
           accepts: (c) => c.status === 'wanted', run: queueRun },
-        { label: (n) => `Retry ${n}`, icon: 'faRotateRight', primary: true, title: 'Retry: queue the failed files again', accepts: (c) => c.status === 'failed', run: queueRun },
+        { label: (n) => `Repair ${n}`, icon: 'faWrench', primary: true, title: REPAIR_TITLE, accepts: (c) => c.status === 'failed' && c.error_kind === 'broken', run: queueRun },
+        { label: (n) => `Retry ${n}`, icon: 'faRotateRight', primary: true, title: 'Retry: queue the failed files again', accepts: (c) => c.status === 'failed' && c.error_kind !== 'broken', run: queueRun },
         { label: (n) => `Check length & convert ${n}`, icon: 'faRuler', title: 'Check length & convert: for the files that failed on their length, measure the source',
           accepts: (c) => c.status === 'failed' && c.error_kind === 'length',
           run: (chosen, btn) => confirmInline(btn, `Measure ${chosen.length} source file(s)? ${LENGTH_QUESTION}`, () => checkLengths(chosen)) },
@@ -4967,24 +4967,6 @@
       const r = await window.SRW.runOp('convert_history', { status: kind });
       if (!r.error) history[kind] = r.rows || [];
     }
-    function renderActiveLine() {
-      const act = rows.filter((c) => ACTIVE.includes(c.status));
-      activeLine.hidden = !act.length;
-      activeLine.innerHTML = '';
-      if (!act.length) return;
-      const running = act.filter((c) => c.status === 'running');
-      const checking = act.filter((c) => c.status === 'verifying' || c.status === 'replacing');
-      const queued = act.filter((c) => c.status === 'queued');
-      const name = (c) => (c.scene_title || c.file_path.split('/').pop());
-      const parts = [
-        ...running.map((c) => `${name(c)}: ${c.percentage || 0} %${c.seconds_left ? `, about ${Math.max(1, Math.round(c.seconds_left / 60))} min left` : ''}`),
-        // only the three that have waited longest (the finishing step runs one file at a time, Stash can be busy: dozens pile up)
-        ...checking.slice(0, 3).map((c) => `${name(c)}: ${phaseText(c, c.status === 'verifying' ? 'checking the converted file' : 'putting it into the scene')}`),
-        ...(checking.length > 3 ? [`and ${checking.length - 3} more finishing`] : []),
-      ];
-      activeLine.append(`Converting now (${running.length} running${checking.length ? `, ${checking.length} finishing` : ''}${queued.length ? `, ${queued.length} waiting` : ''}): ${parts.join(' · ') || (onSidecar ? 'waiting for the encoder' : 'waiting for an encode worker')} `,
-        el('a', { href: '#', textContent: 'show', onClick: (e) => { e.preventDefault(); showActive(); } }));
-    }
     async function load() {
       const r = await window.SRW.runOp('convert_list');
       if (r.error) { section.hidden = false; status.textContent = ` error: ${r.error}`; return; }
@@ -5006,7 +4988,6 @@
           + (unset ? ' The folder of the library on the worker machine is not set yet ("Library on the worker"); without it the worker needs --map /media=<folder>.' : '');
       workerLine.append(' ', el('a', { href: '/plugins/stash-release-manager/settings#search_quality:convert_target', textContent: 'Encoder settings' }));
       workerLine.className = onSidecar || (w.online && !unset) ? 'srw-hint' : 'srw-review-warning';
-      renderActiveLine();
       [...stateSelect.options].forEach((o) => {
         const n = o.value === 'done' ? counts.done : o.value === 'dismissed' ? counts.dismissed : rows.filter((c) => stateOf(c) === o.value).length;
         o.textContent = `${STATES.find((x) => x[0] === o.value)[1]} (${n})`;
@@ -5036,9 +5017,9 @@
           onTotal: (n) => { if (!n) pageRows = []; syncBulk(); },
           emptyText: 'Nothing here (click "Find candidates" to read the library).',
           fetchPage: window.SRW.localPageFetcher(() => sorted(), { text: (c) => `${c.scene_title} ${c.file_path}` }),
-          reuseRows: true, rowSig: (c) => (selected.has(c.id) ? '1' : '0'),
+          reuseRows: true, rowSig: (c) => `${c.status}${selected.has(c.id) ? '1' : '0'}`,
           renderItems: (items) => { pageRows = stateSelect.value === 'done' ? [] : items; setTimeout(syncBulk, 0);
-            return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map(buildRow)); },
+            return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map((c) => buildRow(c, bulk))); },
         });
         list.appendChild(view.node);
         stateSelect.addEventListener('change', () => showState());
@@ -5046,10 +5027,53 @@
       }
       view.reload();
       syncBulk();
+      showJobs();
       // Progress: asked again every few seconds while something is queued or running (and only while this page is on screen).
       const busy = rows.some((c) => ACTIVE.includes(c.status));
       if (busy && !timer) timer = setInterval(() => { if (!section.isConnected) { clearInterval(timer); timer = null; return; } load(); }, 5000);
       if (!busy && timer) { clearInterval(timer); timer = null; }
+    }
+
+    // ---- the tab "Jobs": what runs, what is being checked, and the queue in its order ----
+    const JOB_RANK = { running: 0, verifying: 1, replacing: 1, queued: 2 };
+    const jobs = () => rows.filter((c) => ACTIVE.includes(c.status)).sort((a, b) => JOB_RANK[a.status] - JOB_RANK[b.status]
+      || String(a.queued_at || '').localeCompare(String(b.queued_at || '')) || a.id - b.id);
+    const jobSelected = new Set();
+    let jobPage = [];
+    let jobSig = null;
+    let jobView = null;
+    const jobList = el('div');
+    const jobCount = el('span', { textContent: '0' });
+    const jobBulk = window.SRW.buildBulkDismissBar({
+      selection: { has: (k) => jobSelected.has(k), add: (k) => jobSelected.add(k), delete: (k) => jobSelected.delete(k), clear: () => jobSelected.clear(),
+        items: () => jobs().filter((c) => jobSelected.has(c.id)), get size() { return jobSelected.size; } },
+      keyOf: (c) => c.id, pick: (c) => c, noun: 'file(s)', noDismiss: true,
+      getPage: () => jobPage, getTotal: () => jobs().length, loadAll: async () => jobs(), redraw: () => jobView.reload(), onDone: () => load(),
+      extraActions: [{ label: (n) => `Cancel ${n}`, icon: 'faStop', title: 'Cancel: take the files out of the queue (a running conversion is stopped)',
+        accepts: (c) => c.status === 'queued' || c.status === 'running',
+        run: async (chosen) => { const r = await window.SRW.runOp('convert_cancel', { ids: chosen.map((c) => c.id) }); if (r.error) { notify('Convert', r.error, 'error'); return; } jobSelected.clear(); await load(); notify('Convert', `${r.cancelled} file(s) taken out of the queue`, 'success'); } }],
+    });
+    function syncJobBulk() {
+      const sig = JSON.stringify([jobPage.map((c) => [c.id, c.status]), [...jobSelected], jobs().length]);
+      if (sig !== jobSig) { jobSig = sig; jobBulk.update(); }
+    }
+    function showJobs() {
+      const all = jobs();
+      jobCount.textContent = String(all.length);
+      for (const id of [...jobSelected]) if (!all.some((c) => c.id === id)) jobSelected.delete(id);
+      if (!jobView) {
+        jobView = window.SRW.buildFilteredPagedList({
+          filters: ['search'], perPage: 30, bulkBar: jobBulk.node, emptyText: 'Nothing is queued or running.',
+          onTotal: (n) => { if (!n) jobPage = []; syncJobBulk(); },
+          fetchPage: window.SRW.localPageFetcher(() => jobs(), { text: (c) => `${c.scene_title} ${c.file_path}` }),
+          reuseRows: true, rowSig: (c) => JSON.stringify([c.status, c.percentage, c.seconds_left, c.phase, jobSelected.has(c.id)]),
+          renderItems: (items) => { jobPage = items; setTimeout(syncJobBulk, 0);
+            return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map((c) => buildRow(c, jobBulk))); },
+        });
+        jobList.appendChild(jobView.node);
+      }
+      jobView.reload();
+      syncJobBulk();
     }
 
     // The step a finished conversion is in on the sidecar: its name, how far (Stash's scan reports a percentage) and how long this step runs.
@@ -5059,9 +5083,9 @@
       const mins = Math.floor((p.step_seconds || 0) / 60);
       return `${p.step}${p.percent != null && p.percent < 100 ? ` -- ${p.percent} %` : ''}${mins >= 1 ? `, running ${mins} min` : '…'}`;
     }
-    function buildRow(c) {
+    function buildRow(c, bar) {
       const [modeLabel, modeTitle] = MODE_TEXT[c.mode] || [c.mode, ''];
-      const cb = c.status === 'done' ? null : bulk.checkbox(c);
+      const cb = ['done', 'verifying', 'replacing'].includes(c.status) ? null : bar.checkbox(c);
       const facts = [`${c.container}/${c.video_codec}/${c.audio_codec || 'no sound'}`, c.width && c.height ? `${c.width}x${c.height}` : null, fmtGb(c.size), fmtMin(c.duration),
         c.bit_rate ? `${(c.bit_rate / 1e6).toFixed(1)} Mbit/s` : null].filter(Boolean);
       const note = {
@@ -5079,10 +5103,11 @@
           actions.push(window.SRW.iconButton('button', 'faVolumeXmark', 'Convert with gaps', { className: 'srw-btn', title: 'Convert with gaps: take the file although parts of its sound cannot be read; those parts become silent',
             onClick: (e) => acceptGaps([c], e.currentTarget, `"${c.scene_title || c.file_path.split('/').pop()}"`) }));
         }
-        const word = c.status === 'failed' ? 'Retry' : 'Convert';
-        actions.push(window.SRW.iconButton('button', c.status === 'failed' ? 'faRotateRight' : 'faRightLeft', word, { className: 'srw-btn srw-btn-primary', title: `${word}: queue this file for conversion`,
+        const damaged = c.status === 'failed' && c.error_kind === 'broken';
+        const word = damaged ? 'Repair' : c.status === 'failed' ? 'Retry' : 'Convert';
+        actions.push(window.SRW.iconButton('button', damaged ? 'faWrench' : c.status === 'failed' ? 'faRotateRight' : 'faRightLeft', word, { className: 'srw-btn srw-btn-primary', title: damaged ? REPAIR_TITLE : `${word}: queue this file for conversion`,
           onClick: (e) => confirmInline(e.currentTarget, `Convert "${c.scene_title || c.file_path.split('/').pop()}" (${modeLabel.toLowerCase()})? The scene stays and the old file goes to the recycle bin.`,
-            async () => { const r = await window.SRW.runOp('convert_queue', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load(); showActive(); }) }));
+            async () => { const r = await window.SRW.runOp('convert_queue', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load(); notify('Convert', queuedNote(r.queued), 'success'); }) }));
         actions.push(el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Keep the file as it is',
           onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id] }); await load();
             window.SRW.dismissedNotice(`Dismissed: ${c.scene_title || 'file'}`, 'The file is kept as it is.', () => window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }), () => load()); } }));
@@ -5095,7 +5120,7 @@
       // The same row as the other Library lists (v0.325.4): tick box in a column of its own, thumbnail, text, buttons on the right.
       const sceneHref = `/scenes/${c.scene_id}`;
       return el('li', { className: 'srw-release-item srw-upgrade-row' }, [
-        cb || el('span'), // a converted file has no tick box; the column stays
+        cb || el('span'), // converted or being finished: nothing to tick; the column stays
         el('a', { className: 'srw-vr-thumb-link', href: sceneHref, target: '_blank', rel: 'noopener noreferrer' },
           [el('img', { className: 'srw-vr-thumb', src: `/scene/${c.scene_id}/screenshot`, loading: 'lazy', alt: '' })]),
         el('div', { className: 'srw-upgrade-info' }, [
@@ -5120,12 +5145,14 @@
           + 'The work is done by this sidecar or by an encode worker on another machine, as set in the encoder settings. The Stash scene stays: the converted file joins it, and the old file goes to the recycle bin. HEVC and VR files and files that only have AC3 sound are not part of this page.',
       });
     const aboutBtn = window.SRW.iconButton('button', 'faCircleInfo', 'About this page', { className: 'srw-btn', title: 'What this page does', onClick: () => { about.hidden = !about.hidden; } });
+    const panes = [{ key: 'files', label: 'Files', pane: el('div', {}, [list]) },
+      { key: 'jobs', label: () => `Jobs (${jobCount.textContent})`, watch: jobCount, pane: el('div', {}, [jobList]) }];
     const section = el('div', { className: 'srw-panel srw-convert' }, [
       el('div', { className: 'srw-toolbar' }, [refreshBtn, aboutBtn, status]),
       about,
       workerLine,
-      activeLine,
-      list,
+      window.SRW.buildPaneTabs(panes, 'srw:convert-tab'),
+      ...panes.map((x) => x.pane),
     ]);
     section.hidden = true; // until it is known whether the encoder is on
     load();

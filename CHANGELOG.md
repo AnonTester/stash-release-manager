@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.326.0
+
+- Convert: a new tab "Jobs" shows what is running, what is being checked and the queue in its order. Starting a conversion no longer switches the list away.
+- Convert: a damaged file has a "Repair" button (wrench) instead of the retry arrow.
+
 ## 0.325.5
 
 - Plugin Menu and "Jump to": only the Library tools that the Library page shows are listed (a hidden one, like "Unknown quality", led to the Overview).
