@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.325.4
+
+- Convert: the rows look like those of the other Library lists (tick box in its own column, thumbnail, buttons on the right).
+
 ## 0.325.3
 
 - Search: every name a performer is credited with in a scene counts, also a short or one-word one. Those only match as whole words of a release name, and a single word is searched together with the studio.

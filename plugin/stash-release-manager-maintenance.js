@@ -5072,18 +5072,25 @@
       } else if (c.status === 'dismissed') {
         actions.push(window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn', title: 'Restore: offer this file again', onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }); load(); } }));
       }
-      return el('li', { className: 'srw-release-row srw-upgrade-row' }, [
-        el('div', { className: 'srw-rr-main' }, [
-          el('div', {}, [cb, cb ? ' ' : null, el('a', { href: `/scenes/${c.scene_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab)', textContent: c.scene_title || c.file_path.split('/').pop() }), ' ',
-            el('span', { className: 'srw-chip', textContent: modeLabel, title: modeTitle })]),
-          el('div', { className: 'srw-hint', textContent: c.file_path }),
-          el('div', { className: 'srw-chips' }, [...facts.map((t) => el('span', { className: 'srw-chip', textContent: t })),
+      // The same row as the other Library lists (v0.325.4): tick box in a column of its own, thumbnail, text, buttons on the right.
+      const sceneHref = `/scenes/${c.scene_id}`;
+      return el('li', { className: 'srw-release-item srw-upgrade-row' }, [
+        cb || el('span'), // a converted file has no tick box; the column stays
+        el('a', { className: 'srw-vr-thumb-link', href: sceneHref, target: '_blank', rel: 'noopener noreferrer' },
+          [el('img', { className: 'srw-vr-thumb', src: `/scene/${c.scene_id}/screenshot`, loading: 'lazy', alt: '' })]),
+        el('div', { className: 'srw-upgrade-info' }, [
+          el('div', { className: 'srw-result-head' }, [
+            el('span', { className: 'srw-chip', textContent: modeLabel, title: modeTitle }),
+            el('a', { className: 'srw-release-title', href: sceneHref, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab)', textContent: c.scene_title || c.file_path.split('/').pop() }),
+          ]),
+          el('div', { className: 'srw-result-facts' }, [el('span', { className: 'srw-chips' }, [...facts.map((t) => el('span', { className: 'srw-chip', textContent: t })),
             c.status === 'done' && c.repaired ? el('span', { className: 'srw-chip', textContent: c.repaired === 'video' ? 'sound + picture repaired' : 'sound repaired',
               title: 'The original was damaged: it was encoded anew until the result passed the check. A click or a glitch may remain at the damaged places.' }) : null,
-            c.status === 'done' && c.accept_gaps ? el('span', { className: 'srw-chip', textContent: 'sound has gaps', title: 'Parts of the sound could not be read in the original; they are silent.' }) : null].filter(Boolean)),
+            c.status === 'done' && c.accept_gaps ? el('span', { className: 'srw-chip', textContent: 'sound has gaps', title: 'Parts of the sound could not be read in the original; they are silent.' }) : null].filter(Boolean))]),
           note ? el('div', { className: c.status === 'failed' ? 'srw-review-warning' : 'srw-hint', textContent: note }) : null,
-        ]),
-        el('div', { className: 'srw-rr-actions' }, [window.SRW.buildStashLink('scene', c.scene_id, 'Play in Stash'), ...actions]),
+          el('div', { className: 'srw-maintenance-file-path', textContent: c.file_path }),
+        ].filter(Boolean)),
+        el('div', { className: 'srw-upgrade-actions' }, [window.SRW.buildStashLink('scene', c.scene_id, 'Play in Stash'), ...actions]),
       ]);
     }
 
