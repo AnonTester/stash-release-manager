@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.321.2
+- Compare dialogs: what concerns your file stands under the file; "Not this one" for all matches at once; the matches use the width; decisions are icon buttons with their line.
+- Review: Identify: "Review done" next to "Dismiss". Compare scenes: Open / Finished as buttons. Fingerprint check: the start button is an icon.
+- Reload the plugin; rebuild the sidecar container so the versions match.
+
 ## 0.321.1
 - All compare dialogs (Library and Import failed) look and work the same: player bar, your video(s), the provider scenes as boxes, and the decisions at the bottom with a line saying what each does.
 - Reload the plugin; rebuild the sidecar container so the versions match.

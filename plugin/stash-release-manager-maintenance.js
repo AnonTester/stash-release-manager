@@ -302,11 +302,11 @@
       content.appendChild(el('p', { className: 'srw-release-mismatch-warning', textContent: 'No metadata provider is set up. Add StashDB, ThePornDB or another stash-box under Settings > Connections.' }));
     }
 
-    const startBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Start fingerprint check', disabled: !providers.length });
+    const startBtn = window.SRW.iconButton('button', 'faPlay', 'Start fingerprint check', { className: 'srw-btn srw-btn-primary', disabled: !providers.length || undefined });
     const progressWrap = el('div', { className: 'srw-maintenance-progress' });
     const resultsWrap = el('div', { className: 'srw-maintenance-results' });
 
-    const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
+    const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', icon: 'faPlay', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
     content.appendChild(el('div', { className: 'srw-toolbar' }, [picker.button, picker.text, startBtn]));
     content.appendChild(progressWrap);
     content.appendChild(resultsWrap);
@@ -552,11 +552,11 @@
     };
     const open = () => {
       let modal = null;
-      const run = action ? el('button', {
-        type: 'button', className: 'srw-btn srw-btn-primary', textContent: action.label,
+      const run = action ? window.SRW.iconButton('button', action.icon, action.label, {
+        className: 'srw-btn srw-btn-primary',
         onClick: () => { if (!tree.getSelection()) return; modal.close(); action.run(); },
       }) : null;
-      const apply = el('button', { type: 'button', className: 'srw-btn', textContent: 'Apply', onClick: () => modal.close() });
+      const apply = window.SRW.iconButton('button', 'faCheck', 'Apply', { className: 'srw-btn', title: 'Apply: keep this choice', onClick: () => modal.close() });
       modal = window.SRW.openModal(title, el('div', {}, [tree.el, el('div', { className: 'srw-toolbar' }, [run, apply].filter(Boolean))]),
         { size: 'modal-lg', subtitle, onClose: describe });
     };
@@ -639,14 +639,13 @@
     // show(): draws player and file; returns the area for the boxes (a line or a toolbar appended there takes the full width)
     const show = ({ sceneId, path, seconds, facts = null }) => {
       const boxes = el('div', { className: 'srw-cv-boxes' });
-      dialog.show(window.SRW.compareView({
-        columns: [window.SRW.compareColumn({
+      const column = window.SRW.compareColumn({
           heading: ['Your file: ', el('a', { href: `/scenes/${sceneId}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sceneId} open in Stash` })],
           sceneId, path, seconds,
           facts: [['File', el('span', { title: path, textContent: (path || '').split('/').pop() || '?' })], facts ? ['In Stash', document.createTextNode(facts)] : null],
-          extras: [window.SRW.buildSceneFrames(sceneId)] })],
-        below: [boxes],
-      }));
+          extras: [window.SRW.buildSceneFrames(sceneId)] });
+      boxes.srwFile = column; // a page puts what concerns the file itself there
+      dialog.show(window.SRW.compareView({ columns: [column], below: [boxes] }));
       return boxes;
     };
     return { modal: dialog.modal, body: dialog.body, show };
@@ -665,6 +664,25 @@
     if (plainTitle(m.title).trim().length >= 4 && plainTitle(m.title) === plainTitle(own.title)) out.push(['good', 'Same title']);
     else if (plainTitle(m.title).trim().length >= 4 && plainTitle(own.file).includes(plainTitle(m.title))) out.push(['good', 'Title fits the file name']);
     return out;
+  }
+
+  // "Not this one" for every match of a dialog at once (v0.321.2). `reject(args)` -> {error?}, `undo(args)`, `after()` redraws.
+  function rejectAll(list, reject, after, undo, reload) {
+    const text = 'None of these matches is this file: they are not offered for it again.';
+    const button = window.SRW.iconButton('button', ['faXmark', 'faLayerGroup'], 'Not this one: all', { className: 'srw-btn',
+      onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Mark all ${list.length} matches as “Not this one”?`, async () => {
+        button.disabled = true;
+        const done = [];
+        for (const args of list) {
+          const res = await reject(args);
+          if (res.error) { window.SRW.notify('Not this one', res.error, 'error'); break; }
+          done.push(args);
+        }
+        after();
+        if (done.length) window.SRW.dismissedNotice('Not this one', `${done.length} match(es) are not offered for this file again.`,
+          async () => { let last = {}; for (const args of done) last = await undo(args); return last; }, reload || (() => {}));
+      }) });
+    return window.SRW.compareOption(button, text);
   }
 
   function matchCard({ provider, url, image, title, studio, date, minutes, cast, verdicts, notes = [], actions }) {
@@ -817,7 +835,7 @@
     const plain = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
     const card = (f, c, d, done) => {
       const provider = f.provider || 'stashdb';
-      const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it',
+      const take = window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
         title: c.current ? 'Keep this id; the finding closes' : 'Give your scene this id: title, date, studio, performers and tags are taken over; files are not touched' });
       take.addEventListener('click', () => confirmInline(take, c.current
         ? `“${f.scene_title}” keeps its id and the finding closes. Correct?`
@@ -832,7 +850,7 @@
         // The finding is gone with its "Add to group" button: a movie scene without a group is offered one right here (v0.312.1).
         if (f.movie && !(f.groups || []).length) addToGroup(f);
       }));
-      if (c.held_by) { take.disabled = true; take.textContent = `held by scene #${c.held_by}`; }
+      if (c.held_by) { take.disabled = true; take.title = `Held by scene #${c.held_by}`; }
       return matchCard({ provider, url: window.SRW.sceneUrl(provider, c.id), image: c.image_url, title: c.title || c.id,
         studio: c.studio, date: c.date, minutes: c.minutes, cast: c.performers,
         verdicts: matchVerdicts(c, { minutes: d.minutes, date: d.date, studio: d.studio, title: f.scene_title }),
@@ -855,7 +873,7 @@
       right.append(...[
         el('div', { className: 'srw-hint', textContent: `${d.candidates.length} match(es). Play the video and check the performers; at most one is right.` }),
         f.movie ? el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-hint', textContent: longMovie(f) ? `${Math.round(f.seconds / 60)} min: probably the whole film.` : 'Not one scene but the whole film?' }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'This is the whole film', onClick: () => { modal.close(); wholeFilmDialog(f); } })]) : null,
+          window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', { className: 'srw-btn srw-btn-sm', onClick: () => { modal.close(); wholeFilmDialog(f); } })]) : null,
         ...d.candidates.map((c) => card(f, c, d, () => modal.close()))].filter(Boolean));
     }
 
@@ -1913,7 +1931,7 @@
       const near = c.candidates.filter((x) => x.near);
       right.replaceChildren(...r.candidates.map((x) => {
         const isTag = x.id === c.tag_id;
-        const take = c.status !== 'open' ? null : el('button', { type: 'button', className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it',
+        const take = c.status !== 'open' ? null : window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
           title: isTag ? 'Keep this id; the scene is not listed again'
             : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. Rename / move the file afterwards under "Scenes by studio".' });
         if (take && isTag) {
@@ -2293,7 +2311,7 @@
       if (folders.length < 2) return null;
       const tree = buildFolderTree({ folders, rootLabel: s.root, storageKey: `srw:import-folders:${s.root}`, openKeys: openNodes, keyPrefix: `${s.root}\n` });
       chosenFolders[s.root] = tree.getSelection;
-      return buildFolderChoice(tree, { title: 'Folders to analyse', subtitle: s.root, action: { label: 'Analyse', run: () => analyse(s.root) } });
+      return buildFolderChoice(tree, { title: 'Folders to analyse', subtitle: s.root, action: { label: 'Analyse', icon: 'faMagnifyingGlass', run: () => analyse(s.root) } });
     }
 
     // Add folder (v0.226.0): pick a folder in the shared tree (also one Stash does not know yet), dry run, then add.
@@ -2600,13 +2618,13 @@
         ? `Searched “${found.query}”. Play the video and check the performers; at most one is right.` : `Nothing found for “${found.query || 'this file name'}”.`; };
       right.append(head, ...found.candidates.map((c) => {
         let node = null;
-        const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Use this', title: 'Picks this match; "Import picked" above the list imports it',
+        const take = window.SRW.iconButton('button', 'faCheck', 'Use this', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Use this: picks this match; "Import picked" above the list imports it',
           onClick: () => {
             picks[x.scene_id] = { provider: c.provider, provider_id: c.provider_id, title: c.title || c.provider_id };
             rowStatus.textContent = ` picked: ${picks[x.scene_id].title} -- press "Import picked" above`;
             modal.close();
           } });
-        const no = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Not this one', title: 'This match is wrong: do not offer it for this file again',
+        const no = window.SRW.iconButton('button', 'faXmark', 'Not this one', { className: 'srw-btn srw-btn-sm', title: 'Not this one: the match is wrong and is not offered for this file again',
           onClick: async () => {
             no.disabled = true;
             const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id });
@@ -2620,6 +2638,12 @@
           verdicts: matchVerdicts(c, { minutes: found.minutes, title: x.title, file: x.path }), actions: [take, no] });
         return node;
       }));
+      if (found.candidates.length > 1) {
+        right.append(el('div', { className: 'srw-wf-options' }, [rejectAll(found.candidates.map((c) => ({ scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id })),
+          (args) => window.SRW.runOp('import_reject', args),
+          () => { delete picks[x.scene_id]; rowStatus.textContent = ''; modal.close(); },
+          (args) => window.SRW.runOp('import_reject', { ...args, undo: true }))]));
+      }
       count();
     }
 
@@ -3517,8 +3541,8 @@
         const r = await window.SRW.runOp('compare_unidentified_matches', { scene_id: x.id });
         if (r.error) { right.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
         const cards = (r.matches || []).map((m) => {
-          const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: m.held_by_scene ? `held by scene #${m.held_by_scene}` : 'That’s it', disabled: Boolean(m.held_by_scene) || undefined,
-            title: m.held_by_scene ? 'Another scene of yours has this id' : 'Give your scene this id: title, date, studio, performers and tags are filled in' });
+          const take = window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary', disabled: Boolean(m.held_by_scene) || undefined,
+            title: m.held_by_scene ? `Held by scene #${m.held_by_scene}` : 'Give your scene this id: title, date, studio, performers and tags are filled in' });
           take.addEventListener('click', (e) => ask(e.currentTarget, `Put “${m.title || m.provider_id}” on this file? Title, date, studio, performers and tags are filled in; the old state is saved to the backup file.`, async () => {
             take.disabled = true;
             const res = await window.SRW.runOp('compare_unidentified_choose', { scene_id: x.id, provider: m.provider, provider_id: m.provider_id });
@@ -3526,7 +3550,7 @@
             delete results[x.id]; remove(x.id); modal.close(); redraw();
             window.SRW.notify('Unidentified scenes', `Scene #${x.id} is now “${res.title || m.title}”.`, 'success');
           }));
-          const no = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Not this one', title: 'This match is wrong: do not offer it for this file again' });
+          const no = window.SRW.iconButton('button', 'faXmark', 'Not this one', { className: 'srw-btn srw-btn-sm', title: 'Not this one: the match is wrong and is not offered for this file again' });
           no.addEventListener('click', async () => {
             no.disabled = true;
             const args = { scene_id: x.id, provider: m.provider, provider_id: m.provider_id };
@@ -3549,15 +3573,21 @@
           el('div', { className: 'srw-hint', textContent: cards.length ? `${cards.length} match(es). Play the video and check the performers; at most one is right.` : 'No match left.' }),
           ...(partial && r.state === 'name' ? [el('div', { className: 'srw-hint', textContent: 'The search went by the title and names the scene already carries. If those are wrong, the matches are too: go by what the video shows.' })] : []),
           ...cards,
-          partial ? el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', 'faEraser', 'Wrong data', {
-            className: 'srw-btn', title: 'What the scene carries now (title, id) is not what the video shows',
-            onClick: (e) => confirmInline(e.currentTarget, WRONG_TEXT, async () => {
-              const error = await wrong(x); if (error) { window.SRW.notify('Unidentified scenes', error, 'error'); return; } modal.close(); redraw(); }) })])
-            : el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', ['faTag', 'faPlus'], 'Send to Review: Identify', {
-            className: 'srw-btn', title: 'None of them, or compare with a scene you have: name search, ThePornDB and the other tools are there',
-            onClick: async () => { const error = await toReview(x); if (error) { window.SRW.notify('Unidentified scenes', error, 'error'); return; } modal.close(); redraw(); } })]));
+          ...((r.matches || []).length > 1 ? [el('div', { className: 'srw-wf-options' }, [rejectAll((r.matches || []).map((m) => ({ scene_id: x.id, provider: m.provider, provider_id: m.provider_id })),
+            async (args) => { const res = await window.SRW.runOp('compare_unidentified_reject', args); if (res.result) results[x.id] = res.result; return res; },
+            () => { redraw(); show(); },
+            (args) => window.SRW.runOp('compare_unidentified_reject', { ...args, undo: true }), () => load())])] : []));
       };
       right = dialog.show({ sceneId: x.id, path: `${x.folder}/${x.file}`, seconds: (x.minutes || 0) * 60 });
+      // what concerns your file, not one of the matches
+      right.srwFile.appendChild(el('div', { className: 'srw-wf-options' }, [partial
+        ? window.SRW.compareOption(window.SRW.iconButton('button', 'faEraser', 'Wrong data', { className: 'srw-btn',
+          onClick: (e) => confirmInline(e.currentTarget, WRONG_TEXT, async () => {
+            const error = await wrong(x); if (error) { window.SRW.notify('Unidentified scenes', error, 'error'); return; } modal.close(); redraw(); }) }),
+        'The title / id your scene carries is not what this video shows: remove the id and send the scene to Review: Identify.')
+        : window.SRW.compareOption(window.SRW.iconButton('button', ['faTag', 'faPlus'], 'Send to Review: Identify', { className: 'srw-btn',
+          onClick: async () => { const error = await toReview(x); if (error) { window.SRW.notify('Unidentified scenes', error, 'error'); return; } modal.close(); redraw(); } }),
+        'None of them fits this file, or you want to compare it with a scene you have: the name search and the other tools are there.')]));
       show();
     }
 
@@ -3600,7 +3630,7 @@
             onClick: async () => { window.SRW.setBusy(rowStatus, ' searching…'); const hits = await search([x]); rowStatus.textContent = hits === 0 ? ' no name match' : ''; } }) : null,
           r && ['ambiguous', 'name', 'held'].includes(r.state) ? window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', { className: 'srw-btn srw-btn-sm srw-btn-primary',
             title: 'Play the file next to the matches and take the right one', onClick: () => compareMatches(x) }) : null,
-          r && r.state === 'unique' ? el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Assign',
+          r && r.state === 'unique' ? window.SRW.iconButton('button', 'faCheck', 'Assign', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Assign: give the file this scene',
             onClick: (e) => confirmInline(e.currentTarget, x.has ? `Add the StashDB id of “${r.matches[0].title}” to this scene? Nothing else changes; the old state is saved to the backup file.` : `Put the ${window.SRW.providerLabel(r.matches[0].provider || 'stashdb')} scene “${r.matches[0].title}” on this file? Title, date, studio, performers and tags are filled in; the old state is saved to the backup file.`, () => assign([x])) }) : null,
           checkOne,
           !partial ? null : window.SRW.iconButton('button', 'faEraser', 'Wrong data', {
@@ -5495,12 +5525,15 @@
     const viewer = el('div', { className: 'srw-cmp-viewer' });
     // The list shows what is still open (open and "later"); the finished pairs sit behind a link (v0.308.0).
     let showDone = false;
-    const doneLink = el('a', { href: '#', hidden: true, onClick: (e) => { e.preventDefault(); showDone = !showDone; applyFilter(); if (view) view.reset(); } });
+    // Open / Finished: two buttons, like Scenes / Movies (v0.321.2; before, a link)
+    const sides = [false, true].map((done) => el('button', { type: 'button', className: `srw-kind${done ? '' : ' active'}`,
+      onClick: () => { showDone = done; applyFilter(); if (view) view.reset(); } }));
+    const sideSwitch = el('div', { className: 'srw-kind-switch' }, sides);
     const aIn = el('input', { type: 'text', placeholder: 'Scene A id', style: 'width: 6rem' });
     const bIn = el('input', { type: 'text', placeholder: 'Scene B id', style: 'width: 6rem' });
     const labelIn = el('input', { type: 'text', placeholder: 'Label (optional)', style: 'width: 12rem' });
-    const addBtn = el('button', {
-      className: 'srw-btn', textContent: 'Add pair',
+    const addBtn = window.SRW.iconButton('button', 'faPlus', 'Add pair', {
+      className: 'srw-btn',
       onClick: async () => {
         if (!aIn.value.trim() || !bIn.value.trim()) { window.SRW.notify('Compare scenes', 'Enter both scene ids.', 'warning'); return; }
         const r = await window.SRW.runOp('compare_add', { a: aIn.value.trim(), b: bIn.value.trim(), label: labelIn.value.trim() });
@@ -5511,9 +5544,9 @@
       },
     });
     const refreshBtn = window.SRW.iconButton('button', 'faRotate', 'Reload', { className: 'srw-btn', title: 'Reload: ask again, the list shown is a kept one', onClick: () => load() });
-    const closeBtn = el('button', {
-      className: 'srw-btn', textContent: 'Close resolved pairs',
-      title: 'Open pairs where one scene is gone, or both scenes have different provider ids and neither is marked for review',
+    const closeBtn = window.SRW.iconButton('button', 'faCheckDouble', 'Close resolved pairs', {
+      className: 'srw-btn',
+      title: 'Close resolved pairs: open pairs where one scene is gone, or both scenes have different provider ids and neither is marked for review',
       onClick: async () => {
         const dry = await window.SRW.runOp('compare_close_resolved', { dry_run: true });
         if (dry.error) { window.SRW.notify('Compare scenes', dry.error, 'error'); return; }
@@ -5537,7 +5570,8 @@
       }),
       el('div', { className: 'srw-toolbar' }, [aIn, bIn, labelIn, addBtn]),
       nothing,
-      el('div', { className: 'srw-toolbar' }, [refreshBtn, closeBtn, doneLink, status]),
+      sideSwitch,
+      el('div', { className: 'srw-toolbar' }, [refreshBtn, closeBtn, status]),
       list,
       aliasPanel,
     ]);
@@ -5550,10 +5584,8 @@
     const applyFilter = () => {
       const open = allPairs.filter((p) => p.status !== 'done');
       const done = allPairs.length - open.length;
-      if (!done) showDone = false;
       pairs = showDone ? allPairs.filter((p) => p.status === 'done') : open;
-      doneLink.hidden = !done;
-      doneLink.textContent = showDone ? 'Back to the open pairs' : `Show ${done} finished pair${done === 1 ? '' : 's'}`;
+      sides.forEach((b, i) => { b.textContent = i ? `Finished (${done})` : `Open (${open.length})`; b.classList.toggle('active', Boolean(i) === showDone); });
       closeBtn.hidden = showDone || !open.length;
       nothing.hidden = showDone || open.length > 0;
       list.hidden = !pairs.length;
@@ -5597,7 +5629,7 @@
           el('div', { className: 'srw-hint', textContent: sceneSummary('B', p.b, p.scene_b) }),
           p.note ? el('div', { className: 'srw-hint', textContent: `note: ${p.note}` }) : null,
         ]),
-        el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Compare', onClick: () => openPair(p.id) }),
+        window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', { className: 'srw-btn srw-btn-sm srw-btn-primary', onClick: () => openPair(p.id) }),
       ]);
     }
 
@@ -5693,7 +5725,7 @@
         const ps = i.provider_scene;
         const info = !ps ? 'not found at the provider' : ps.error ? `lookup failed: ${ps.error}`
           : `“${ps.title || '?'}” · ${ps.date || '?'} · ${ps.studio || '?'} · ${(ps.performers || []).join(', ') || '—'}`;
-        const rm = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: `Remove this ID from ${tag}` });
+        const rm = window.SRW.iconButton('button', ['faFingerprint', 'faXmark'], `Remove this ID from ${tag}`, { className: 'srw-btn srw-btn-sm srw-btn-danger' });
         rm.addEventListener('click', (e) => confirmInline(e.currentTarget,
           `Remove ${i.provider || 'this'} id ${i.stash_id.slice(0, 8)}… from scene #${s.id}? The scene stays as it is; the id is saved to a backup file.`,
           async () => {
@@ -5730,7 +5762,7 @@
       const aIn = el('input', { type: 'text', placeholder: 'StashDB scene id (uuid)', style: 'width: 22rem' });
       const lIn = el('input', { type: 'text', placeholder: 'Local scene id', style: 'width: 7rem' });
       const nIn = el('input', { type: 'text', placeholder: 'Note (optional)', style: 'width: 14rem' });
-      const addBtn = el('button', { className: 'srw-btn', textContent: 'Add alias', onClick: async () => {
+      const addBtn = window.SRW.iconButton('button', 'faPlus', 'Add alias', { className: 'srw-btn', onClick: async () => {
         const r = await window.SRW.runOp('compare_alias_add', { alias_scene_id: aIn.value.trim(), local_scene_id: lIn.value.trim(), note: nIn.value.trim() });
         if (r.error) { window.SRW.notify('Alias ids', r.error, 'error'); return; }
         window.SRW.notify('Alias ids', 'Alias recorded: that StashDB scene now counts as in the library.', 'success');
@@ -5741,15 +5773,15 @@
         if (r.error) { listEl.textContent = `error: ${r.error}`; return; }
         if (!(r.aliases || []).length) { listEl.replaceChildren(el('div', { className: 'srw-hint', textContent: 'No aliases yet.' })); return; }
         listEl.replaceChildren(...r.aliases.map((a) => {
-          const rm = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Remove' });
+          const rm = window.SRW.iconButton('button', 'faTrash', 'Remove', { className: 'srw-btn srw-btn-sm srw-btn-danger' });
           rm.addEventListener('click', (e) => confirmInline(e.currentTarget, 'Remove this alias? That StashDB scene is listed as missing again.', async () => {
             await window.SRW.runOp('compare_alias_remove', { row_id: a.id }); load();
           }, { danger: true }));
           const isDup = a.kind === 'duplicate_entry';
           const resolvable = isDup && a.status !== 'open';
           const statusText = { open: 'watching for a StashDB merge', merged: 'StashDB merged it', gone: 'removed on StashDB' }[a.status] || a.status;
-          const resolveBtn = resolvable ? el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Resolve',
-            title: 'Use the StashDB data again and take this entry off the list',
+          const resolveBtn = resolvable ? window.SRW.iconButton('button', 'faCheck', 'Resolve', { className: 'srw-btn srw-btn-primary',
+            title: 'Resolve: use the StashDB data again and take this entry off the list',
             onClick: async (e) => {
               const btn = e.currentTarget;
               const prev = await window.SRW.runOp('compare_alias_resolve_preview', { row_id: a.id });
@@ -5819,10 +5851,10 @@
           : `Exact fingerprint match at ${window.SRW.providerLabel(items[0].provider || 'stashdb')}:`) : 'Name search results (not verified -- compare by playing):' }),
           ...items.map((c) => {
             // A scene that already carries a (wrong) id: the match replaces it and the file is renamed / moved right away (v0.260.10).
-            const useBtn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: hasIds ? `Use this for ${tag}, rename and move the file` : p.id === 0 ? 'That’s it' : `Use this for ${tag}` });
             const review = p.id === 0;
-            if (c.held_by_scene) { useBtn.disabled = true; useBtn.textContent = `held by scene #${c.held_by_scene}`; }
-            else if (hasIds && (s.stash_ids || []).some((i) => i.stash_id === c.provider_id)) { useBtn.disabled = true; useBtn.textContent = `already ${tag}'s id`; }
+            const taken = c.held_by_scene ? `Held by scene #${c.held_by_scene}` : hasIds && (s.stash_ids || []).some((i) => i.stash_id === c.provider_id) ? `Already ${tag}'s id` : '';
+            const useName = hasIds ? `Use this for ${tag}, rename and move the file` : p.id === 0 ? 'That’s it' : `Use this for ${tag}`;
+            const useBtn = window.SRW.iconButton('button', 'faCheck', useName, { className: 'srw-btn srw-btn-sm srw-btn-primary', disabled: taken ? true : undefined, title: taken || useName });
             useBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
               `Put ${c.provider} scene “${c.title || '?'}” (${c.date || '?'}) on scene #${s.id}? Title, date, studio, performers and tags are replaced${hasIds ? ', its current provider id is replaced by this one' : ''}; the old state is saved to the backup file.${hasIds ? ' The file is renamed and moved to the folder of the new scene (only when its fingerprints match it).' : ''}`,
               async () => {
@@ -5846,7 +5878,7 @@
               el('div', { className: 'srw-toolbar' }, [
                 review && c.held_by_scene ? window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', { className: 'srw-btn srw-btn-sm srw-btn-primary',
                   title: 'Play both files side by side and choose what to do', onClick: () => renderHeld(s, c, p) }) : useBtn,
-                review && fingerprint ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Not this one',
+                review && fingerprint ? window.SRW.iconButton('button', 'faXmark', 'Not this one', { className: 'srw-btn srw-btn-sm',
                   title: 'The fingerprint at the provider is wrong: this match is not offered for the file again', onClick: () => rejectMatch(s, c, p) }) : null,
               ].filter(Boolean)),
             ].filter(Boolean));
@@ -5877,7 +5909,7 @@
           window.SRW.keepResult(`lookup:${s.id}`, { kind: 'search', r, query: q.value });
           renderSearch(r);
         } });
-      const resetBtn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Reset metadata' });
+      const resetBtn = window.SRW.iconButton('button', 'faEraser', 'Reset metadata', { className: 'srw-btn srw-btn-sm srw-btn-danger' });
       resetBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Clear title, date, studio, performers, URLs and tags of scene #${s.id} and mark it “Review: Identify Scene”? Markers, rating and play history stay; the old state is saved to the backup file.`,
         async () => {
@@ -6336,7 +6368,7 @@
     function filmSceneHit(s, entry) {
       if (!(entry.hit || []).length) return null;
       return el('div', { className: 'srw-held-note' }, entry.hit.map((m) => {
-        const no = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Not this one', title: 'Do not report this scene for this file again',
+        const no = window.SRW.iconButton('button', 'faXmark', 'Not this one', { className: 'srw-btn srw-btn-sm', title: 'Not this one: do not report this scene for this file again',
           onClick: async () => {
             no.disabled = true;
             entry.hit = entry.hit.filter((x) => x !== m); // the dialog is drawn again before the list is back
@@ -6452,7 +6484,7 @@
         title: 'No provider will ever know it: leaves every list but “Dismissed”',
         onClick: async () => { if (await setReviewStatus(s.id, 'dismissed')) { closeReview(); loadReview(); } } });
       const restoreBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { title: 'Restore: take it off “Dismissed” again', onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
-      const doneBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Review done', title: 'Take the review tag off; everything else on the scene stays' });
+      const doneBtn = window.SRW.iconButton('button', 'faFlagCheckered', 'Review done', { className: 'srw-btn srw-btn-primary', title: 'Take the review tag off; everything else on the scene stays' });
       doneBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Take the tag “Review: Identify Scene” off scene #${s.id}? Everything else on the scene stays; the state is saved to the backup file.`
           + (entry.provider_ids ? '' : ' It has no provider id, so it will be listed under Unidentified scenes again (use Dismiss if no provider knows it).'),
@@ -6469,8 +6501,9 @@
         const panel = buildMoviePanel(s, groupLine);
         if (aside) aside.prepend(panel); else col.appendChild(panel);
       }
-      const decisions = [doneBtn, ...(dismissed ? [restoreBtn] : [entry.status && entry.status !== 'open' ? reopenBtn : null,
-        entry.status === 'later' ? null : laterBtn, entry.status === 'nosource' ? null : noSourceBtn]), parkBtn.hidden ? null : parkBtn, dismissed ? null : dismissBtn];
+      // done and Dismiss stand next to each other, first
+      const decisions = [doneBtn, dismissed ? restoreBtn : dismissBtn, ...(dismissed ? [] : [entry.status && entry.status !== 'open' ? reopenBtn : null,
+        entry.status === 'later' ? null : laterBtn, entry.status === 'nosource' ? null : noSourceBtn]), parkBtn.hidden ? null : parkBtn];
       reviewViewer.replaceChildren(window.SRW.compareView({
         top: [groupLine, entry.kind === 'movie' ? filmSceneHit(s, entry) : null].filter(Boolean),
         columns: [col, aside].filter(Boolean),
