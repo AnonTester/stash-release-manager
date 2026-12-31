@@ -37,9 +37,9 @@
     { key: 'review', group: 'identify', icon: 'faFingerprint', label: 'Review: Identify', hint: 'Scenes you tagged for review: play them, compare, and pick the right provider scene', build: (c) => buildReviewArea(c) },
     { key: 'untitled', group: 'identify', icon: 'faTags', label: 'Not organized', hint: 'Identified scenes you have not marked Organized yet', build: (c) => c.appendChild(buildNotOrganizedArea()) },
     { key: 'compare', group: 'identify', icon: 'faCodeCompare', label: 'Compare scenes', hint: 'Two scenes that may be the same video: play them side by side and decide', build: (c) => { addSenseNotice(c); c.appendChild(flatten(buildCompareSection('compare'))); } },
-    { key: 'library-check', group: 'identify', icon: 'faClipboardCheck', label: 'Fingerprint check', hint: 'Finds scenes whose StashDB id is wrong, by comparing fingerprints with what StashDB has registered', build: (c) => renderLibraryCheck(c) },
+    { key: 'library-check', group: 'identify', icon: 'faClipboardCheck', label: 'Fingerprint check', hint: 'Scenes whose StashDB id is wrong, and files registered at several scenes, found by their fingerprints', build: (c) => renderLibraryCheck(c) },
     { key: 'import', group: 'files', icon: 'faFileImport', label: 'Import folder', hint: 'Bring a folder of videos into the library: identify, rename, move', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildImportSection()); } },
-    { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Naming check of the scene files, studio by studio; shared fingerprints', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
+    { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Naming check of the scene files, studio by studio', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
     { key: 'unknown-quality', group: 'files', icon: 'faQuestion', label: 'Unknown quality', hint: 'Files with "Unknown" in their name (an old naming): rename them properly', build: (c) => { c.appendChild(window.SRW.el('p', { className: 'srw-hint', textContent: unknownQualityReason })); c.appendChild(buildUnknownQualitySection()); } },
     { key: 'convert', group: 'files', icon: 'faRightLeft', label: 'Convert', hint: 'Re-encode or repack files that no browser can play', build: (c) => c.appendChild(buildConvertSection()) },
     { key: 'upgrades', group: 'quality', icon: 'faCircleUp', label: 'Upgrade wanted', hint: 'Files below your quality rules, 2D or mono VR, wrong length: search for a better release', build: (c) => c.appendChild(flatten(buildUpgradeSection())) },
@@ -287,7 +287,8 @@
       hint.textContent = `Compares the fingerprints of your files with the ones ${n} has registered and finds scenes whose ${n} ID is wrong `
         + `-- a local scene pointing at the wrong ${n} scene -- and says what the file really is. A wrong ID can be corrected here (title, `
         + 'date, performers, studio and tags are taken over from the right scene); files are never touched. '
-        + `Scenes ${n} cannot judge (no fingerprints registered yet, or several candidates) are listed as “Unclear”.`;
+        + `Scenes ${n} cannot judge (no fingerprints registered yet, or only other scenes than the tagged one) are listed as “Unclear”. `
+        + 'Files registered at the tagged scene AND at others stand under “Several matches”.';
       slowNote.hidden = chosen().batch !== false;
       slowNote.textContent = `${n} is asked one file at a time, so a check of the whole library takes long (about one request per second per file). `
         + 'Pick directories below to check a part, or re-check single scenes listed as “Unclear”.';
@@ -295,9 +296,19 @@
     fillTexts();
     providerSelect.addEventListener('change', fillTexts);
     content.appendChild(heading);
-    if (providers.length > 1) content.appendChild(el('div', { className: 'srw-toolbar' }, [el('span', { textContent: 'Check against:' }), providerSelect]));
-    content.appendChild(hint);
-    content.appendChild(slowNote);
+    const checkPane = el('div');
+    const severalCount = el('span', { className: 'srw-hint' });
+    const severalPane = buildSharedPane(severalCount);
+    const panes = [
+      { key: 'check', label: 'Check', pane: checkPane, onShow: () => content.classList.remove('srw-fp-several') },
+      // the Scenes | Movies switch belongs to the findings of the check, not to this list
+      { key: 'several', label: () => `Several matches ${severalCount.textContent}`.trim(), watch: severalCount, pane: severalPane,
+        onShow: () => { content.classList.add('srw-fp-several'); severalPane.srwReload(); } },
+    ];
+    content.append(window.SRW.buildPaneTabs(panes, 'srw:fingerprint-tab'), checkPane, severalPane);
+    if (providers.length > 1) checkPane.appendChild(el('div', { className: 'srw-toolbar' }, [el('span', { textContent: 'Check against:' }), providerSelect]));
+    checkPane.appendChild(hint);
+    checkPane.appendChild(slowNote);
     if (!providers.length) {
       content.appendChild(el('p', { className: 'srw-release-mismatch-warning', textContent: 'No metadata provider is set up. Add StashDB, ThePornDB or another stash-box under Settings > Connections.' }));
     }
@@ -307,9 +318,9 @@
     const resultsWrap = el('div', { className: 'srw-maintenance-results' });
 
     const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', icon: 'faPlay', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
-    content.appendChild(el('div', { className: 'srw-toolbar' }, [picker.button, picker.text, startBtn]));
-    content.appendChild(progressWrap);
-    content.appendChild(resultsWrap);
+    checkPane.appendChild(el('div', { className: 'srw-toolbar' }, [picker.button, picker.text, startBtn]));
+    checkPane.appendChild(progressWrap);
+    checkPane.appendChild(resultsWrap);
 
     startBtn.addEventListener('click', async () => {
       const scopedPaths = picker.getSelection();
@@ -695,7 +706,7 @@
   // the filter bar, the bulk bar, the pager. Every candidate is a card of its own with "That's it". `onCounts` keeps the line above in step.
   let fpKind = 'all';
   let fpReason = '';
-  const FP_REASONS = [['mismatch', 'wrong ID'], ['ambiguous', 'several matches'], ['unverifiable', 'no match']];
+  const FP_REASONS = [['mismatch', 'wrong ID'], ['ambiguous', 'id not among matches'], ['unverifiable', 'no match']];
   async function renderFindings(resultsWrap, onCounts) {
     const { el, confirmInline } = window.SRW;
     if (onCounts) resultsWrap.srwOnCounts = onCounts;
@@ -898,7 +909,7 @@
     }
     const longMovie = (f) => f.movie && f.seconds >= 45 * 60;
 
-    const STATES = { mismatch: ['unid-name', 'wrong ID'], ambiguous: ['unid-ambiguous', 'several matches'], unverifiable: ['unid-none', 'no match'] };
+    const STATES = { mismatch: ['unid-name', 'wrong ID'], ambiguous: ['unid-ambiguous', 'id not among matches'], unverifiable: ['unid-none', 'no match'] };
     const buildRow = (f) => {
       const note = el('span', { className: 'srw-key-status', textContent: notes.get(f.id) || '' });
       const say = (text) => { notes.set(f.id, text); note.textContent = text; };
@@ -1808,15 +1819,9 @@
     } catch (e) { /* nothing remembered */ }
     // A Recount that is still running (the page was reloaded meanwhile) is picked up again.
     window.SRW.runOp('organize_recount_status').then((st) => { if (st && st.running) pollRecount(); }).catch(() => {});
-    const sharedCount = el('span', { className: 'srw-hint' });
-    const panes = [
-      { key: 'scenes', label: 'Naming check', pane: scenesPane },
-      { key: 'shared', label: () => `Shared fingerprints ${sharedCount.textContent}`.trim(), watch: sharedCount, pane: buildSharedPane(sharedCount) },
-    ];
     const section = el('div', { className: 'srw-settings-section' }, [
-      el('h3', { textContent: 'Organize library' }),
-      window.SRW.buildPaneTabs(panes, 'srw:organize-tab'),
-      ...panes.map((x) => x.pane),
+      el('h3', { textContent: 'Organize library: naming check' }),
+      scenesPane,
     ]);
     return section;
   }
@@ -1858,7 +1863,7 @@
           for (let i = 0; i < chosen.length; i += 1) {
             window.SRW.setBusy(status, ` confirming ${i + 1} / ${chosen.length}…`);
             const res = await window.SRW.runOp('organize_shared_keep', { scene_id: chosen[i].scene_id });
-            if (res.error) { notify('Shared fingerprints', res.error, 'error'); break; }
+            if (res.error) { notify('Several matches', res.error, 'error'); break; }
           }
           status.textContent = '';
           ticked.clear();
@@ -1911,14 +1916,14 @@
     const titleOf = (c) => c.local_title || c.file_path.split('/').pop();
     const decide = async (mode, c) => {
       const res = await window.SRW.runOp(mode, { scene_id: c.scene_id });
-      if (res.error) { notify('Shared fingerprints', res.error, 'error'); return; }
+      if (res.error) { notify('Several matches', res.error, 'error'); return; }
       ticked.delete(String(c.scene_id));
       await load();
     };
 
     // "Compare": your file on the left, the scenes it is registered at as cards on the right.
     async function compare(c) {
-      const dialog = openMatchDialog(`Shared fingerprints: ${titleOf(c)}`, c.how, 'Reading the scenes at the provider…');
+      const dialog = openMatchDialog(`Several matches: ${titleOf(c)}`, c.how, 'Reading the scenes at the provider…');
       const r = await window.SRW.runOp('organize_shared_candidates', { scene_id: c.scene_id });
       if (r.error) { dialog.body.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
       const mine = r.own || {};
@@ -1931,15 +1936,20 @@
         const isTag = x.id === c.tag_id;
         const take = c.status !== 'open' ? null : window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
           title: isTag ? 'Keep this id; the scene is not listed again'
-            : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. Rename / move the file afterwards under "Naming check".' });
+            : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. A file in scenes/ is renamed / moved to match.' });
         if (take && isTag) {
           take.addEventListener('click', () => confirmInline(take, `“${titleOf(c)}” keeps its id and is not listed again. Correct?`, async () => { dialog.modal.close(); await decide('organize_shared_keep', c); }));
         }
         else if (take) {
-          take.addEventListener('click', () => confirmInline(take, `Give "${titleOf(c)}" the scene "${x.title}" (${x.studio || '?'}, ${x.date || '?'})? Its metadata is replaced; the old state is saved.`, async () => {
+          take.addEventListener('click', () => confirmInline(take, `Give "${titleOf(c)}" the scene "${x.title}" (${x.studio || '?'}, ${x.date || '?'})? Its metadata is replaced (the old state is saved), and a file in scenes/ is renamed / moved to match.`, async () => {
             const res = await window.SRW.runOp('organize_shared_use', { scene_id: c.scene_id, candidate_id: x.id });
-            if (res.error) { notify('Shared fingerprints', res.error, 'error'); return; }
-            notify('Shared fingerprints', 'Done. The file is renamed / moved by "Naming check" (Recount, then Details).', 'success');
+            if (res.error) { notify('Several matches', res.error, 'error'); return; }
+            const org = res.organized;
+            const why = org && ((org.failed || [])[0] || (org.not_organized || [])[0]);
+            notify('Several matches', !org ? 'Done. The file keeps its name and place (not a file of scenes/).'
+              : (org.left_to_renamer || []).length ? `Done. The file is left to ${org.left_to_renamer.join(', ')}.`
+                : why ? `The scene is changed, but the file was NOT renamed: ${why.reason || 'see Organize library'}.`
+                  : (org.done || []).length ? 'Done. The file is renamed / moved.' : 'Done. The file already had the right name.', why ? 'error' : 'success');
             dialog.modal.close();
             await load();
           }));
@@ -1981,12 +1991,12 @@
         btn.disabled = true;
         const dry = await window.SRW.runOp('organize_shared_keep_safe', { dry: true });
         btn.disabled = false;
-        if (dry.error) { notify('Shared fingerprints', dry.error, 'error'); return; }
-        if (!dry.count) { notify('Shared fingerprints', 'No scene qualifies as harmless.', 'info'); return; }
+        if (dry.error) { notify('Several matches', dry.error, 'error'); return; }
+        if (!dry.count) { notify('Several matches', 'No scene qualifies as harmless.', 'info'); return; }
         confirmInline(btn, `Confirm the tag of ${dry.count} scene(s)? Their file is registered at other scenes of the same studio only, the length fits the tag, the folder is right and the title is the tag's.`, async () => {
           const r = await window.SRW.runOp('organize_shared_keep_safe', {});
-          if (r.error) { notify('Shared fingerprints', r.error, 'error'); return; }
-          notify('Shared fingerprints', `${r.count} scene(s) confirmed.`, 'success');
+          if (r.error) { notify('Several matches', r.error, 'error'); return; }
+          notify('Several matches', `${r.count} scene(s) confirmed.`, 'success');
           await load();
         });
       } });
@@ -2000,6 +2010,7 @@
       scanLine,
       list,
     ]);
+    pane.srwReload = () => load();
     load();
     return pane;
   }

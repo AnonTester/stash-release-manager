@@ -2739,5 +2739,6 @@ label.srw-changed { display: inline-block; }
 .srw-cv-boxes > :not(.srw-wf-box) { grid-column: 1 / -1; }
 .srw-wf-box.srw-movie-hit { display: block; }
 .srw-cv-boxes > .srw-wf-box { display: flex; flex-direction: column; justify-content: space-between; }
+.srw-fp-several > .srw-fp-side, .srw-fp-several .srw-fp-side { display: none !important; }
 .srw-wf-options.srw-cv-own { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); margin-top: 0.6rem; }
 .srw-cv .srw-cmp-split-right { min-width: 0; }

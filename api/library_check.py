@@ -186,6 +186,9 @@ def recheck_finding(db, stash_client, stashdb_client, finding, endpoint=None, pr
                                           candidates=m["found_as"], file_paths=m["paths"])
         names = ", ".join(c.get("title") or c["id"] for c in m["found_as"])
         return {"result": "mismatch", "message": f"{provider_name} now identifies the file as {names} -- it moved to the corrections list."}
+    if ambiguous and ambiguous[0].get("shared"):
+        library_check_repo.delete_finding(db, finding["id"])
+        return {"result": "shared", "message": f"{ambiguous[0].get('reason') or 'The file is registered at several scenes'} -- it is listed under “Several matches”."}
     if ambiguous:
         a = ambiguous[0]
         library_check_repo.insert_finding(db, run_id, a["id"], a["title"], "ambiguous", expected_stashdb_id=a["expected_stashdb_id"],

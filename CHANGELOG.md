@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.322.0
+- Fingerprint check has two tabs: "Check" and "Several matches" (before: Organize library > Shared fingerprints, with "Coupled studios"). A file registered at several scenes is listed once.
+- "That's it" on Several matches also renames / moves a file of the scenes/ folder to match its new scene.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.321.7
 - Organize library: "Scenes by studio" is now "Naming check". The check of film files against the movie templates is a tab of Movies & groups.
 - Reload the plugin; rebuild the sidecar container so the versions match.

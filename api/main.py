@@ -730,7 +730,7 @@ def _shared_fingerprint_hint(scene, file, provider_scene_id, found, client):
     provider = _organizer().provider_of_endpoint(getattr(client, "url", None)) or "stashdb"
     shared_fingerprint.upsert(db, scene["id"], scene.get("title"), file["path"], file.get("duration"), provider, provider_scene_id,
                               verdict["reason"], verdict["how"], shared_fingerprint.enrich(client, exact, durations, near))
-    history.add("warning", "history", "import", f"Fingerprint is not unique: {verdict['how']} -- look at it under Maintenance > Organize library > Shared fingerprints",
+    history.add("warning", "history", "import", f"Fingerprint is not unique: {verdict['how']} -- look at it under Library > Fingerprint check > Several matches",
                 scene_id=str(scene["id"]), scene_title=scene.get("title"), details={"path": file["path"], "candidates": [f["id"] for f in exact]}, dedupe_minutes=24 * 60)
 
 
@@ -1742,7 +1742,7 @@ init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job, _fix_w
                         get_provider_client=get_provider_client, to_local=_stash_path_to_local,
                         organizer_factory=_organizer, importer_factory=_importer, movies_factory=_movies,
                         duration_job=duration_job, readd=readd_library_scene, library_check_job=upgrade_library_check_job,
-                        recycle=_recycle_library_file)
+                        recycle=_recycle_library_file, organize_scene=_organize_scene)
 init_compare_router(db, lambda: scene_compare.SceneCompare(db, get_stash_client, get_provider_client, settings.data_dir,
                                                               get_importer=_importer, to_local=_stash_path_to_local))
 init_file_import_router(

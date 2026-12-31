@@ -649,7 +649,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
     elif mode == "organize_shared_scan":
         result = _post(sidecar_url, "/maintenance/organize/shared/scan", {}, timeout=30)
     elif mode == "organize_shared_use":
-        result = _post(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/use", {"candidate_id": args.get("candidate_id")}, timeout=120)
+        result = _post(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/use", {"candidate_id": args.get("candidate_id")}, timeout=300)
     elif mode in ("organize_shared_keep", "organize_shared_dismiss"):
         result = _post(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/{mode.rsplit('_', 1)[1]}", {}, timeout=30)
     elif mode == "convert_list":

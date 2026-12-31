@@ -80,6 +80,22 @@ check("check page: it also lands on the review list, with studio and length of t
 matches, _, ambiguous, _ = library_check.find_library_mismatches(client, scenes, "ep", delay=0)
 check("without a judge the old behaviour stays (tag among the matches = match)", len(matches) == 3 and not ambiguous)
 
+# ---- one list: the open finding that only repeats a row of "Several matches" goes, every other finding stays
+def finding(scene_id, kind, expected, ids):
+    with DB.connect() as conn:
+        conn.execute("INSERT INTO library_check_finding (run_id, scene_id, scene_title, kind, expected_stashdb_id, candidates_json, file_paths, status) "
+                     "VALUES (1, ?, 't', ?, ?, ?, '[]', 'pending')", (scene_id, kind, expected, str([{"id": x} for x in ids]).replace("'", '"')))
+with DB.connect() as conn:
+    conn.execute("INSERT INTO library_check_run (id, scope_paths, status) VALUES (1, '[]', 'done')")
+finding("2", "ambiguous", "wank", ["wank", "tag"])   # scene 2 is on the shared list: a second copy
+finding("2", "mismatch", "wank", ["tag"])
+finding("99", "ambiguous", "wank", ["wank", "tag"])  # not on the shared list
+finding("2", "ambiguous", "other", ["wank", "tag"])  # the scene's id is not among the matches
+with DB.connect() as conn:
+    DB._migrate_drop_shared_findings(conn)
+    left = sorted((r[0], r[1], r[2]) for r in conn.execute("SELECT scene_id, kind, expected_stashdb_id FROM library_check_finding"))
+check("only the second copy of a shared entry is removed", left == [("2", "ambiguous", "other"), ("2", "mismatch", "wank"), ("99", "ambiguous", "wank")])
+
 # ---- scenes that only have a SIMILAR picture hash are not second owners of the fingerprint
 near_client = Client({"h1": [M("tag"), M("wank")], "h4": [M("tag"), M("wank"), M("kin")]}, near={"wank", "kin"})
 sc4 = [scene("4", "tag", "h4", 2261)]
@@ -106,6 +122,7 @@ check("Organize: shared, the length does not: NOT verified (goes to 'needs check
 
 # ---- the scan
 class ScanStash(Stash):
+    def missing_scene_ids(self, ids): return []
     def all_scenes_with_stashdb_id(self, endpoint): return scenes
 org.stash = ScanStash()
 org.boxes = lambda: [("stashdb", client)]

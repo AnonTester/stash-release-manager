@@ -661,6 +661,14 @@ class Database:
         self._migrate_torrent_health(conn)
         self._migrate_upgrade_profile(conn)
         self._migrate_upgrade_check_status(conn)
+        self._migrate_drop_shared_findings(conn)
+
+    def _migrate_drop_shared_findings(self, conn):
+        """v0.322.0: a file registered at several scenes is listed only on "Several matches" (shared_fingerprint_review). Its open finding of the
+        Fingerprint check (kind 'ambiguous', the scene's own id among the matches) was a second copy of that entry."""
+        conn.execute("DELETE FROM library_check_finding WHERE status = 'pending' AND kind = 'ambiguous' AND expected_stashdb_id IS NOT NULL "
+                     "AND expected_stashdb_id != '' AND instr(candidates_json, expected_stashdb_id) > 0 "
+                     "AND CAST(scene_id AS TEXT) IN (SELECT scene_id FROM shared_fingerprint_review)")
 
     def _migrate_torrent_support(self, conn):
         """Torrent support (v0.133.0): download_client.type allows 'qbittorrent' (+ an `options` JSON column for the client's *arr-style settings),

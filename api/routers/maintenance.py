@@ -51,6 +51,7 @@ _to_local = None
 _organizer = None
 _importer = None
 _movies = None
+_organize_scene = None
 _check_lock = threading.Lock()
 
 
@@ -65,11 +66,14 @@ _recycle = None
 
 def init_maintenance_router(db, get_stash_client, get_stashdb_client, vr_job=None, fix_wrong_download=None,
                             upgrade_search=None, cutoff_resolution=None, get_provider_client=None, to_local=None,
-                            organizer_factory=None, importer_factory=None, movies_factory=None, duration_job=None, readd=None, library_check_job=None, recycle=None):
+                            organizer_factory=None, importer_factory=None, movies_factory=None, duration_job=None, readd=None, library_check_job=None, recycle=None,
+                            organize_scene=None):
     global _db, _get_stash_client, _get_stashdb_client, _vr_job, _fix_wrong_download
     global _upgrade_search, _cutoff_resolution, _get_provider_client, _to_local, _organizer, _importer, _movies
     global _duration_job, _readd, _library_check_job, _recycle
     _recycle = recycle
+    global _organize_scene
+    _organize_scene = organize_scene
     _duration_job, _readd, _library_check_job = duration_job, readd, library_check_job
     _importer = importer_factory
     _movies = movies_factory
@@ -391,10 +395,24 @@ def organize_shared_scan():
 
 @router.post("/organize/shared/{scene_id}/use")
 def organize_shared_use(scene_id: str, body: dict):
+    row = shared_fingerprint.get(_db, scene_id)
     result = _importer().shared_use(scene_id, body.get("candidate_id") or "")
     if result.get("error"):
         raise HTTPException(status_code=400, detail=result["error"])
+    result["organized"] = _organize_after_use(scene_id, (row or {}).get("file_path") or "")
     return result
+
+
+def _organize_after_use(scene_id, path):
+    """Renames / moves the file to the scene it has just been given. Only for a file of the library folder scenes/: a film file keeps its place. None
+    when nothing was tried; a failure is told in the result, the new tag stays."""
+    if _organize_scene is None or not path.startswith(_organizer()._root() + "/scenes/"):
+        return None
+    try:
+        return _organize_scene(scene_id)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("shared fingerprint: scene %s could not be renamed", scene_id)
+        return {"done": [], "failed": [{"reason": f"{type(e).__name__}: {e}"}]}
 
 
 @router.get("/organize/shared/{scene_id}/candidates")
@@ -1258,6 +1276,8 @@ def _run_check(run_id, paths, provider="stashdb"):
                 expected_stashdb_id=m["expected_stashdb_id"], candidates=m["found_as"], file_paths=m["paths"],
             )
         for a in ambiguous:
+            if a.get("shared"):  # registered at several scenes, the tag among them: the judge put it on "Several matches" -- one list, not two
+                continue
             library_check_repo.insert_finding(
                 _db, run_id, a["id"], a["title"], "ambiguous",
                 expected_stashdb_id=a["expected_stashdb_id"], candidates=a["found_as"], file_paths=a["paths"], reason=a.get("reason"),

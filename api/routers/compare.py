@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException
 import duration_check
 import kept_lists
 import library_check_repo
+import shared_fingerprint
 import review_recheck
 import scene_compare
 import upgrades
@@ -56,7 +57,7 @@ def counts():
     except Exception:
         out["organize_open"] = None
     for key, count in (
-        ("library_check_open", lambda: len(library_check_repo.list_findings(_db, status="pending"))),
+        ("library_check_open", lambda: len(library_check_repo.list_findings(_db, status="pending")) + shared_fingerprint.open_count(_db)),
         ("vr_open", lambda: len(vr_check.list_findings(_db, "pending"))),
         ("duration_movies_open", lambda: len(duration_check.list_findings(_db, 5.0, "", groups="only"))),
     ):
