@@ -39,7 +39,7 @@
     { key: 'compare', group: 'identify', icon: 'faCodeCompare', label: 'Compare scenes', hint: 'Two scenes that may be the same video: play them side by side and decide', build: (c) => { addSenseNotice(c); c.appendChild(flatten(buildCompareSection('compare'))); } },
     { key: 'library-check', group: 'identify', icon: 'faClipboardCheck', label: 'Fingerprint check', hint: 'Finds scenes whose StashDB id is wrong, by comparing fingerprints with what StashDB has registered', build: (c) => renderLibraryCheck(c) },
     { key: 'import', group: 'files', icon: 'faFileImport', label: 'Import folder', hint: 'Bring a folder of videos into the library: identify, rename, move', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildImportSection()); } },
-    { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Rename and move files to your naming scheme, studio by studio; shared fingerprints', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
+    { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Naming check of the scene files, studio by studio; shared fingerprints', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
     { key: 'unknown-quality', group: 'files', icon: 'faQuestion', label: 'Unknown quality', hint: 'Files with "Unknown" in their name (an old naming): rename them properly', build: (c) => { c.appendChild(window.SRW.el('p', { className: 'srw-hint', textContent: unknownQualityReason })); c.appendChild(buildUnknownQualitySection()); } },
     { key: 'convert', group: 'files', icon: 'faRightLeft', label: 'Convert', hint: 'Re-encode or repack files that no browser can play', build: (c) => c.appendChild(buildConvertSection()) },
     { key: 'upgrades', group: 'quality', icon: 'faCircleUp', label: 'Upgrade wanted', hint: 'Files below your quality rules, 2D or mono VR, wrong length: search for a better release', build: (c) => c.appendChild(flatten(buildUpgradeSection())) },
@@ -1808,15 +1808,13 @@
     } catch (e) { /* nothing remembered */ }
     // A Recount that is still running (the page was reloaded meanwhile) is picked up again.
     window.SRW.runOp('organize_recount_status').then((st) => { if (st && st.running) pollRecount(); }).catch(() => {});
-    const moviesPane = buildOrganizeMoviesSection();
     const sharedCount = el('span', { className: 'srw-hint' });
     const panes = [
-      { key: 'scenes', label: 'Scenes by studio', pane: scenesPane },
-      { key: 'movies', label: 'Films vs. movie templates', pane: moviesPane },
+      { key: 'scenes', label: 'Naming check', pane: scenesPane },
       { key: 'shared', label: () => `Shared fingerprints ${sharedCount.textContent}`.trim(), watch: sharedCount, pane: buildSharedPane(sharedCount) },
     ];
     const section = el('div', { className: 'srw-settings-section' }, [
-      el('h3', { textContent: 'Organize library (rename / move)' }),
+      el('h3', { textContent: 'Organize library' }),
       window.SRW.buildPaneTabs(panes, 'srw:organize-tab'),
       ...panes.map((x) => x.pane),
     ]);
@@ -1933,7 +1931,7 @@
         const isTag = x.id === c.tag_id;
         const take = c.status !== 'open' ? null : window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
           title: isTag ? 'Keep this id; the scene is not listed again'
-            : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. Rename / move the file afterwards under "Scenes by studio".' });
+            : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. Rename / move the file afterwards under "Naming check".' });
         if (take && isTag) {
           take.addEventListener('click', () => confirmInline(take, `“${titleOf(c)}” keeps its id and is not listed again. Correct?`, async () => { dialog.modal.close(); await decide('organize_shared_keep', c); }));
         }
@@ -1941,7 +1939,7 @@
           take.addEventListener('click', () => confirmInline(take, `Give "${titleOf(c)}" the scene "${x.title}" (${x.studio || '?'}, ${x.date || '?'})? Its metadata is replaced; the old state is saved.`, async () => {
             const res = await window.SRW.runOp('organize_shared_use', { scene_id: c.scene_id, candidate_id: x.id });
             if (res.error) { notify('Shared fingerprints', res.error, 'error'); return; }
-            notify('Shared fingerprints', 'Done. The file is renamed / moved by "Scenes by studio" (Recount, then Details).', 'success');
+            notify('Shared fingerprints', 'Done. The file is renamed / moved by "Naming check" (Recount, then Details).', 'success');
             dialog.modal.close();
             await load();
           }));
@@ -2190,11 +2188,12 @@
         ]);
         const bulkStatus = el('span', { className: 'srw-key-status' });
         const verb = kind === 'rename' ? 'Rename' : 'Move';
-        const bulkBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: `${verb} all of the chosen kind` });
+        const bulkBtn = window.SRW.iconButton('button', kind === 'rename' ? 'faPen' : 'faFolderOpen', `${verb} all of the chosen kind`, { className: 'srw-btn srw-btn-primary' });
         bulkBtn.disabled = true;
         kindSelect.addEventListener('change', () => {
           bulkBtn.disabled = !kindSelect.value;
-          bulkBtn.textContent = kindSelect.value ? `${verb} all ${counts[kindSelect.value]} (${kindSelect.value})` : `${verb} all of the chosen kind`;
+          bulkBtn.title = kindSelect.value ? `${verb} all ${counts[kindSelect.value]} (${kindSelect.value})` : `${verb} all of the chosen kind`;
+          bulkBtn.setAttribute('aria-label', bulkBtn.title);
         });
         bulkBtn.addEventListener('click', () => confirmInline(bulkBtn, `${verb} ${counts[kindSelect.value]} film file(s) (${kindSelect.value})? Stash keeps each scene and group.`, async () => {
           const chosen = items.filter((x) => (x.diff || 'other') === kindSelect.value);
@@ -2243,7 +2242,7 @@
     function openDetails() {
       if (!lastPlan) return;
       if (!detailModal) {
-        detailModal = window.SRW.openModal('Films vs. movie templates', detailSlot, { size: 'modal-xl srw-modal-wide', onClose: () => { detailModal = null; detailSlot.replaceChildren(); } });
+        detailModal = window.SRW.openModal('Naming check: films', detailSlot, { size: 'modal-xl srw-modal-wide', onClose: () => { detailModal = null; detailSlot.replaceChildren(); } });
       }
       renderDetails();
     }
@@ -2279,7 +2278,6 @@
     } catch (e) { /* nothing remembered */ }
 
     return el('div', { className: 'srw-settings-section' }, [
-      el('h4', { textContent: 'Movies / groups: existing films vs. the movie templates' }),
       el('p', {
         className: 'srw-hint',
         textContent: 'Checks every film file in the movie folders (Movies/, movies/ and the first folder of the movie template) against Settings > Import & Naming > '
@@ -2287,7 +2285,8 @@
           + 'scenes and groups, same-name .nfo/.srt files go along, and a genre folder (e.g. Movies/Anal/) is left when it still holds other files. Nothing changes until you click.',
       }),
       el('div', { className: 'srw-toolbar' }, [
-        el('button', { className: 'srw-btn', textContent: 'Check films', onClick: () => check(false) }),
+        window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Check films', { className: 'srw-btn',
+          title: 'Check films: compare every film file with the movie templates. Nothing changes.', onClick: () => check(false) }),
         status,
       ]),
       slot,
@@ -4664,12 +4663,14 @@
       loadLibrary(lastLibrary.value).then(() => { libStatus.textContent = `kept from ${new Date(lastLibrary.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })} — "Check" asks again`; });
     }
 
+    const namingPane = el('div', {}, [window.SRW.buildSafetyPanel({ compact: true }), buildOrganizeMoviesSection()]);
     const panes = [
       ...(withWhisparr ? [{ key: 'whisparr', label: 'Whisparr', pane: whisparrPane }] : []),
       { key: 'library', label: () => `Already in the library${libLoaded ? ` (${libItems.length})` : ''}`, pane: libraryPane, watch: libSummary },
       { key: 'seed', label: 'Look-up on ThePornDB', pane: seedPane },
       { key: 'no-group', label: () => `Videos without a group${noGroupLoaded ? ` (${folders.length})` : ''}`, pane: noGroupPane, watch: noGroupStatus, onShow: () => noGroupLoader() },
       { key: 'compare', label: () => `Compare groups${comparePane.srwCount != null ? ` (${comparePane.srwCount})` : ''}`, pane: comparePane, watch: comparePane.srwSummary, onShow: () => comparePane.srwLoad() },
+      { key: 'naming', label: 'Naming check', pane: namingPane },
     ];
     section.appendChild(window.SRW.buildPaneTabs(panes, 'srw:maintenance-movies-tab'));
     panes.forEach((p) => section.appendChild(p.pane));
