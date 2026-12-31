@@ -1,4 +1,5 @@
 """Film wishlist (v0.107.0) -- see film_repo.py / film_match.py. Films/groups the user wants, separate from the scene releases."""
+import own_ids
 import os
 
 from fastapi import APIRouter, HTTPException, Response
@@ -899,6 +900,10 @@ def group_assign(group_id: str, body: AssignBody):
     result = film_groups.assign(_get_stash_client(), _group(group_id), body.items, _data_dir)
     if result.get("error"):
         raise HTTPException(400, result["error"])
+    done = {str(a.get("scene_id")) for a in result["applied"]}
+    for item in body.items:
+        if item.get("stashdb_id") and str(item.get("scene_id")) in done:
+            own_ids.record(_db, item["scene_id"], item["stashdb_id"], "assigned in a group")
     history.event("info", "movies", f"Group {group_id}: {len(result['applied'])} scene(s) assigned by hand ({len(result['errors'])} failed)",
                   details={"backup": result["backup"]})
     return result

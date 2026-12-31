@@ -9,6 +9,8 @@ the wrong studio). `judge()` decides, from the length, whether the tag can still
 import json
 import logging
 
+import own_ids
+
 logger = logging.getLogger(__name__)
 
 LENGTH_TOLERANCE = 0.06  # |file - scene| / longer one; a re-encode or an intro changes the length by a few percent, another cut by far more
@@ -147,12 +149,18 @@ def rows(db, status="open"):
             d = dict(r)
             d["candidates"] = json.loads(d["candidates"] or "[]")
             out.append(d)
+    if status == "open":  # ids the user chose by hand are not questioned (own_ids.py)
+        own = own_ids.hidden(db)
+        out = [d for d in out if (str(d["scene_id"]), d["tag_id"]) not in own]
     return out
 
 
 def counts(db):
     with db.connect() as conn:
-        return {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM shared_fingerprint_review GROUP BY status")}
+        out = {r["status"]: r["n"] for r in conn.execute("SELECT status, COUNT(*) AS n FROM shared_fingerprint_review GROUP BY status")}
+    if out.get("open"):
+        out["open"] = len(rows(db))
+    return out
 
 
 def open_count(db):

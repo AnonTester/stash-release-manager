@@ -77,6 +77,7 @@ library_check.apply_fix = lambda *a, **k: applied_fix.append(a)
 imp3 = object.__new__(Importer)
 imp3.stash = BStash()
 imp3.backup_dir = tempfile.mkdtemp()
+imp3.db = None
 it3 = {"scene_id": "9", "provider": "theporndb", "provider_id": "p9", "trusted_reason": "the provider has no fingerprints for this scene"}
 imp3._adopt(it3)
 saved = json.load(open(it3["backup"]))

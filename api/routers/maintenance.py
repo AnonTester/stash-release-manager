@@ -30,6 +30,7 @@ import shared_fingerprint
 import studio_coupling
 import library_check
 import library_check_repo
+import own_ids
 import quality_profile_repo
 import release_repo
 import library_rename
@@ -1264,6 +1265,8 @@ def _run_check(run_id, paths, provider="stashdb"):
         import convert
         made_here = convert.converted_paths(_db)  # files the Convert page produced have new hashes (the provider cannot know them): not judged
         scenes = [s for s in scenes if not (s.get("files") and all(f["path"] in made_here for f in s["files"]))]
+        own = own_ids.hidden(_db)
+        scenes = [s for s in scenes if not any(x["endpoint"] == prow["endpoint"] and (str(s["id"]), x["stash_id"]) in own for x in s.get("stash_ids") or [])]
         library_check_repo.update_run_progress(_db, run_id, 0, len(scenes))
         matches, mismatches, ambiguous, unverifiable = library_check.find_library_mismatches(
             stashdb_client, scenes, prow["endpoint"],
@@ -1315,7 +1318,14 @@ def library_check_providers():
     rows = _fingerprint_providers()
     last = (library_check_repo.get_latest_run(_db) or {}).get("provider")
     default = last if any(r["key"] == last for r in rows) else (rows[0]["key"] if rows else None)
-    return {"providers": rows, "default": default}
+    return {"providers": rows, "default": default, "include_own": own_ids.included(_db), "own_count": own_ids.count(_db)}
+
+
+@router.post("/library-check/own")
+def library_check_own(body: dict | None = None):
+    """Whether the ids the user assigned by hand are checked and listed as well (own_ids.py)."""
+    own_ids.set_included(_db, bool((body or {}).get("include")))
+    return {"include_own": own_ids.included(_db)}
 
 
 @router.get("/library-check/status")
@@ -1394,6 +1404,7 @@ def apply_finding(finding_id: int):
     try:
         result = library_check.apply_fix(_get_stash_client(), finding["scene_id"], target_id, endpoint=endpoint,
                                          keep_other_endpoints=endpoint is not None)
+        own_ids.record(_db, finding["scene_id"], target_id, "fingerprint check")
         library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title=result["title"])
         return {"applied": True, "title": result["title"]}
     except Exception as e:
@@ -1474,6 +1485,7 @@ def choose_candidate(finding_id: int, body: dict):
     if scene is None:
         raise HTTPException(status_code=400, detail="Stash has no scene with this id any more")
     if any(i["endpoint"] == prow["endpoint"] and i["stash_id"] == target for i in scene["stash_ids"]):
+        own_ids.record(_db, finding["scene_id"], target, "fingerprint check")
         library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title="Confirmed by you")
         history.event("info", "maintenance", f"Fingerprint check: \"{finding.get('scene_title')}\" keeps its id (confirmed by the user)", details={"scene": finding.get("scene_id")})
         return {"ok": True, "changed": False}
@@ -1482,6 +1494,7 @@ def choose_candidate(finding_id: int, body: dict):
     except Exception as e:
         logging.getLogger(__name__).warning("choosing %s for scene %s failed", target, finding["scene_id"], exc_info=True)
         raise HTTPException(status_code=400, detail=str(e))
+    own_ids.record(_db, finding["scene_id"], target, "fingerprint check")
     library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title=result["title"])
     history.event("info", "maintenance", f"Fingerprint check: \"{finding.get('scene_title')}\" is now \"{result['title']}\"", details={"scene": finding.get("scene_id")})
     return {"ok": True, "changed": True, "title": result["title"]}

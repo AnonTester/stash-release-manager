@@ -267,9 +267,11 @@
     const { el } = window.SRW;
     let providers = [];
     let defaultProvider = 'stashdb';
+    let own = { include: false, count: 0 };
     try {
       const pr = await window.SRW.runOp('maintenance_check_providers');
       providers = pr.providers || [];
+      own = { include: !!pr.include_own, count: pr.own_count || 0 };
       defaultProvider = pr.default || 'stashdb';
     } catch (e) { providers = [{ key: 'stashdb', name: 'StashDB', batch: true, submit: true }]; } // an older sidecar: StashDB as before
     fpProviders = Object.fromEntries(providers.map((p) => [p.key, p]));
@@ -299,8 +301,9 @@
     const checkPane = el('div');
     const severalCount = el('span', { className: 'srw-hint' });
     const severalPane = buildSharedPane(severalCount);
+    const checkCount = el('span', { className: 'srw-hint' });
     const panes = [
-      { key: 'check', label: 'Check', pane: checkPane, onShow: () => content.classList.remove('srw-fp-several') },
+      { key: 'check', label: () => `Check ${checkCount.textContent}`.trim(), watch: checkCount, pane: checkPane, onShow: () => content.classList.remove('srw-fp-several') },
       // the Scenes | Movies switch belongs to the findings of the check, not to this list
       { key: 'several', label: () => `Several matches ${severalCount.textContent}`.trim(), watch: severalCount, pane: severalPane,
         onShow: () => { content.classList.add('srw-fp-several'); severalPane.srwReload(); } },
@@ -313,14 +316,46 @@
       content.appendChild(el('p', { className: 'srw-release-mismatch-warning', textContent: 'No metadata provider is set up. Add StashDB, ThePornDB or another stash-box under Settings > Connections.' }));
     }
 
-    const startBtn = window.SRW.iconButton('button', 'faPlay', 'Start fingerprint check', { className: 'srw-btn srw-btn-primary', disabled: !providers.length || undefined });
+    const startBtn = window.SRW.iconButton('button', 'faFingerprint', 'Start fingerprint check', { className: 'srw-btn srw-btn-primary', disabled: !providers.length || undefined });
     const progressWrap = el('div', { className: 'srw-maintenance-progress' });
     const resultsWrap = el('div', { className: 'srw-maintenance-results' });
+    resultsWrap.srwCount = (n) => { checkCount.textContent = n ? `(${n})` : ''; };
 
-    const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', icon: 'faPlay', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
+    const picker = buildFolderChoice(buildFolderTree(), { title: 'Folders to check', action: { label: 'Start fingerprint check', icon: 'faFingerprint', run: () => { if (!startBtn.disabled) startBtn.click(); } } });
     checkPane.appendChild(el('div', { className: 'srw-toolbar' }, [picker.button, picker.text, startBtn]));
+    // Ids assigned by hand in SRM are left out of the check and of both lists, unless this is ticked (kept by the sidecar, so the badge agrees).
+    const ownBox = el('input', { type: 'checkbox' });
+    ownBox.checked = own.include;
+    ownBox.addEventListener('change', async () => {
+      ownBox.disabled = true;
+      try {
+        const res = await window.SRW.runOp('maintenance_check_own', { include: ownBox.checked });
+        if (res.error) throw new Error(res.error);
+        await renderFindings(resultsWrap);
+        await severalPane.srwReload();
+      } catch (e) {
+        ownBox.checked = !ownBox.checked;
+        window.SRW.notify('Fingerprint check', e.message, 'error');
+      }
+      ownBox.disabled = false;
+    });
+    checkPane.appendChild(el('label', { className: 'srw-maintenance-path-label', title: 'Also check and list the scenes whose id you chose yourself in SRM. Ids set directly in Stash cannot be told apart and are always checked.' },
+      [ownBox, ` Also check the ids I assigned myself (${own.count})`]));
     checkPane.appendChild(progressWrap);
     checkPane.appendChild(resultsWrap);
+    // Opened on an empty tab while the other one has something to decide: show that one.
+    const showWhatIsOpen = async () => {
+      const [shared, ...found] = await Promise.all([window.SRW.runOp('organize_shared', { status: 'open' }),
+        ...['mismatch', 'ambiguous', 'unverifiable'].map((kind) => window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind }))]);
+      const checkOpen = found.reduce((sum, r) => sum + (r.findings || []).length, 0);
+      const severalOpen = ((shared && shared.counts) || {}).open || 0;
+      resultsWrap.srwCount(checkOpen);
+      const tabs = window.SRW.panes && window.SRW.panes['srw:fingerprint-tab'];
+      if (!tabs) return;
+      if (!checkOpen && severalOpen && !checkPane.hidden) tabs.select('several');
+      else if (checkOpen && !severalOpen && !severalPane.hidden) tabs.select('check');
+    };
+    showWhatIsOpen().catch(() => { /* the tabs load their own lists */ });
 
     startBtn.addEventListener('click', async () => {
       const scopedPaths = picker.getSelection();
@@ -726,6 +761,7 @@
     const read = async () => {
       const res = await Promise.all(['mismatch', 'ambiguous', 'unverifiable'].map((kind) => window.SRW.runOp('maintenance_check_findings', { status: 'pending', kind })));
       items.splice(0, items.length, ...res.flatMap((r) => r.findings || []));
+      if (resultsWrap.srwCount) resultsWrap.srwCount(items.length);
       const open = new Set(items.map((f) => String(f.id)));
       [...picked.keys()].forEach((k) => { if (!open.has(k)) picked.delete(k); });
     };

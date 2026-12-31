@@ -24,6 +24,7 @@ import requests
 import history
 import library_check_repo
 import library_check
+import own_ids
 import release_repo
 import scene_alias
 import library_import
@@ -547,6 +548,7 @@ class SceneCompare:
                                     keep_other_endpoints=True)
         except Exception as e:
             return {"error": str(e)}
+        own_ids.record(self.db, scene_id, provider_id, "compare")
         after = self.scene(scene_id, with_provider=False)
         history.add("info", "history", "compare", f"Scene identified after a side-by-side comparison: {provider} {provider_id[:8]}",
                     scene_id=str(scene_id), scene_title=after["title"], details={"provider_id": provider_id, "backup": backup})
@@ -898,7 +900,10 @@ class SceneCompare:
         if held:
             return {"error": f"scene {held} has this id already"}
         try:
-            return self._apply_match(scene_id, provider, str(provider_id), by="name match" if e["state"] == "name" else "exact fingerprint")
+            done = self._apply_match(scene_id, provider, str(provider_id), by="name match" if e["state"] == "name" else "exact fingerprint")
+            if done.get("ok"):
+                own_ids.record(self.db, scene_id, provider_id, "chosen match")
+            return done
         except Exception as ex:  # noqa: BLE001
             return {"error": str(ex)}
 

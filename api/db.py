@@ -488,6 +488,15 @@ CREATE TABLE IF NOT EXISTS library_check_finding (
 );
 CREATE INDEX IF NOT EXISTS idx_library_check_finding_status ON library_check_finding(status);
 
+-- Provider ids the user chose by hand (own_ids.py, v0.322.1): not judged by the Fingerprint check.
+CREATE TABLE IF NOT EXISTS user_assigned_id (
+    scene_id  TEXT NOT NULL,
+    stash_id  TEXT NOT NULL,
+    how       TEXT,
+    at        TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (scene_id, stash_id)
+);
+
 -- Compare scenes (2026-09-30, scene_compare.py): two Stash scenes shown side by side to decide visually which
 -- one carries the right provider id / which file to keep. Filled from the Organize name-conflict list, the
 -- Maintenance page (add pair by scene ids) or scripts.
@@ -662,6 +671,7 @@ class Database:
         self._migrate_upgrade_profile(conn)
         self._migrate_upgrade_check_status(conn)
         self._migrate_drop_shared_findings(conn)
+        self._migrate_own_ids(conn)
 
     def _migrate_drop_shared_findings(self, conn):
         """v0.322.0: a file registered at several scenes is listed only on "Several matches" (shared_fingerprint_review). Its open finding of the
@@ -669,6 +679,17 @@ class Database:
         conn.execute("DELETE FROM library_check_finding WHERE status = 'pending' AND kind = 'ambiguous' AND expected_stashdb_id IS NOT NULL "
                      "AND expected_stashdb_id != '' AND instr(candidates_json, expected_stashdb_id) > 0 "
                      "AND CAST(scene_id AS TEXT) IN (SELECT scene_id FROM shared_fingerprint_review)")
+
+    def _migrate_own_ids(self, conn):
+        """v0.322.1: choices made by hand before they were recorded, as far as they can still be read: settled entries of the shared list and the
+        History entries that name the chosen id (History is kept only for some days)."""
+        conn.execute("INSERT OR IGNORE INTO user_assigned_id (scene_id, stash_id, how) "
+                     "SELECT scene_id, tag_id, 'shared list' FROM shared_fingerprint_review WHERE status IN ('kept', 'retagged') AND tag_id != ''")
+        for message, key in (("Scene identified after a side-by-side comparison%", "provider_id"), ("Scene identified by % name match%", "provider_id"),
+                             ("StashDB id added by name match%", "provider_id"), ("Scene given another provider scene%", "new")):
+            conn.execute("INSERT OR IGNORE INTO user_assigned_id (scene_id, stash_id, how) "
+                         "SELECT scene_id, json_extract(details, ?), 'history' FROM history WHERE message LIKE ? AND scene_id IS NOT NULL "
+                         "AND json_valid(details) AND json_extract(details, ?) IS NOT NULL", (f"$.{key}", message, f"$.{key}"))
 
     def _migrate_torrent_support(self, conn):
         """Torrent support (v0.133.0): download_client.type allows 'qbittorrent' (+ an `options` JSON column for the client's *arr-style settings),

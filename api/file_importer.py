@@ -39,6 +39,7 @@ import download_history_cleanup
 import encode_queue
 import file_naming
 import library_check
+import own_ids
 import quality_detect
 import recycle_bin
 import import_progress
@@ -1389,6 +1390,7 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         except Exception as e:
             logger.exception("place_file_for_other_scene: tagging scene %s failed", scene["id"])
             return {"error": f"couldn't apply the metadata to the scene: {type(e).__name__}: {e}"}
+        own_ids.record(db, scene["id"], other, "used for the other scene")
         # the other wishlist scene is done
         release_repo.set_pending_import_path_for_scene(db, provider, other, None)
         release_repo.set_status_for_scene(db, provider, other, "imported")
@@ -1538,6 +1540,7 @@ def confirm_mismatched_file(db, stash_client, stashdb_client, provider, stash_id
         except Exception as e:
             logger.exception("confirm_mismatched_file: tagging scene %s failed", scene["id"])
             return {"error": f"couldn't apply the metadata to the scene: {type(e).__name__}: {e}"}
+        own_ids.record(db, scene["id"], stash_id, "file is correct")
         _trigger_generate(stash_client, scene["id"])
         _after_import(scene["id"], path)
         release_repo.set_pending_import_path_for_scene(db, provider, stash_id, None)

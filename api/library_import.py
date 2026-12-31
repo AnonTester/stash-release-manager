@@ -31,6 +31,7 @@ import file_naming
 import film_names
 import history
 import library_check
+import own_ids
 import quality_detect
 from library_organize import Organizer, VIDEO_EXT, _FP_BATCH, _older_than_release
 
@@ -927,6 +928,7 @@ class Importer(Organizer):
             library_check.apply_fix(self.stash, scene_id, candidate_id, create_missing_performers=True, endpoint=endpoint, keep_other_endpoints=True)
         except Exception as e:  # noqa: BLE001
             return {"error": f"{type(e).__name__}: {e}", "backup": backup}
+        own_ids.record(self.db, scene_id, candidate_id, "several matches")
         shared_fingerprint.set_status(self.db, scene_id, "retagged", note=row["tag_id"], tag_id=candidate_id)
         history.add("info", "history", "organize", f"Scene given another provider scene (file registered at several): {row['local_title']}",
                     scene_id=str(scene_id), scene_title=row["local_title"], details={"old": row["tag_id"], "new": candidate_id, "backup": backup})
@@ -940,6 +942,8 @@ class Importer(Organizer):
         endpoint = self.endpoint_of(item["provider"])
         library_check.apply_fix(self.stash, scene_id, item["provider_id"], create_missing_performers=True,
                                 endpoint=endpoint, keep_other_endpoints=True)
+        if item.get("trusted_reason") or str(item.get("how") or "").startswith(("confirmed by you", "chosen by you")):
+            own_ids.record(self.db, scene_id, item["provider_id"], "import")
         if item.get("vr"):
             tag_id = self.stash.ensure_tag(VR_TAG_NAME)
             cur = self.stash._graphql("query($id: ID!) { findScene(id: $id) { tags { id } } }",

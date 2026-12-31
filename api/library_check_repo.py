@@ -2,6 +2,8 @@
 db.py's library_check_run/library_check_finding tables, added 2026-09-16)."""
 import json
 
+import own_ids
+
 
 def create_run(db, scope_paths, provider="stashdb"):
     with db.connect() as conn:
@@ -83,6 +85,11 @@ def list_findings(db, status="pending", kind=None):
             d["candidates"] = json.loads(d["candidates_json"]) if d["candidates_json"] else []
             d["file_paths"] = json.loads(d["file_paths"]) if d["file_paths"] else []
             findings.append(d)
+        if status == "pending":  # ids the user chose by hand are not questioned (own_ids.py)
+            own = own_ids.hidden(db)
+            scenes = {scene for scene, _ in own}
+            findings = [f for f in findings if not ((str(f["scene_id"]), f["expected_stashdb_id"]) in own
+                                                    or (not f["expected_stashdb_id"] and str(f["scene_id"]) in scenes))]
         return findings
 
 

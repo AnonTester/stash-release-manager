@@ -494,6 +494,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, "/maintenance/library-check/run", {"paths": args.get("paths") or [], "provider": args.get("provider") or "stashdb"}, timeout=30)
     elif mode == "maintenance_check_providers":
         result = _get(sidecar_url, "/maintenance/library-check/providers", timeout=30)
+    elif mode == "maintenance_check_own":
+        result = _post(sidecar_url, "/maintenance/library-check/own", {"include": bool(args.get("include"))}, timeout=30)
     elif mode == "maintenance_check_status":
         result = _get(sidecar_url, "/maintenance/library-check/status", timeout=15)
     elif mode == "maintenance_check_findings":

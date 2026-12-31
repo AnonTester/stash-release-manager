@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.322.1
+
+- Fingerprint check: ids you assigned yourself in the plugin are no longer checked or listed, unless you tick "Also check the ids I assigned myself". Ids set directly in Stash cannot be told apart and are always checked.
+- Fingerprint check: both tabs show how much is open, and the page opens on the tab that has something. The start button has the fingerprint icon.
+
 ## 0.322.0
 - Fingerprint check has two tabs: "Check" and "Several matches" (before: Organize library > Shared fingerprints, with "Coupled studios"). A file registered at several scenes is listed once.
 - "That's it" on Several matches also renames / moves a file of the scenes/ folder to match its new scene.
