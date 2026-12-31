@@ -2,7 +2,7 @@
 Run: venv/bin/python scripts/test_convert_encode.py"""
 import atexit
 import shutil
-import os, subprocess, sys, tempfile
+import os, random, subprocess, sys, tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
 import transcode as tc
 
@@ -65,5 +65,37 @@ good = tc.convert(src, dst, "reencode")
 info = tc.probe(src)
 check("verify_convert rejects a wrong length", tc.verify_convert(dst, {**info, "duration": 60.0}) is not None)
 check("verify_convert rejects a wrong picture size", "x" in str(tc.verify_convert(dst, {**info, "width": 1280, "height": 720})))
+# damaged sources (v0.323.0): repaired step by step, the check stays
+def damage(path, stream, numbers, offset=0, junk=b"\x00" * 40):
+    """Overwrites the start of some packets of one stream."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", stream, "-show_entries", "packet=pos,size", "-of", "csv=p=0", path], capture_output=True, text=True, check=True).stdout
+    packets = [line.split(",") for line in out.split() if line]
+    with open(path, "r+b") as f:
+        for n in numbers:
+            size, pos = int(packets[n][0]), int(packets[n][1])
+            f.seek(pos + offset)
+            f.write(junk[:max(size - offset, 0)])
+
+src = make("d.avi", "mpeg4", "libmp3lame")
+damage(src, "a:0", (20, 21, 50))
+dst = tc.convert_output_path(src)
+res = tc.convert(src, dst, "reencode")
+check("broken MP3 frames: the sound is encoded anew and the result passes", res["ok"] and res["repaired"] == "audio" and tc.decode_problem(dst) is None and tc.probe(dst)["acodec"] == "aac")
+good_src = make("g.avi", "mpeg4", "libmp3lame")
+res = tc.convert(good_src, tc.convert_output_path(good_src), "reencode")
+check("a healthy file is converted as before", res["ok"] and res["repaired"] is None and tc.probe(tc.convert_output_path(good_src))["acodec"] == "mp3")
+src = make("v.flv", "libx264", "aac", extra=("-preset", "ultrafast", "-g", "25"))
+damage(src, "v:0", (30, 31), offset=20, junk=random.Random(1).randbytes(4000))
+dst = tc.convert_output_path(src)
+res = tc.convert(src, dst, "remux")
+check("a broken H.264 picture in a repack: the picture is encoded anew too", res["ok"] and res["repaired"] == "video" and tc.decode_problem(dst) is None)
+src = make("s.avi", "mpeg4", "libmp3lame")
+damage(src, "a:0", (10, 11))
+damage(src, "a:0", range(30, 100), junk=b"\x00" * 4000)  # most of the sound is gone
+dst = tc.convert_output_path(src)
+res = tc.convert(src, dst, "reencode")
+check("sound that is largely gone is not repaired away, nothing left", not res["ok"] and "of sound can be read" in res["error"] and not os.path.exists(dst))
+check("sound_seconds counts what can be decoded", abs(tc.sound_seconds(good_src) - 3.0) < 0.3 and tc.sound_seconds(src) < 2.0)
+
 print("\nALL OK" if not FAILS else f"\n{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

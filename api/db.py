@@ -644,6 +644,7 @@ class Database:
         self._migrate_release_studio_mute(conn)
         self._migrate_release_dismissed_prev(conn)
         self._migrate_convert_accept_duration(conn)
+        self._migrate_convert_repaired(conn)
         self._migrate_release_tags(conn)
         self._migrate_release_cast_pairing(conn)
         self._migrate_vr_verdict_manual(conn)
@@ -961,6 +962,12 @@ class Database:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(convert_candidate)").fetchall()}
         if cols and "accept_duration" not in cols:
             conn.execute("ALTER TABLE convert_candidate ADD COLUMN accept_duration REAL")
+
+    def _migrate_convert_repaired(self, conn):
+        """Adds `convert_candidate.repaired` (v0.323.0): 'audio' or 'video' when a damaged source had to be encoded anew (transcode.convert)."""
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(convert_candidate)").fetchall()}
+        if cols and "repaired" not in cols:
+            conn.execute("ALTER TABLE convert_candidate ADD COLUMN repaired TEXT")
 
     def _migrate_release_dismissed_prev(self, conn):
         """Adds `release.dismissed_prev_status` (v0.253.8) and a trigger that fills it: whatever sets a row to 'dismissed' (single Dismiss, bulk,

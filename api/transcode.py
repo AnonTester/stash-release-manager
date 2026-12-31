@@ -53,11 +53,15 @@ def probe(path, timeout=60):
     except ValueError:
         bit_rate = 0
     try:
+        aduration = float((audio or {}).get("duration") or 0)
+    except ValueError:
+        aduration = 0.0
+    try:
         abitrate = int(float((audio or {}).get("bit_rate") or 0))
     except ValueError:
         abitrate = 0
     return {"width": video.get("width"), "height": video.get("height"), "duration": duration, "vcodec": video.get("codec_name"),
-            "acodec": audio.get("codec_name") if audio else None, "bit_rate": bit_rate, "abitrate": abitrate,
+            "acodec": audio.get("codec_name") if audio else None, "bit_rate": bit_rate, "abitrate": abitrate, "aduration": aduration,
             "hdr": transfer in ("smpte2084", "arib-std-b67"),
             "color": {"color_primaries": video.get("color_primaries"), "color_trc": transfer, "colorspace": video.get("color_space")}}
 
@@ -317,18 +321,23 @@ def convert_audio_bitrate(info):
     return CONVERT_AUDIO_UNKNOWN if not source else min(max(int(source), CONVERT_AUDIO_MIN), CONVERT_AUDIO_MAX)
 
 
-def build_convert_command(src, dst, info, mode):
+def build_convert_command(src, dst, info, mode, repair=None):
     """ffmpeg command line of a convert job. Same size as the source (nothing is scaled; odd sizes are made even), first video and first audio
     stream, no subtitles. 'reencode': x264 CRF %d with a ceiling of the source's own bit rate so a noisy old file cannot grow; 'remux': video copied.
-    Audio: aac/mp3 copied, anything else (wma, mp2, ac3 ...) encoded to AAC at the source's own bit rate (48-128 kbit/s, see convert_audio_bitrate). `+faststart`: the browser can start playing at once.""" % CONVERT_CRF
+    Audio: aac/mp3 copied, anything else (wma, mp2, ac3 ...) encoded to AAC at the source's own bit rate (48-128 kbit/s, see convert_audio_bitrate). `+faststart`: the browser can start playing at once.
+    `repair` (v0.323.0, see convert()): 'audio' encodes the sound anew whatever its codec (gaps become silence, so it stays in step with the picture);
+    'video' does that and encodes the picture anew as well.""" % CONVERT_CRF
     cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats", "-i", src, "-map", "0:v:0", "-map", "0:a:0?"]
-    if mode == "remux":
+    if mode == "remux" and repair != "video":
         cmd += ["-c:v", "copy"]
     else:
         maxrate = max(int((info.get("bit_rate") or 0) * CONVERT_MAXRATE_FACTOR), CONVERT_MIN_MAXRATE)
         cmd += ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "medium", "-crf", str(CONVERT_CRF),
                 "-maxrate", str(maxrate), "-bufsize", str(maxrate * 2), "-pix_fmt", "yuv420p"]
-    cmd += ["-c:a", "copy"] if (info.get("acodec") in CONVERT_AUDIO_KEEP or not info.get("acodec")) else ["-c:a", "aac", "-b:a", str(convert_audio_bitrate(info))]
+    if not info.get("acodec") or (info["acodec"] in CONVERT_AUDIO_KEEP and not repair):
+        cmd += ["-c:a", "copy"]
+    else:
+        cmd += (["-af", "aresample=async=1"] if repair else []) + ["-c:a", "aac", "-b:a", str(convert_audio_bitrate(info))]
     cmd += ["-sn", "-map_metadata", "0", "-movflags", "+faststart", dst]
     return cmd
 
@@ -352,18 +361,66 @@ def verify_convert(dst, source_info):
     return f"the converted video is damaged ({bad})" if bad else None
 
 
+def sound_seconds(path, timeout_hours=2):
+    """How many seconds of sound ffmpeg can really decode from the first audio track: counted by samples, so holes are not counted (a header or the
+    last timestamp would hide them). 0.0 when nothing can be read."""
+    try:
+        res = subprocess.run(["ffmpeg", "-v", "quiet", "-nostdin", "-progress", "pipe:1", "-nostats", "-i", path, "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
+                              "-f", "null", "-"], capture_output=True, text=True, timeout=timeout_hours * 3600)
+    except Exception:  # noqa: BLE001
+        logger.exception("transcode: could not read the sound of %s", os.path.basename(path))
+        return 0.0
+    times = re.findall(r"^out_time_(?:us|ms)=(\d+)", res.stdout, re.M)
+    return int(times[-1]) / 1_000_000 if times else 0.0
+
+
+def sound_problem(path, info):
+    """None when `path` holds the sound the source (`info`, see probe) should have: as long as the video, or as the source's own audio track when that
+    says it is shorter."""
+    expected = min(x for x in (info.get("aduration"), info["duration"]) if x) if info["duration"] else info.get("aduration")
+    if not expected:
+        return "the length of the sound is unknown"
+    found = sound_seconds(path)
+    if found < expected - max(1.0, expected * 0.005):
+        return f"only {found:.0f} of {expected:.0f} s of sound can be read"
+    return None
+
+
+_NOT_REPAIRABLE = ("stopped", "No space left", "Permission denied", "Operation not permitted", "the converted file is ", "lost its sound")
+
+
+def _repair_steps(info, mode):
+    """What is tried, in this order, until a result passes the check (None = as usual)."""
+    return [None] + (["audio"] if info.get("acodec") else []) + (["video"] if mode == "remux" else [])
+
+
 def convert(src, dst, mode, progress=None, timeout_hours=12, info=None):
-    """Converts `src` to `dst` (see build_convert_command). Returns {"ok": True, "seconds", "info", "out"} or {"ok": False, "error"}; never raises and
-    removes a half-written or failed dst. Software only (x264): an old low-resolution file does not need a GPU."""
+    """Converts `src` to `dst` (see build_convert_command). Returns {"ok": True, "seconds", "info", "out", "repaired"} or {"ok": False, "error"}; never
+    raises and removes a half-written or failed dst. Software only (x264): an old low-resolution file does not need a GPU.
+    A result that fails on damage (v0.323.0; mostly a few broken MP3 frames copied along) is made again: sound encoded anew, then the picture too.
+    The check stays the same, and a repair is refused when the source's sound cannot be read in full. "repaired": None, 'audio' or 'video'."""
     info = info or probe(src)
     if not info or not info.get("width") or not info.get("height"):
         return {"ok": False, "error": "the file cannot be read by ffprobe"}
     started = time.time()
-    with _encode_lock:
-        res = _run(build_convert_command(src, dst, info, mode), info, progress, timeout_hours)
-    if res is None:
-        res = verify_convert(dst, info)
+    res = None
+    for repair in _repair_steps(info, mode):
+        if repair and info.get("acodec"):
+            missing = sound_problem(src, info)
+            if missing:
+                res = f"not repaired: {missing} ({res[:200]})"
+                break
+        with _encode_lock:
+            res = _run(build_convert_command(src, dst, info, mode, repair), info, progress, timeout_hours)
         if res is None:
-            return {"ok": True, "seconds": int(time.time() - started), "info": info, "out": probe(dst)}
+            res = verify_convert(dst, info)
+        if res is None and repair and info.get("acodec"):
+            res = sound_problem(dst, info)
+        if res is None:
+            return {"ok": True, "seconds": int(time.time() - started), "info": info, "out": probe(dst), "repaired": repair}
+        _remove(dst)
+        if any(m in res for m in _NOT_REPAIRABLE):
+            break
+        logger.info("transcode: convert of %s failed (%s)", os.path.basename(src), res)
     _remove(dst)
     return {"ok": False, "error": res}

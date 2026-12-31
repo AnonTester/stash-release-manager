@@ -113,6 +113,9 @@ _LENGTH_ERROR = re.compile(r"the converted file is (\d+) s long, the original (\
 _MEASURED_NOTE = " -- measured: "
 
 
+REPAIRED_TEXT = {"audio": ", sound repaired", "video": ", sound and picture repaired"}  # History; convert_candidate.repaired
+
+
 def error_kind(error):
     """Why a row failed, for the filter of the Failed list: 'length' (the result is not as long as the header promises), 'invisible' (the
     worker doesn't see the file), 'broken' (ffmpeg failed or the result doesn't decode), 'other'."""
@@ -254,7 +257,7 @@ def progress(db, job_id, worker, percentage, speed_x, seconds_left):
                             (time.time(), percentage, speed_x, seconds_left, int(job_id), worker)).rowcount == 1
 
 
-def worker_done(db, job_id, worker, ok, error, finish):
+def worker_done(db, job_id, worker, ok, error, finish, repaired=None):
     """The worker reports its result. Returns an error text when the worker does not hold the job. On success `finish(row)` runs in the background."""
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM convert_candidate WHERE id = ? AND status = 'running' AND worker = ?", (int(job_id), worker)).fetchone()
@@ -264,8 +267,9 @@ def worker_done(db, job_id, worker, ok, error, finish):
             conn.execute("UPDATE convert_candidate SET status = 'failed', error = ?, finished_at = datetime('now'), worker = NULL WHERE id = ?",
                          (f"{worker}: {error or 'the conversion failed'}"[:500], row["id"]))
             return None
-        conn.execute("UPDATE convert_candidate SET status = 'verifying', percentage = 100 WHERE id = ?", (row["id"],))
-    threading.Thread(target=finish, args=(dict(row),), daemon=True, name=f"convert-finish-{row['id']}").start()
+        repaired = repaired if repaired in ("audio", "video") else None
+        conn.execute("UPDATE convert_candidate SET status = 'verifying', percentage = 100, repaired = ? WHERE id = ?", (repaired, row["id"]))
+    threading.Thread(target=finish, args=(dict(row, repaired=repaired),), daemon=True, name=f"convert-finish-{row['id']}").start()
     return None
 
 
@@ -308,7 +312,7 @@ def run_local(db, to_local, finish, encode=None, probe=None):
     if res.get("error") == "stopped":
         transcode._remove(dst)
         return True
-    if worker_done(db, job["job_id"], LOCAL_WORKER, res["ok"], res.get("error"), finish):
+    if worker_done(db, job["job_id"], LOCAL_WORKER, res["ok"], res.get("error"), finish, res.get("repaired")):
         transcode._remove(dst)  # cancelled while the result was being checked
     return True
 
@@ -417,7 +421,7 @@ def replace(db, stash_client, to_local, recycle, row):
         clear_phase(row_id)
         _set(db, row_id, status="done", new_path=final, size_after=size_after, error=None, worker=None, finished_at=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
         history.add("info", "history", "convert",
-                    f"Converted to H.264 + AAC ({row['mode']}): {os.path.basename(old)} -> {os.path.basename(final)} "
+                    f"Converted to H.264 + AAC ({row['mode']}{REPAIRED_TEXT.get(row.get('repaired'), '')}): {os.path.basename(old)} -> {os.path.basename(final)} "
                     f"({(row.get('size') or 0) / 1e6:.0f} MB -> {(size_after or 0) / 1e6:.0f} MB); the old file is in the recycle bin",
                     scene_id=scene_id, scene_title=row.get("scene_title"), details={"old": old, "new": final, "mode": row["mode"]})
 

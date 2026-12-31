@@ -133,7 +133,7 @@ def run_convert_job(base, name, job, maps, status):
         status.idle(last_result={"ok": False, "text": "stopped", "file": os.path.basename(src), "at": time.time()})
         return
     seconds = int(time.time() - started)
-    call_retry(base, "/encode-worker/done", {**key, "ok": res["ok"], "error": res.get("error"), "seconds": seconds})
+    call_retry(base, "/encode-worker/done", {**key, "ok": res["ok"], "error": res.get("error"), "seconds": seconds, "repaired": res.get("repaired")})
     status.idle(last_result={"ok": res["ok"], "text": "done" if res["ok"] else str(res.get("error")), "file": os.path.basename(src), "seconds": seconds, "at": time.time()})
     print(f"  {'done' if res['ok'] else 'failed: ' + str(res.get('error'))} after {seconds} s", flush=True)
 

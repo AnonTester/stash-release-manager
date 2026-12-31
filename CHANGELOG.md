@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.323.0
+
+- Convert repairs damaged files by itself: when the result does not pass the check, the sound is encoded anew, and if that is not enough the picture too. The check is unchanged, and nothing is repaired when the original's sound cannot be read in full. Repaired files are marked in the list. Retry the files that failed before. Needs the new sidecar, and a restarted encode worker if you use one.
+
 ## 0.322.2
 
 - Fingerprint check: open findings are listed as soon as the page opens, also when the last check did not finish. A check interrupted by a restart of the sidecar is no longer shown as running.

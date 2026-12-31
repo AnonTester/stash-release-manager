@@ -68,7 +68,7 @@ def progress(body: dict):
 @router.post("/done")
 def done(body: dict):
     if body.get("kind") == "convert":
-        problem = convert.worker_done(_db, body.get("job_id"), body.get("worker"), bool(body.get("ok")), body.get("error"), convert_api.finish_row)
+        problem = convert.worker_done(_db, body.get("job_id"), body.get("worker"), bool(body.get("ok")), body.get("error"), convert_api.finish_row, body.get("repaired"))
         if problem:
             raise HTTPException(409, problem)
         return {"ok": True, "recorded": "verifying" if body.get("ok") else "failed"}
