@@ -65,6 +65,7 @@
   // "Unknown quality" (v0.106.2) only matters where Whisparr names/imports files itself (preset full_whisparr -- every other preset
   // imports with this sidecar's own naming, which no longer writes "Unknown"), or when such files are still in the library.
   let unknownQualityReason = '';
+  try { unknownQualityReason = window.localStorage.getItem('srw:unknown-quality') || ''; } catch (e) { /* no storage */ }
   // The badge of Organize library: the files of the checked studio list (v0.240.25). The list the page keeps in the browser is the newest (it is lowered
   // by every rename / move at once); the sidecar's number serves when this browser has none. No badge before the first Recount.
   function organizeBadge(fromSidecar) {
@@ -73,6 +74,35 @@
       if (last && last.verified && Array.isArray(last.studios)) return last.studios.reduce((n, x) => n + (x.total || 0), 0);
     } catch (e) { /* no storage */ }
     return fromSidecar;
+  }
+  // Which tools exist here: ONE rule for the Library page, the Plugin Menu and "Jump to" (v0.325.5: the menu listed hidden tools, which opened the Overview).
+  // Settings > Content hides the areas of the switched-off kind (Review, Import folder and Organize library serve both).
+  const SCENE_AREAS = ['library-check', 'compare', 'unknown-quality', 'upgrades', 'vr-check'];
+  const MOVIE_AREAS = ['movies', 'duration-movies', 'movie-upgrades', 'multi-file'];
+  const areaShown = (a, scope) => (a.key !== 'unknown-quality' || Boolean(unknownQualityReason))
+    && !(scope === 'movies' && SCENE_AREAS.includes(a.key)) && !(scope === 'scenes' && MOVIE_AREAS.includes(a.key));
+  // Returns the number of "Unknown" files; keeps the reason, also in the browser for the menu after a reload.
+  async function checkUnknownQuality(settings) {
+    let reason = '';
+    let count = 0;
+    if (settings.whisparr_scope_preset === 'full_whisparr') {
+      reason = 'Shown because Whisparr imports files itself (Settings > Whisparr scope: full Whisparr management) -- its naming can write "Unknown".';
+    } else {
+      const found = (await window.SRW.runOp('unknown_quality_list')) || {};
+      count = (found.items || []).length;
+      if (count) reason = `Shown because ${count} file(s) with "Unknown" in the name are still in the library.`;
+    }
+    unknownQualityReason = reason;
+    try { window.localStorage.setItem('srw:unknown-quality', reason); } catch (e) { /* no storage */ }
+    return count;
+  }
+  // For the menu: what it needs to know is read in the background, at most once a page load (the Library page reads it each time it is drawn).
+  let areasAsked = false;
+  function refreshAreas() {
+    window.SRW.getContentScope().then((s) => { contentScope = s; });
+    if (areasAsked) return;
+    areasAsked = true;
+    window.SRW.runOp('settings_get_all').then((s) => checkUnknownQuality(s || {})).catch(() => { areasAsked = false; });
   }
   let watchSource = 'favorites'; // Settings > Watchlist source, read when the page is drawn: decides which button / icon a performer card shows
 
@@ -128,26 +158,16 @@
     container.innerHTML = '';
     container.appendChild(window.SRW.buildPageHeader('maintenance'));
 
-    unknownQualityReason = '';
     let unknownQualityCount = 0;
     try {
       const settings = (await window.SRW.runOp('settings_get_all')) || {};
       watchSource = settings.watchlist_source === 'tag' ? 'tag' : 'favorites';
-      if (settings.whisparr_scope_preset === 'full_whisparr') {
-        unknownQualityReason = 'Shown because Whisparr imports files itself (Settings > Whisparr scope: full Whisparr management) -- its naming can write "Unknown".';
-      } else {
-        const found = (await window.SRW.runOp('unknown_quality_list')) || {};
-        unknownQualityCount = (found.items || []).length;
-        if ((found.items || []).length) unknownQualityReason = `Shown because ${found.items.length} file(s) with "Unknown" in the name are still in the library.`;
-      }
-    } catch (e) { /* hidden */ }
-    // Settings > Content: the areas of the switched-off kind are hidden (Review, Import folder and Organize library serve both).
-    const SCENE_AREAS = ['library-check', 'compare', 'unknown-quality', 'upgrades', 'vr-check'];
+      unknownQualityCount = await checkUnknownQuality(settings);
+    } catch (e) { /* as before */ }
     const scope = await window.SRW.getContentScope();
     contentScope = scope;
     senseOn = await senseInstalled();
-    visibleAreas = AREAS.filter((a) => (a.key !== 'unknown-quality' || unknownQualityReason)
-      && !(scope === 'movies' && SCENE_AREAS.includes(a.key)) && !(scope === 'scenes' && ['movies', 'duration-movies', 'movie-upgrades', 'multi-file'].includes(a.key)));
+    visibleAreas = AREAS.filter((a) => areaShown(a, scope));
 
     // What waits for a decision (one cheap local request): numbers behind Review, Compare and Upgrade wanted, and the area opened when the
     // address names none -- the first of Review, Compare that has something open.
@@ -6688,5 +6708,5 @@
     return section;
   }
 
-  window.SRW_Maintenance = { render, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { return AREAS.map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
+  window.SRW_Maintenance = { render, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { refreshAreas(); return AREAS.filter((a) => areaShown(a, contentScope)).map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
 })();

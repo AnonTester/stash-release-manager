@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.325.5
+
+- Plugin Menu and "Jump to": only the Library tools that the Library page shows are listed (a hidden one, like "Unknown quality", led to the Overview).
+
 ## 0.325.4
 
 - Convert: the rows look like those of the other Library lists (tick box in its own column, thumbnail, buttons on the right).
