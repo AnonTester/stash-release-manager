@@ -669,17 +669,17 @@
   // "Not this one" for every match of a dialog at once (v0.321.2). `reject(args)` -> {error?}, `undo(args)`, `after()` redraws.
   function rejectAll(list, reject, after, undo, reload) {
     const text = 'None of these matches is this file: they are not offered for it again.';
-    const button = window.SRW.iconButton('button', ['faXmark', 'faLayerGroup'], 'Not this one: all', { className: 'srw-btn',
-      onClick: (e) => window.SRW.confirmInline(e.currentTarget, `Mark all ${list.length} matches as “Not this one”?`, async () => {
+    const button = window.SRW.iconButton('button', ['faXmark', 'faCopy'], 'None of these', { className: 'srw-btn',
+      onClick: (e) => window.SRW.confirmInline(e.currentTarget, `None of these ${list.length} matches is this file?`, async () => {
         button.disabled = true;
         const done = [];
         for (const args of list) {
           const res = await reject(args);
-          if (res.error) { window.SRW.notify('Not this one', res.error, 'error'); break; }
+          if (res.error) { window.SRW.notify('None of these', res.error, 'error'); break; }
           done.push(args);
         }
         after();
-        if (done.length) window.SRW.dismissedNotice('Not this one', `${done.length} match(es) are not offered for this file again.`,
+        if (done.length) window.SRW.dismissedNotice('None of these', `${done.length} match(es) are not offered for this file again.`,
           async () => { let last = {}; for (const args of done) last = await undo(args); return last; }, reload || (() => {}));
       }) });
     return window.SRW.compareOption(button, text);
@@ -2616,7 +2616,12 @@
       const head = el('div', { className: 'srw-hint' });
       const count = () => { head.textContent = right.querySelectorAll('.srw-movie-hit').length
         ? `Searched “${found.query}”. Play the video and check the performers; at most one is right.` : `Nothing found for “${found.query || 'this file name'}”.`; };
-      right.append(head, ...found.candidates.map((c) => {
+      const open = found.candidates.map((c) => ({ scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id }));
+      const none = open.length > 1 ? el('div', { className: 'srw-wf-options' }, [rejectAll(open,
+        (args) => window.SRW.runOp('import_reject', args),
+        () => { delete picks[x.scene_id]; rowStatus.textContent = ''; modal.close(); },
+        (args) => window.SRW.runOp('import_reject', { ...args, undo: true }))]) : null;
+      right.append(head, ...(none ? [none] : []), ...found.candidates.map((c) => {
         let node = null;
         const take = window.SRW.iconButton('button', 'faCheck', 'Use this', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Use this: picks this match; "Import picked" above the list imports it',
           onClick: () => {
@@ -2630,6 +2635,9 @@
             const res = await window.SRW.runOp('import_reject', { scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id });
             if (res.error) { no.disabled = false; window.SRW.notify('Import folder', res.error, 'error'); return; }
             if ((picks[x.scene_id] || {}).provider_id === c.provider_id) { delete picks[x.scene_id]; rowStatus.textContent = ''; }
+            const at = open.findIndex((a) => a.provider === c.provider && a.provider_id === c.provider_id);
+            if (at >= 0) open.splice(at, 1);
+            if (open.length < 2 && none) none.remove();
             node.remove();
             count();
           } });
@@ -2638,12 +2646,6 @@
           verdicts: matchVerdicts(c, { minutes: found.minutes, title: x.title, file: x.path }), actions: [take, no] });
         return node;
       }));
-      if (found.candidates.length > 1) {
-        right.append(el('div', { className: 'srw-wf-options' }, [rejectAll(found.candidates.map((c) => ({ scene_id: x.scene_id, provider: c.provider, provider_id: c.provider_id })),
-          (args) => window.SRW.runOp('import_reject', args),
-          () => { delete picks[x.scene_id]; rowStatus.textContent = ''; modal.close(); },
-          (args) => window.SRW.runOp('import_reject', { ...args, undo: true }))]));
-      }
       count();
     }
 
@@ -3572,11 +3574,11 @@
         right.replaceChildren(
           el('div', { className: 'srw-hint', textContent: cards.length ? `${cards.length} match(es). Play the video and check the performers; at most one is right.` : 'No match left.' }),
           ...(partial && r.state === 'name' ? [el('div', { className: 'srw-hint', textContent: 'The search went by the title and names the scene already carries. If those are wrong, the matches are too: go by what the video shows.' })] : []),
-          ...cards,
           ...((r.matches || []).length > 1 ? [el('div', { className: 'srw-wf-options' }, [rejectAll((r.matches || []).map((m) => ({ scene_id: x.id, provider: m.provider, provider_id: m.provider_id })),
             async (args) => { const res = await window.SRW.runOp('compare_unidentified_reject', args); if (res.result) results[x.id] = res.result; return res; },
             () => { redraw(); show(); },
-            (args) => window.SRW.runOp('compare_unidentified_reject', { ...args, undo: true }), () => load())])] : []));
+            (args) => window.SRW.runOp('compare_unidentified_reject', { ...args, undo: true }), () => load())])] : []),
+          ...cards);
       };
       right = dialog.show({ sceneId: x.id, path: `${x.folder}/${x.file}`, seconds: (x.minutes || 0) * 60 });
       // what concerns your file, not one of the matches
@@ -5725,7 +5727,7 @@
         const ps = i.provider_scene;
         const info = !ps ? 'not found at the provider' : ps.error ? `lookup failed: ${ps.error}`
           : `“${ps.title || '?'}” · ${ps.date || '?'} · ${ps.studio || '?'} · ${(ps.performers || []).join(', ') || '—'}`;
-        const rm = window.SRW.iconButton('button', ['faFingerprint', 'faXmark'], `Remove this ID from ${tag}`, { className: 'srw-btn srw-btn-sm srw-btn-danger' });
+        const rm = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: `Remove this ID from ${tag}` });
         rm.addEventListener('click', (e) => confirmInline(e.currentTarget,
           `Remove ${i.provider || 'this'} id ${i.stash_id.slice(0, 8)}… from scene #${s.id}? The scene stays as it is; the id is saved to a backup file.`,
           async () => {
@@ -5773,7 +5775,7 @@
         if (r.error) { listEl.textContent = `error: ${r.error}`; return; }
         if (!(r.aliases || []).length) { listEl.replaceChildren(el('div', { className: 'srw-hint', textContent: 'No aliases yet.' })); return; }
         listEl.replaceChildren(...r.aliases.map((a) => {
-          const rm = window.SRW.iconButton('button', 'faTrash', 'Remove', { className: 'srw-btn srw-btn-sm srw-btn-danger' });
+          const rm = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Remove' });
           rm.addEventListener('click', (e) => confirmInline(e.currentTarget, 'Remove this alias? That StashDB scene is listed as missing again.', async () => {
             await window.SRW.runOp('compare_alias_remove', { row_id: a.id }); load();
           }, { danger: true }));
@@ -5909,7 +5911,7 @@
           window.SRW.keepResult(`lookup:${s.id}`, { kind: 'search', r, query: q.value });
           renderSearch(r);
         } });
-      const resetBtn = window.SRW.iconButton('button', 'faEraser', 'Reset metadata', { className: 'srw-btn srw-btn-sm srw-btn-danger' });
+      const resetBtn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Reset metadata' });
       resetBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Clear title, date, studio, performers, URLs and tags of scene #${s.id} and mark it “Review: Identify Scene”? Markers, rating and play history stay; the old state is saved to the backup file.`,
         async () => {
@@ -6484,7 +6486,7 @@
         title: 'No provider will ever know it: leaves every list but “Dismissed”',
         onClick: async () => { if (await setReviewStatus(s.id, 'dismissed')) { closeReview(); loadReview(); } } });
       const restoreBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { title: 'Restore: take it off “Dismissed” again', onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
-      const doneBtn = window.SRW.iconButton('button', 'faFlagCheckered', 'Review done', { className: 'srw-btn srw-btn-primary', title: 'Take the review tag off; everything else on the scene stays' });
+      const doneBtn = window.SRW.iconButton('button', 'faCheck', 'Review done', { className: 'srw-btn srw-btn-primary', title: 'Take the review tag off; everything else on the scene stays' });
       doneBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Take the tag “Review: Identify Scene” off scene #${s.id}? Everything else on the scene stays; the state is saved to the backup file.`
           + (entry.provider_ids ? '' : ' It has no provider id, so it will be listed under Unidentified scenes again (use Dismiss if no provider knows it).'),
