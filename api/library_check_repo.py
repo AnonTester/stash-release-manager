@@ -14,6 +14,13 @@ def create_run(db, scope_paths, provider="stashdb"):
         return cur.lastrowid
 
 
+def fail_interrupted_runs(db):
+    """At start: a run still marked 'running' belongs to a process that is gone. Left alone, the page shows it as running for ever."""
+    with db.connect() as conn:
+        return conn.execute("UPDATE library_check_run SET status = 'failed', finished_at = datetime('now'), "
+                            "error = 'interrupted by a restart of the sidecar -- start the check again' WHERE status = 'running'").rowcount
+
+
 def update_run_progress(db, run_id, current, total):
     with db.connect() as conn:
         conn.execute(

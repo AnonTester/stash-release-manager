@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.322.2
+
+- Fingerprint check: open findings are listed as soon as the page opens, also when the last check did not finish. A check interrupted by a restart of the sidecar is no longer shown as running.
+- The ids you assigned yourself are part of the data export.
+
 ## 0.322.1
 
 - Fingerprint check: ids you assigned yourself in the plugin are no longer checked or listed, unless you tick "Also check the ids I assigned myself". Ids set directly in Stash cannot be told apart and are always checked.

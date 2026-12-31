@@ -385,20 +385,19 @@
     // Also reflect an already-running or already-finished check on
     // plain page load, not only right after clicking Start -- e.g.
     // reopening this page after navigating away mid-run.
-    let status;
+    let status = {};
     try {
-      status = await window.SRW.runOp('maintenance_check_status');
-    } catch (e) {
-      return;
-    }
+      status = await window.SRW.runOp('maintenance_check_status') || {};
+    } catch (e) { /* the findings are shown all the same */ }
+    // What is open is listed whatever the last run did (v0.322.2): before, only after a finished one, while the badge counted it anyway.
+    const finished = status.phase === 'done' || status.phase === 'failed';
     if (status.phase === 'running') {
       startBtn.disabled = true;
       pollStatus(progressWrap, resultsWrap, startBtn);
-    } else if (status.phase === 'done' || status.phase === 'failed') {
-      renderProgress(progressWrap, status);
-      const counts = await renderFindings(resultsWrap, (c) => renderProgress(progressWrap, status, c));
-      renderProgress(progressWrap, status, counts);
-    }
+    } else if (finished) renderProgress(progressWrap, status);
+    const counts = await renderFindings(resultsWrap, finished ? (c) => renderProgress(progressWrap, status, c) : null);
+    if (finished) renderProgress(progressWrap, status, counts);
+    else if (!counts.mismatchCount && !counts.reviewCount) resultsWrap.innerHTML = ''; // no "No issues found" before a finished check
   }
 
   // The one folder tree of the plugin (v0.314.0; before: three of its own). Fingerprint check, the sources of Import folder and "Add folder" use it.

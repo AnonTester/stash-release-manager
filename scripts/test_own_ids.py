@@ -61,5 +61,9 @@ with db2.connect() as conn:
     got = sorted((r["scene_id"], r["stash_id"]) for r in conn.execute("SELECT scene_id, stash_id FROM user_assigned_id"))
 check("earlier choices are taken over, automatic ones are not", got == [("2", "bbb"), ("7", "h-id")])
 
+# a run the sidecar did not finish is not shown as running for ever
+stale = library_check_repo.create_run(db, [])
+check("an interrupted run is closed at start", library_check_repo.fail_interrupted_runs(db) >= 1 and library_check_repo.get_run(db, stale)["status"] == "failed")
+
 print("ALL OK" if not FAILS else f"FAILED: {FAILS}")
 sys.exit(1 if FAILS else 0)

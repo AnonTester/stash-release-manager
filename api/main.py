@@ -62,6 +62,7 @@ import library_movies
 import file_naming
 import library_organize
 import history
+import library_check_repo
 import verification
 from version import SIDECAR_VERSION
 import vr_check
@@ -2375,6 +2376,7 @@ job_watcher = stash_events.StashJobWatcher(
 async def lifespan(app: FastAPI):
     events.attach_loop(asyncio.get_running_loop())
     history.event("info", "system", f"Sidecar started (version {SIDECAR_VERSION})" + (" in DEVELOPMENT MODE: no background jobs" if settings.dev_mode else ""))
+    library_check_repo.fail_interrupted_runs(db)  # a Fingerprint check the last process did not finish is not "running" (v0.322.2)
     tasks = [asyncio.create_task(_history_prune_loop())]  # (only this instance's own database housekeeping)
     if settings.dev_mode:
         logger.warning("DEVELOPMENT MODE (SRM_DEV_MODE): no scan, search, import, sync or clean-up job and no Stash event connection is started "
