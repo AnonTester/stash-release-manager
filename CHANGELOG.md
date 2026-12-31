@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.321.6
+- Shared fingerprints: an entry whose scene Stash no longer has (deleted or merged) leaves the list.
+- Rebuild the sidecar container and reload the plugin.
+
 ## 0.321.5
 - With the Whisparr scope "No Whisparr" nothing of Whisparr is shown any more (tools, settings, jobs, hints); only the connection and the scope choice stay, also when an address and key are still stored.
 - Reload the plugin; rebuild the sidecar container so the versions match.

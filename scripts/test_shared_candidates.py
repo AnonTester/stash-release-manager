@@ -48,5 +48,24 @@ check("what Stash says about the file's scene comes along", got["own"]["studio"]
 check("a row that is gone says so", "error" in lo.Organizer.shared_candidates(me, "2"))
 check("who holds a name", lo.Organizer._holder_of(me, "/x") == "7" and lo.Organizer._holder_of(me, "/boom") is None)
 
+# an open entry whose scene Stash no longer has leaves the list; when Stash cannot be asked, all stay
+settled = []
+shared_fingerprint.rows = lambda db, status="open": [{"scene_id": "1"}, {"scene_id": "2"}]
+shared_fingerprint.set_status = lambda db, scene_id, status, note=None, tag_id=None: settled.append((scene_id, status))
+organizer = lo.Organizer.__new__(lo.Organizer)
+organizer.db, organizer.stash = None, SimpleNamespace(missing_scene_ids=lambda ids: ["2"])
+organizer._drop_gone_shared()
+check("a scene that is gone is settled", settled == [("2", "resolved")])
+
+
+def down(ids):
+    raise RuntimeError("stash down")
+
+
+settled.clear()
+organizer.stash = SimpleNamespace(missing_scene_ids=down)
+organizer._drop_gone_shared()
+check("nothing is settled when Stash cannot be asked", settled == [])
+
 print("\nFAILED: " + ", ".join(failed) if failed else "\nall ok")
 sys.exit(1 if failed else 0)

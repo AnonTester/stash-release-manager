@@ -1498,6 +1498,16 @@ class StashClient:
             {"f": {"stash_id_endpoint": {"endpoint": endpoint, "stash_id": stash_id, "modifier": "EQUALS"}}})
         return [s["id"] for s in data["findScenes"]["scenes"]]
 
+    def missing_scene_ids(self, scene_ids):
+        """Those of `scene_ids` Stash has no scene for (any more): deleted or merged into another one."""
+        ids = [str(i) for i in scene_ids if str(i).isdigit()]
+        gone = []
+        for i in range(0, len(ids), 100):
+            chunk = ids[i:i + 100]
+            data = self._graphql("query { " + " ".join(f"s{n}: findScene(id: {n}) {{ id }}" for n in chunk) + " }", {})
+            gone += [n for n in chunk if data.get(f"s{n}") is None]
+        return gone
+
     def add_studio_stash_id(self, studio_id, endpoint, stash_id):
         """Appends {endpoint, stash_id} to a local studio's stash_ids
         unless it already has an id for that endpoint (2026-09-25).

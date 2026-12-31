@@ -467,7 +467,16 @@ class Organizer:
         finally:
             _shared_scan.update(running=False, finished_at=time.time())
 
+    def _drop_gone_shared(self):
+        """An open entry whose scene Stash no longer has (deleted, merged) leaves the list: nothing about it can be opened or decided."""
+        try:
+            for scene_id in self.stash.missing_scene_ids([r["scene_id"] for r in shared_fingerprint.rows(self.db, "open")]):
+                shared_fingerprint.set_status(self.db, scene_id, "resolved", note="the scene is no longer in Stash")
+        except Exception:  # noqa: BLE001 - the list is shown as it is
+            logger.exception("shared fingerprint: could not check which scenes Stash still has")
+
     def shared_overview(self, status="open"):
+        self._drop_gone_shared()
         with self.db.connect() as conn:
             at = conn.execute("SELECT value FROM organize_state WHERE key = 'shared_scan_at'").fetchone()
         return {"rows": shared_fingerprint.rows(self.db, status), "counts": shared_fingerprint.counts(self.db), "scanned_at": at["value"] if at else None,
