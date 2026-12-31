@@ -401,9 +401,9 @@ def run(db, hooks, now=None, client_factory=None):
                 if switched == "failed":
                     # No answer from the indexers is not "no alternative": no 6 h back-off, the next look searches again
                     row["last_alt_search_at"] = (prev or {}).get("last_alt_search_at")
-                    note = " -- could not search for another torrent (the indexer did not answer), trying again at the next look"
+                    note = " -- could not search for another release (the indexer did not answer), trying again at the next look"
                 else:
-                    note = " -- no other torrent found"
+                    note = " -- no other release found"
                 if switched == "film":
                     row["detail"] = verdict["detail"] + " -- remove it to look for another release"
                 elif row["state"] in (MISSING, ERROR):

@@ -129,7 +129,7 @@ def switch(body: dict):
     if found == "failed":  # not a replacement: the old torrent stays
         return {"switched": False, "message": "the search did not work (the indexer did not answer) -- try again"}
     if not found:
-        return {"switched": False, "message": "no other torrent found"}
+        return {"switched": False, "message": "no other release found"}
     torrent_health.finish_replacement(_db, row)
     return {"switched": True}
 

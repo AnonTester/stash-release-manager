@@ -657,8 +657,8 @@
       const scene = row.kind === 'scene';
       const buttons = [];
       if (scene) {
-        buttons.push(act(window.SRW.iconButton('button', 'faShuffle', 'Find another', { className: 'srw-btn', title: 'Search for another torrent now; the old one is removed once a replacement is running' }),
-          'torrents_switch', row, `Look for another torrent for "${row.title}" and, when one is found, remove this one with its data?`));
+        buttons.push(act(window.SRW.iconButton('button', 'faShuffle', 'Find another', { className: 'srw-btn', title: 'Search for another release (torrent or newsgroup) now; the old torrent is removed once a replacement is running' }),
+          'torrents_switch', row, `Look for another release for "${row.title}" (torrent or newsgroup) and, when one is found, remove this torrent with its data?`));
         if (sources.length) {
           const scn = { provider: row.provider, scene_stashdb_id: row.scene_id, title: row.title };
           buttons.push(el('span', { className: 'srw-search-actions' }, [window.SRW.buildManualSearch(scn, sources, caps.backend, refresh, {

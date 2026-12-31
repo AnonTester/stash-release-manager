@@ -45,6 +45,7 @@ from sabnzbd_client import SabnzbdClient
 from theporndb_client import ThePornDBClient
 from prowlarr_client import ProwlarrClient
 import category_filter
+import studio_coupling
 import download_watch
 import search_sources
 from search_sources import FeedSource, IndexersSource, ProwlarrSource, UnavailableSource, older_than_feed, next_own_search_at
@@ -1047,6 +1048,12 @@ def run_film_feed():
 
 
 _duplicate_check_lock = threading.Lock()
+
+
+def run_studio_coupling():
+    client = get_stashdb_client()
+    if client is not None:
+        studio_coupling.run(db, get_stash_client(), client)
 
 
 def run_duplicate_check():
@@ -2147,6 +2154,7 @@ async def _duplicate_check_loop():
                 continue
             try:
                 await asyncio.to_thread(run_duplicate_check)
+                await asyncio.to_thread(run_studio_coupling)  # (v0.321.0) the same video at a coupled studio
             except Exception:
                 logger.exception("StashDB duplicate check failed")
         await asyncio.sleep(min(max(interval_hours, 0.1), 1) * 3600)  # re-check hourly, like the other loops

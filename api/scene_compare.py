@@ -1697,7 +1697,7 @@ class SceneCompare:
     # ---------- aliases ----------
 
     def aliases(self):
-        rows = scene_alias.list_all(self.db)
+        rows = [r for r in scene_alias.list_all(self.db) if r.get("kind") != "coupled"]  # found by studio_coupling.py, listed there
         titles = {}
         ids = {r["local_scene_id"] for r in rows}
         if ids:

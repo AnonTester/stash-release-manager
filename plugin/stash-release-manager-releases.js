@@ -1194,7 +1194,7 @@
         if ((info.whisparr_exists && onWishlist) || info.whisparr_has_file || info.whisparr_file_mismatch) li.querySelectorAll('.srw-whisparr-add-only').forEach((x) => x.remove());
         if (onWishlist && !info.whisparr_has_file && !info.whisparr_file_mismatch) window.SRW.markOnWishlist(li, actionBtn);
         if (info.in_library) {
-          const label = info.quality ? `In Library — ${info.quality}` : 'In Library';
+          const label = `${info.quality ? `In Library — ${info.quality}` : 'In Library'}${info.via_studio ? ` (via ${info.via_studio})` : ''}`;
           const badge = el('span', { className: 'srw-release-in-library', textContent: label });
           rowMeta(li).appendChild(badge);
           window.SRW.addOpenSceneLink(li, 'stashdb', sceneId); // next to Dismiss

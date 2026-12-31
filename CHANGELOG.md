@@ -6,6 +6,19 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.321.0
+- Coupled studios (Organize library > Shared fingerprints): a studio and its sub-studios, and pairs you couple yourself, count as one. An entry at the second studio is "in your library" when it shares a fingerprint with your file and the length fits, or has the same title and performers. "Not the same" takes a match back.
+- Shared fingerprints: the status choice is in the filter bar; "Keep this id" and "That's it" as in the Fingerprint check.
+- Rebuild the sidecar container and reload the plugin.
+
+## 0.320.2
+- By AnonTester.
+- Discover > Find & add: the "↗" behind a performer, studio or scene name now sits on the same row as the name instead of on the line below it.
+
+## 0.320.1
+- By AnonTester.
+- Queue > Stuck, "Find another" and the torrent monitor now say "release" instead of "torrent" where the search can also pick a newsgroup release as the replacement (button hint, confirmation, "no other release found", the Search & Quality settings text).
+
 ## 0.320.0
 - Organize library, Scenes by studio: filter by what is to do, tick studios to rename, move or check several at once.
 - Shared fingerprints: compact rows; "Compare and decide" plays your file next to the provider scenes with covers; "Tag is right" for several rows; filter by studios.

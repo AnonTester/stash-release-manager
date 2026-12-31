@@ -1998,8 +1998,8 @@
         className: 'srw-hint',
         textContent: 'Choice: the best resolution is taken when it has plenty of seeders; with only a few, a lower resolution that has several times as many seeders wins. '
           + 'A torrent nobody seeds, or whose size cannot fit the scene\'s length (probably mislabelled), is only a last resort. A name without a resolution is judged from the scene\'s length and the size. '
-          + 'Monitor: the running torrents are checked regularly. One that makes no progress for the stall time, with nothing real downloaded, is replaced by another torrent when the search finds one '
-          + '(the old one is removed with its data and never used again); without another torrent it is shown as stuck in Queue > Stuck, and given up after the time set below: '
+          + 'Monitor: the running torrents are checked regularly. One that makes no progress for the stall time, with nothing real downloaded, is replaced by another release (torrent or newsgroup) when the search finds one '
+          + '(the old one is removed with its data and never used again); without another release it is shown as stuck in Queue > Stuck, and given up after the time set below: '
           + 'removed with its data, blocked, and the scene or movie goes back to the search queue. One with real progress is only flagged, never given up.',
       }));
       [['torrent_min_seeders', 'Fewer seeders than this = last resort', '1', { min: '0', step: '1' }],
@@ -2009,7 +2009,7 @@
         ['download_watch_seconds', 'Look for finished downloads every (seconds, 0 = off): they are imported at once', '30', { min: '0', step: '10' }],
         ['torrent_stall_hours', 'No progress for (hours) counts as stalled', '1', { min: '0.5', step: '0.5' }],
         ['torrent_real_progress_percent', 'Real progress (% downloaded): such a torrent is never given up', '5', { min: '0', max: '100', step: '1' }],
-        ['torrent_alt_search_hours', 'Look for another torrent at most every (hours)', '6', { min: '0.5', step: '0.5' }],
+        ['torrent_alt_search_hours', 'Look for another release at most every (hours)', '6', { min: '0.5', step: '0.5' }],
         ['torrent_give_up_hours', 'Remove a dead torrent (nothing real downloaded) after this many hours without progress, 0 = never', '8', { min: '0', step: '1' }]].forEach(([key, label, def, o]) => {
         const input = el('input', { type: 'number', min: o.min, max: o.max, step: o.step, value: settings[key] || def });
         assignWrap.appendChild(el('label', { 'data-setting-key': key }, [`${label}: `, input]));

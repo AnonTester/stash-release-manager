@@ -1840,8 +1840,9 @@
     const status = el('span', { className: 'srw-key-status' });
     const scanLine = el('p', { className: 'srw-hint' });
     const list = el('div');
-    const STATES = [['open', 'To decide'], ['kept', 'Tag kept'], ['retagged', 'Changed'], ['dismissed', 'Dismissed'], ['resolved', 'Settled by a scan']];
+    const STATES = [['open', 'To decide'], ['kept', 'Id kept'], ['retagged', 'Changed'], ['dismissed', 'Dismissed'], ['resolved', 'Settled by a scan']];
     const stateSelect = el('select', { title: 'Which scenes to show' }, STATES.map(([k, t]) => el('option', { value: k, textContent: t })));
+    let showState = async () => {};
     const fmtMin = (sec) => (sec ? `${Math.round(sec / 60)} min` : 'no length');
     const fits = (a, b) => Boolean(a && b && Math.abs(a - b) / Math.max(a, b) <= 0.06);
     let rows = [];
@@ -1856,12 +1857,12 @@
     };
     const studiosOf = (c) => [...new Set(c.candidates.filter((x) => !x.near).map((x) => x.studio || '?'))].sort().join(' · ');
     const listed = () => (studioPair ? rows.filter((c) => studiosOf(c) === studioPair) : rows);
-    // Only "Tag is right" for several rows: giving a file another scene stays one decision at a time.
+    // Only "Keep this id" for several rows: giving a file another scene stays one decision at a time.
     const bulk = window.SRW.buildBulkDismissBar({
       noDismiss: true, selection, keyOf: (c) => String(c.scene_id), pick: (c) => c, noun: 'scenes',
       getPage: () => pageRows, getTotal: () => listed().length, loadAll: async () => listed(),
       onDone: () => {}, redraw: () => view.reload(),
-      extraActions: [{ label: (n) => `Tag is right ${n}`, icon: 'faCheck', title: 'Keep the current tag of the ticked scenes', accepts: (c) => c.status === 'open',
+      extraActions: [{ label: (n) => `Keep this id ${n}`, icon: 'faCheck', title: 'Keep this id: the ticked scenes are not listed again', accepts: (c) => c.status === 'open',
         run: (chosen, btn) => confirmInline(btn, `Keep the current tag of ${chosen.length} scene(s)? They are not listed again.`, async () => {
           for (let i = 0; i < chosen.length; i += 1) {
             window.SRW.setBusy(status, ` confirming ${i + 1} / ${chosen.length}…`);
@@ -1889,24 +1890,28 @@
           filters: ['search'], perPage: 25, bulkBar: bulk.node,
           emptyText: 'Nothing to decide here.',
           extraFilters: {
-            label: 'Studios',
+            label: 'Status / studios',
             nodes: (apply) => {
               const count = new Map();
               rows.forEach((c) => count.set(studiosOf(c), (count.get(studiosOf(c)) || 0) + 1));
               const select = el('select', { title: 'The studios the file is registered at', onChange: (e) => { studioPair = e.target.value; apply(); } },
                 [el('option', { value: '', textContent: 'all studios' }), ...[...count.entries()].sort((m, n) => n[1] - m[1]).map(([k, n]) => el('option', { value: k, textContent: `${k} (${n})` }))]);
               select.value = studioPair;
-              return [select];
+              return [stateSelect, select];
             },
-            describe: (add) => { if (studioPair) add(studioPair, () => { studioPair = ''; }); },
-            clear: () => { studioPair = ''; },
+            describe: (add) => {
+              if (stateSelect.value !== 'open') add(STATES.find((x) => x[0] === stateSelect.value)[1], () => { stateSelect.value = 'open'; showState(); });
+              if (studioPair) add(studioPair, () => { studioPair = ''; });
+            },
+            clear: () => { studioPair = ''; if (stateSelect.value !== 'open') { stateSelect.value = 'open'; showState(); } },
           },
           onTotal: (n) => { if (!n) pageRows = []; bulk.update(); },
           fetchPage: window.SRW.localPageFetcher(listed, { text: (c) => `${c.local_title} ${c.file_path} ${c.candidates.filter((x) => !x.near).map((x) => `${x.title} ${x.studio}`).join(' ')}` }),
           renderItems: (items) => { pageRows = items; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list' }, items.map(buildRow)); },
         });
         list.appendChild(view.node);
-        stateSelect.addEventListener('change', async () => { ticked.clear(); await load(); view.reset(); });
+        showState = async () => { ticked.clear(); studioPair = ''; await load(); view.setFilter({}); }; // the bar is built again: chip and counts
+        stateSelect.addEventListener('change', () => showState());
       }
       view.reload();
       if (sc.running) setTimeout(() => { if (list.isConnected) load(); }, 4000);
@@ -1933,10 +1938,12 @@
       const near = c.candidates.filter((x) => x.near);
       right.replaceChildren(...r.candidates.map((x) => {
         const isTag = x.id === c.tag_id;
-        const take = c.status !== 'open' ? null : el('button', { type: 'button', className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: isTag ? 'Tag is right' : 'That’s it',
-          title: isTag ? 'Keep the current tag; this scene is not listed again'
+        const take = c.status !== 'open' ? null : el('button', { type: 'button', className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it',
+          title: isTag ? 'Keep this id; the scene is not listed again'
             : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. Rename / move the file afterwards under "Scenes by studio".' });
-        if (take && isTag) take.addEventListener('click', async () => { dialog.modal.close(); await decide('organize_shared_keep', c); });
+        if (take && isTag) {
+          take.addEventListener('click', () => confirmInline(take, `“${titleOf(c)}” keeps its id and is not listed again. Correct?`, async () => { dialog.modal.close(); await decide('organize_shared_keep', c); }));
+        }
         else if (take) {
           take.addEventListener('click', () => confirmInline(take, `Give "${titleOf(c)}" the scene "${x.title}" (${x.studio || '?'}, ${x.date || '?'})? Its metadata is replaced; the old state is saved.`, async () => {
             const res = await window.SRW.runOp('organize_shared_use', { scene_id: c.scene_id, candidate_id: x.id });
@@ -1950,7 +1957,7 @@
           provider, url: window.SRW.sceneUrl(provider, x.id), image: x.image_url, title: x.title || x.id,
           meta: [x.studio, x.date, fmtMin(x.seconds), (x.performers || []).join(', ')].filter(Boolean).join(' · '),
           verdicts: matchVerdicts({ minutes: x.seconds ? x.seconds / 60 : 0, date: x.date, title: x.title, studio: x.studio }, own),
-          notes: isTag ? [el('span', { className: 'srw-chip srw-chip-tagged', textContent: 'tagged now' })] : [],
+          notes: isTag ? [el('span', { className: 'srw-unid-state srw-unid-held', textContent: 'your scene has this id' })] : [],
           actions: take ? [take] : [],
         });
       }), ...(near.length ? [el('p', { className: 'srw-hint' }, [`Similar picture only, not counted: `,
@@ -1966,7 +1973,7 @@
         el('span', { className: 'srw-release-date', textContent: c.how }),
         window.SRW.iconButton('button', 'faCodeCompare', 'Compare and decide', { className: 'srw-btn srw-btn-sm srw-btn-primary', onClick: () => compare(c) }),
         window.SRW.buildStashLink('scene', c.scene_id, 'Play in Stash'),
-        open ? window.SRW.iconButton('button', 'faCheck', 'Tag is right', { className: 'srw-btn srw-btn-sm', title: 'Tag is right: keep the current tag; this scene is not listed again', onClick: () => decide('organize_shared_keep', c) }) : null,
+        open ? window.SRW.iconButton('button', 'faCheck', 'Keep this id', { className: 'srw-btn srw-btn-sm', title: 'Keep this id: the scene is not listed again', onClick: () => decide('organize_shared_keep', c) }) : null,
         open ? el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Leave it as it is and take it off the list', onClick: () => decide('organize_shared_dismiss', c) }) : null,
       ].filter(Boolean)), {});
     }
@@ -1975,7 +1982,7 @@
       title: 'Scan the library: looks up every scene with a provider id and lists those whose file is registered at several provider scenes and where the length cannot confirm the tag. Changes nothing.',
       onClick: async () => { const r = await window.SRW.runOp('organize_shared_scan'); if (r.error) { notify('Scan', r.error, 'error'); return; } load(); } });
     const safeBtn = window.SRW.iconButton('button', 'faCheckDouble', 'Confirm the harmless ones', {
-      title: 'Confirm the harmless ones: marks "Tag is right" for every scene where the length fits the tag, all other scenes the file is registered at belong to the SAME studio, the file already sits in that studio\'s folder and the scene carries the tag\'s title',
+      title: 'Confirm the harmless ones: marks "Keep this id" for every scene where the length fits the tag, all other scenes the file is registered at belong to the SAME studio, the file already sits in that studio\'s folder and the scene carries the tag\'s title',
       onClick: async (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;
@@ -1993,13 +2000,98 @@
     const pane = el('div', {}, [
       el('p', { className: 'srw-hint', textContent: 'Fingerprints are crowd-sourced: when the same footage was released twice (another site re-sold it), the same fingerprint sits on two or more provider scenes. '
         + 'Then "the tag is one of the matches" proves little, and a file can be filed under the wrong studio. Here are the scenes where the length of the file does not settle it. '
-        + 'Pick the right scene, keep the tag, or dismiss. A scene stays here until you have decided or a scan finds it fine.' }),
-      el('div', { className: 'srw-toolbar' }, [scanBtn, safeBtn, stateSelect, status]),
+        + 'Pick the right scene, keep the id, or dismiss. A scene stays here until you have decided or a scan finds it fine.' }),
+      el('div', { className: 'srw-toolbar' }, [scanBtn, safeBtn,
+        window.SRW.iconButton('button', 'faLink', 'Coupled studios', { title: 'Coupled studios: the same video at two studios is not "missing" at the second one', onClick: openCouplingDialog }),
+        status]),
       scanLine,
       list,
     ]);
     load();
     return pane;
+  }
+
+  // Coupled studios (v0.321.0, api/studio_coupling.py): the same video sold by two studios is not "missing" at the second one.
+  function openCouplingDialog() {
+    const { el, notify, confirmInline } = window.SRW;
+    const body = el('div', {}, [busyNote('p', 'Reading the studios…')]);
+    let open = true;
+    window.SRW.openModal('Coupled studios', body, { size: 'modal-xl srw-modal-wide', onClose: () => { open = false; } });
+    let data = { studios: [], links: [], groups: [], matches: [], check: {} };
+    const status = el('span', { className: 'srw-key-status' });
+    const linkList = el('ul', { className: 'srw-release-list' });
+    const groupLine = el('p', { className: 'srw-hint' });
+    const pick = (label) => el('select', { className: 'srw-filter-select', title: label });
+    const first = pick('A studio');
+    const second = pick('The studio that sells the same videos');
+    let view = null;
+
+    async function send(mode, args) {
+      const r = await window.SRW.runOp(mode, args);
+      if (r.error) { notify('Coupled studios', r.error, 'error'); return false; }
+      return true;
+    }
+    function show() {
+      [first, second].forEach((select) => {
+        const chosen = select.value;
+        select.replaceChildren(el('option', { value: '', textContent: select.title }), ...data.studios.map((s) => el('option', { value: s.id, textContent: s.name })));
+        select.value = chosen;
+      });
+      linkList.replaceChildren(...data.links.map((l) => el('li', { className: 'srw-release-item' }, [
+        el('span', { textContent: `${l.a_name} ↔ ${l.b_name}` }),
+        window.SRW.iconButton('button', 'faXmark', 'Uncouple', { className: 'srw-btn srw-btn-sm', title: 'Uncouple: the two studios count on their own again (after the next check)',
+          onClick: async () => { if (await send('coupling_unlink', { a_id: l.a_id, b_id: l.b_id })) await load(); } }),
+      ])));
+      const named = data.groups.filter((g) => g.length > 1);
+      groupLine.textContent = `${named.length} group(s) with scenes are coupled`
+        + (named.length ? `, for example ${named.slice(0, 3).map((g) => g.slice(0, 4).join(' + ') + (g.length > 4 ? ' + …' : '')).join('; ')}.` : '.');
+      const c = data.check || {};
+      if (c.running) window.SRW.setBusy(status, ` checking: ${c.done} / ${c.total || '?'} scenes…`);
+      else status.textContent = c.error ? ` error: ${c.error}` : data.checked_at ? ` ${data.matches.length} entr(ies) found, checked ${data.checked_at} UTC` : ' not checked yet';
+      view.reload();
+    }
+    async function load() {
+      const r = await window.SRW.runOp('coupling_overview');
+      if (!open) return;
+      if (r.error) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
+      data = r;
+      show();
+      if (r.check && r.check.running) window.setTimeout(load, 3000);
+    }
+    const row = (m) => window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [
+      el('a', { className: 'srw-release-title', href: window.SRW.sceneUrl('stashdb', m.scene_id), target: '_blank', rel: 'noopener noreferrer', title: 'Open the entry at StashDB (new tab)', textContent: m.title || m.scene_id }),
+      el('span', { className: 'srw-release-date', textContent: `listed at ${m.studio || '?'} · in your library under ${m.via || '?'}` }),
+      el('span', { className: 'srw-release-date', textContent: m.how === 'fingerprint' ? 'same fingerprint and length' : 'same title and performers' }),
+      window.SRW.buildStashLink('scene', m.local_id, 'Play in Stash'),
+      window.SRW.iconButton('button', 'faBan', 'Not the same', { className: 'srw-btn srw-btn-sm', title: 'Not the same video: count it as missing again and do not match it any more',
+        onClick: (e) => confirmInline(e.currentTarget, `Count "${m.title || m.scene_id}" as missing again?`, async () => { if (await send('coupling_refuse', { scene_id: m.scene_id })) await load(); }) }),
+    ]), {});
+    view = window.SRW.buildFilteredPagedList({
+      filters: ['search'], perPage: 25, showFilterBarFrom: 0, emptyText: 'Nothing found yet.',
+      fetchPage: window.SRW.localPageFetcher(() => data.matches, { text: (m) => `${m.title || ''} ${m.studio || ''} ${m.via || ''}` }),
+      renderItems: (items) => el('ul', { className: 'srw-release-list' }, items.map(row)),
+    });
+    const coupleBtn = window.SRW.iconButton('button', 'faLink', 'Couple', { title: 'Couple the two studios', onClick: async () => {
+      if (!first.value || !second.value) { notify('Coupled studios', 'Pick two studios.', 'info'); return; }
+      const name = (select) => select.options[select.selectedIndex].textContent;
+      if (await send('coupling_link', { a_id: first.value, a_name: name(first), b_id: second.value, b_name: name(second) })) { first.value = ''; second.value = ''; await load(); }
+    } });
+    const checkBtn = window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Check now', {
+      title: 'Check now: looks up the fingerprints of the coupled studios\' scenes (a few minutes, in the background; also runs once a day). Nothing in Stash changes.',
+      onClick: async () => { if (await send('coupling_check')) await load(); } });
+    load().then(() => {
+      if (!open || !view) return;
+      body.replaceChildren(
+        el('p', { className: 'srw-hint', textContent: 'A studio and its sub-studios in Stash are coupled already; couple others here (a label that sells the same videos). '
+          + 'An entry at the second studio counts as "in your library" when it shares a fingerprint with your file and the length fits, or has the same title and performers. '
+          + 'The title alone is not enough. Nothing in Stash changes.' }),
+        el('div', { className: 'srw-toolbar' }, [first, second, coupleBtn]),
+        linkList, groupLine,
+        el('div', { className: 'srw-toolbar' }, [checkBtn, status]),
+        view.node,
+      );
+      view.reset();
+    });
   }
 
   // Existing films against the movie templates (v0.202.0, api/library_organize.py movies_plan): the film files in the movie folders that do not

@@ -184,9 +184,9 @@ hooks_none = {"switch_scene": lambda t: (calls.append(1), False)[1]}
 d, c = setup([tor()])
 go(d, hooks_none, c, 0, 2 * M)
 row = th.get_row(d, 1, HASH)
-check("no alternative: stuck, torrent stays, nothing blocked", row["state"] == "stuck" and "no other torrent" in row["detail"] and c.deleted == [] and blocked == [] and len(calls) == 1)
+check("no alternative: stuck, torrent stays, nothing blocked", row["state"] == "stuck" and "no other release" in row["detail"] and c.deleted == [] and blocked == [] and len(calls) == 1)
 go(d, hooks_none, c, 3 * M, 5 * H)
-check("not searched again within 6 h, the note stays", len(calls) == 1 and th.get_row(d, 1, HASH)["state"] == "stuck" and "no other torrent" in th.get_row(d, 1, HASH)["detail"])
+check("not searched again within 6 h, the note stays", len(calls) == 1 and th.get_row(d, 1, HASH)["state"] == "stuck" and "no other release" in th.get_row(d, 1, HASH)["detail"])
 go(d, hooks_none, c, 5 * H + M, 7 * H)
 check("searched again after 6 h", len(calls) == 2)
 c.torrents = [tor(progress=0.3, dlspeed=20_000)]
@@ -301,9 +301,9 @@ check("live: it moves again -> no stall note, seeds shown", _v["state"] == "ok" 
 _v = _th.live_view(_prev, _t(state="pausedDL"), _now, _cfg)
 check("live: paused in the client shows at once", _v["state"] == "stalled" and "paused" in _v["detail"])
 check("live: missing / error are left to the monitor", _th.live_view(_prev, None, _now, _cfg) is None and _th.live_view(_prev, _t(state="error"), _now, _cfg) is None)
-_stuck = {**_prev, "state": "stuck", "detail": "no progress for 3.0 h -- no other torrent found"}
+_stuck = {**_prev, "state": "stuck", "detail": "no progress for 3.0 h -- no other release found"}
 _v = _th.live_view(_stuck, _t(), _now, _cfg)
-check("live: a stuck row keeps its note", _v["state"] == "stuck" and _v["detail"].endswith("-- no other torrent found"))
+check("live: a stuck row keeps its note", _v["state"] == "stuck" and _v["detail"].endswith("-- no other release found"))
 
 
 # "Find another" button: a failed search must not remove the torrent

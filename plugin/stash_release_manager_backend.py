@@ -633,6 +633,15 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
                        {"scene_id": args.get("scene_id"), "stash_id": args.get("stash_id")}, timeout=60)
     elif mode == "organize_shared":
         result = _get(sidecar_url, f"/maintenance/organize/shared?status={args.get('status') or 'open'}", timeout=60)
+    elif mode == "coupling_overview":
+        result = _get(sidecar_url, "/maintenance/organize/coupling", timeout=120)
+    elif mode in ("coupling_link", "coupling_unlink"):
+        result = _post(sidecar_url, f"/maintenance/organize/coupling/{mode.rsplit('_', 1)[1]}",
+                       {k: args.get(k) for k in ("a_id", "a_name", "b_id", "b_name")}, timeout=30)
+    elif mode == "coupling_refuse":
+        result = _post(sidecar_url, "/maintenance/organize/coupling/refuse", {"scene_id": args.get("scene_id")}, timeout=30)
+    elif mode == "coupling_check":
+        result = _post(sidecar_url, "/maintenance/organize/coupling/check", {}, timeout=30)
     elif mode == "organize_shared_candidates":
         result = _get(sidecar_url, f"/maintenance/organize/shared/{args.get('scene_id')}/candidates", timeout=120)
     elif mode == "organize_shared_keep_safe":

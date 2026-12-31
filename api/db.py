@@ -558,6 +558,18 @@ CREATE TABLE IF NOT EXISTS fingerprint_check (
 -- library under ANOTHER local scene -- the producer sold the same video under two titles and the two local
 -- scenes were merged into one (a local scene holds only ONE id per stash-box). The library checks ("in library"
 -- in Missing from Catalog, the releases list, the RSS search, completeness) count an alias as owned.
+CREATE TABLE IF NOT EXISTS studio_link (
+    a_id    TEXT NOT NULL,   -- local Stash studio ids, a_id < b_id (studio_coupling.py)
+    b_id    TEXT NOT NULL,
+    a_name  TEXT NOT NULL,
+    b_name  TEXT NOT NULL,
+    PRIMARY KEY (a_id, b_id)
+);
+
+CREATE TABLE IF NOT EXISTS studio_coupling_no (
+    scene_id TEXT PRIMARY KEY   -- StashDB scene the user said is not the video the library has (studio_coupling.py)
+);
+
 CREATE TABLE IF NOT EXISTS scene_alias (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
     provider             TEXT NOT NULL DEFAULT 'stashdb',

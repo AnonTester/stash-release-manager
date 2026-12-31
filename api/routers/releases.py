@@ -20,6 +20,7 @@ from handoff import hand_off, fix_mismatched_download, fallback_to_whisparr, use
 import dismiss_streak
 import indexer_search
 import owned_check
+import studio_coupling
 import qbittorrent_client
 from qbittorrent_client import QbittorrentClient
 from indexer_search import grab_candidate, public_candidate, RESULT_TITLE_MISMATCH_ONLY
@@ -1368,6 +1369,8 @@ def library_status(body: LibraryStatusRequest):
         normal_cutoff = cutoff_for(quality_profile_id)
         vr_cutoff = cutoff_for(vr_quality_profile_id) if vr_quality_profile_id else None
 
+    via = studio_coupling.via_map(_db, height_by_id)  # in the library as the same video of a coupled studio
+    via = studio_coupling.via_map(_db, height_by_id)  # in the library as the same video of a coupled studio
     result = {}
     for scene_id in scene_ids:
         height = height_by_id.get(scene_id)
@@ -1435,5 +1438,6 @@ def library_status(body: LibraryStatusRequest):
             "mismatch_title": mismatch_title,
             "mismatch_scene_id": mismatch_scene_id,
             "maybe_scene_id": probable.get(scene_id),
+            "via_studio": via.get(scene_id),
         }
     return result

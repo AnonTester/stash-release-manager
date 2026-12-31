@@ -27,6 +27,7 @@ from pydantic import BaseModel
 import history
 import fingerprint_provider
 import shared_fingerprint
+import studio_coupling
 import library_check
 import library_check_repo
 import quality_profile_repo
@@ -446,6 +447,39 @@ def organize_shared_keep_safe(body: dict | None = None):
 @router.post("/organize/shared/{scene_id}/dismiss")
 def organize_shared_dismiss(scene_id: str):
     return {"changed": shared_fingerprint.set_status(_db, scene_id, "dismissed")}
+
+
+# --- Coupled studios (v0.321.0, studio_coupling.py) ---
+
+@router.get("/organize/coupling")
+def coupling_overview():
+    return studio_coupling.overview(_db, _get_stash_client())
+
+
+@router.post("/organize/coupling/link")
+def coupling_link(body: dict):
+    result = studio_coupling.link(_db, body.get("a_id"), body.get("a_name"), body.get("b_id"), body.get("b_name"))
+    if result.get("error"):
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+
+@router.post("/organize/coupling/unlink")
+def coupling_unlink(body: dict):
+    return studio_coupling.unlink(_db, body.get("a_id"), body.get("b_id"))
+
+
+@router.post("/organize/coupling/refuse")
+def coupling_refuse(body: dict):
+    return studio_coupling.refuse(_db, body.get("scene_id"))
+
+
+@router.post("/organize/coupling/check")
+def coupling_check():
+    client = _get_stashdb_client()
+    if client is None:
+        raise HTTPException(status_code=400, detail="StashDB is not configured")
+    return studio_coupling.start(_db, _get_stash_client(), client)
 
 
 @router.post("/organize/apply")
