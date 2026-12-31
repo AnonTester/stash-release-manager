@@ -56,6 +56,13 @@ cmd = tc.build_convert_command("a.flv", "a.mp4", {**base, "bit_rate": 100_000, "
 check("a tiny source still gets the minimum ceiling", cmd[cmd.index("-maxrate") + 1] == str(tc.CONVERT_MIN_MAXRATE))
 check("remux copies the video", "-c:v" in tc.build_convert_command("h.flv", "h.mp4", {**base, "acodec": "aac"}, "remux") and
       tc.build_convert_command("h.flv", "h.mp4", {**base, "acodec": "aac"}, "remux")[tc.build_convert_command("h.flv", "h.mp4", {**base, "acodec": "aac"}, "remux").index("-c:v") + 1] == "copy")
+c = tc.build_convert_command("a.wmv", "a.mp4", {**base, "acodec": "wmav2"}, "reencode", repair="audio")
+check("a repair goes on past broken packets and hands the AAC encoder 16 bit samples", "-max_error_rate" in c and "osf=s16" in c[c.index("-af") + 1])
+c = tc.build_convert_command("a.flv", "a.mp4", {**base, "acodec": "aac"}, "remux", repair="audio", sound="s.aac")
+check("sound read on its own is mapped from the second input", "s.aac" in c and "1:a:0" in c)
+apart_src = make("p.flv", "libx264", "aac", extra=("-preset", "ultrafast"))
+apart = tc._sound_apart(apart_src, os.path.join(TMP, "p.mp4"))
+check("an AAC track can be written to a file of its own, in full", bool(apart) and abs(tc.sound_seconds(apart, options=tc._drop_changed()) - 3.0) < 0.3)
 # failure: unreadable source, wrong length
 res = tc.convert(os.path.join(TMP, "missing.avi"), os.path.join(TMP, "x.mp4"), "reencode")
 check("an unreadable source fails cleanly, nothing left", not res["ok"] and not os.path.exists(os.path.join(TMP, "x.mp4")))
@@ -95,6 +102,8 @@ damage(src, "a:0", range(30, 100), junk=b"\x00" * 4000)  # most of the sound is 
 dst = tc.convert_output_path(src)
 res = tc.convert(src, dst, "reencode")
 check("sound that is largely gone is not repaired away, nothing left", not res["ok"] and "of sound can be read" in res["error"] and not os.path.exists(dst))
+res = tc.convert(src, dst, "reencode", accept_gaps=True)
+check("accepted gaps: converted, the holes are silence and the length stays", res["ok"] and res["repaired"] == "audio" and abs(tc.sound_seconds(dst) - 3.0) < 0.3)
 check("sound_seconds counts what can be decoded", abs(tc.sound_seconds(good_src) - 3.0) < 0.3 and tc.sound_seconds(src) < 2.0)
 
 print("\nALL OK" if not FAILS else f"\n{len(FAILS)} FAILED")

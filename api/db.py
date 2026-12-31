@@ -968,6 +968,8 @@ class Database:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(convert_candidate)").fetchall()}
         if cols and "repaired" not in cols:
             conn.execute("ALTER TABLE convert_candidate ADD COLUMN repaired TEXT")
+        if cols and "accept_gaps" not in cols:  # v0.324.0: the user takes a file whose sound has gaps
+            conn.execute("ALTER TABLE convert_candidate ADD COLUMN accept_gaps INTEGER")
 
     def _migrate_release_dismissed_prev(self, conn):
         """Adds `release.dismissed_prev_status` (v0.253.8) and a trigger that fills it: whatever sets a row to 'dismissed' (single Dismiss, bulk,

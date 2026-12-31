@@ -321,13 +321,15 @@ def convert_audio_bitrate(info):
     return CONVERT_AUDIO_UNKNOWN if not source else min(max(int(source), CONVERT_AUDIO_MIN), CONVERT_AUDIO_MAX)
 
 
-def build_convert_command(src, dst, info, mode, repair=None):
+def build_convert_command(src, dst, info, mode, repair=None, sound=None):
     """ffmpeg command line of a convert job. Same size as the source (nothing is scaled; odd sizes are made even), first video and first audio
     stream, no subtitles. 'reencode': x264 CRF %d with a ceiling of the source's own bit rate so a noisy old file cannot grow; 'remux': video copied.
     Audio: aac/mp3 copied, anything else (wma, mp2, ac3 ...) encoded to AAC at the source's own bit rate (48-128 kbit/s, see convert_audio_bitrate). `+faststart`: the browser can start playing at once.
     `repair` (v0.323.0, see convert()): 'audio' encodes the sound anew whatever its codec (gaps become silence, so it stays in step with the picture);
-    'video' does that and encodes the picture anew as well.""" % CONVERT_CRF
-    cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats", "-i", src, "-map", "0:v:0", "-map", "0:a:0?"]
+    'video' does that and encodes the picture anew as well. A repair goes on past any number of broken packets and turns the samples into 16 bit (a
+    broken WMA decodes to NaN, which the AAC encoder refuses). `sound`: the sound is taken from this file (see _sound_apart).""" % CONVERT_CRF
+    cmd = ["ffmpeg", "-y", "-v", "error", "-nostdin", "-progress", "pipe:1", "-nostats"] + (_REPAIR_INPUT if repair else []) + ["-i", src]
+    cmd += ([*_drop_changed(), "-i", sound] if sound else []) + ["-map", "0:v:0", "-map", "1:a:0" if sound else "0:a:0?"]
     if mode == "remux" and repair != "video":
         cmd += ["-c:v", "copy"]
     else:
@@ -337,7 +339,7 @@ def build_convert_command(src, dst, info, mode, repair=None):
     if not info.get("acodec") or (info["acodec"] in CONVERT_AUDIO_KEEP and not repair):
         cmd += ["-c:a", "copy"]
     else:
-        cmd += (["-af", "aresample=async=1"] if repair else []) + ["-c:a", "aac", "-b:a", str(convert_audio_bitrate(info))]
+        cmd += (["-af", "aresample=async=1:osf=s16"] if repair else []) + ["-c:a", "aac", "-b:a", str(convert_audio_bitrate(info))]
     cmd += ["-sn", "-map_metadata", "0", "-movflags", "+faststart", dst]
     return cmd
 
@@ -361,17 +363,49 @@ def verify_convert(dst, source_info):
     return f"the converted video is damaged ({bad})" if bad else None
 
 
-def sound_seconds(path, timeout_hours=2):
+_REPAIR_INPUT = ["-max_error_rate", "1"]  # ffmpeg gives up when too many packets are broken; a repair is checked afterwards anyway
+
+
+_drop_changed_args = None
+
+
+def _drop_changed():
+    """The input option "drop audio frames that claim another format than the first one": `-drop_changed` from ffmpeg 8 on, a decoder flag before."""
+    global _drop_changed_args
+    if _drop_changed_args is None:
+        try:
+            out = subprocess.run(["ffmpeg", "-v", "quiet", "-h", "full"], capture_output=True, text=True, timeout=60).stdout
+        except Exception:  # noqa: BLE001
+            out = ""
+        _drop_changed_args = ["-drop_changed", "1"] if re.search(r"^-drop_changed", out, re.M) else ["-flags", "+drop_changed"]
+    return _drop_changed_args
+
+
+def sound_seconds(path, timeout_hours=2, options=()):
     """How many seconds of sound ffmpeg can really decode from the first audio track: counted by samples, so holes are not counted (a header or the
     last timestamp would hide them). 0.0 when nothing can be read."""
     try:
-        res = subprocess.run(["ffmpeg", "-v", "quiet", "-nostdin", "-progress", "pipe:1", "-nostats", "-i", path, "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
+        res = subprocess.run(["ffmpeg", "-v", "quiet", "-nostdin", "-progress", "pipe:1", "-nostats", *_REPAIR_INPUT, *options, "-i", path, "-map", "0:a:0", "-af", "asetpts=N/SR/TB",
                               "-f", "null", "-"], capture_output=True, text=True, timeout=timeout_hours * 3600)
     except Exception:  # noqa: BLE001
         logger.exception("transcode: could not read the sound of %s", os.path.basename(path))
         return 0.0
     times = re.findall(r"^out_time_(?:us|ms)=(\d+)", res.stdout, re.M)
     return int(times[-1]) / 1_000_000 if times else 0.0
+
+
+def _sound_apart(src, dst):
+    """The AAC packets written to a file of their own (the caller removes it), None when that fails. With broken packets that change the channel
+    layout, ffmpeg cannot filter the track inside its container ("Error reinitializing filters"); from a file of its own, with those frames dropped, it
+    can (found 2026-12-31 on an FLV). It gives no more sound, so it only serves a conversion the user accepted with gaps."""
+    path = dst + ".srm-sound.aac"
+    try:
+        subprocess.run(["ffmpeg", "-y", "-v", "quiet", "-nostdin", "-i", src, "-map", "0:a:0", "-c", "copy", "-f", "adts", path], timeout=3600, check=True)
+        return path
+    except Exception:  # noqa: BLE001
+        logger.exception("transcode: could not take the sound of %s apart", os.path.basename(src))
+    _remove(path)
+    return None
 
 
 def sound_problem(path, info):
@@ -394,33 +428,52 @@ def _repair_steps(info, mode):
     return [None] + (["audio"] if info.get("acodec") else []) + (["video"] if mode == "remux" else [])
 
 
-def convert(src, dst, mode, progress=None, timeout_hours=12, info=None):
+def convert(src, dst, mode, progress=None, timeout_hours=12, info=None, accept_gaps=False):
     """Converts `src` to `dst` (see build_convert_command). Returns {"ok": True, "seconds", "info", "out", "repaired"} or {"ok": False, "error"}; never
     raises and removes a half-written or failed dst. Software only (x264): an old low-resolution file does not need a GPU.
     A result that fails on damage (v0.323.0; mostly a few broken MP3 frames copied along) is made again: sound encoded anew, then the picture too.
-    The check stays the same, and a repair is refused when the source's sound cannot be read in full. "repaired": None, 'audio' or 'video'."""
+    The check stays the same, and a repair is refused when the source's sound cannot be read in full. "repaired": None, 'audio' or 'video'.
+    `accept_gaps` (v0.324.0): the user takes the file although parts of its sound cannot be read; those parts are silent."""
     info = info or probe(src)
     if not info or not info.get("width") or not info.get("height"):
         return {"ok": False, "error": "the file cannot be read by ffprobe"}
     started = time.time()
     res = None
-    for repair in _repair_steps(info, mode):
-        if repair and info.get("acodec"):
+    steps = _repair_steps(info, mode)
+    if accept_gaps and info.get("acodec"):
+        steps = steps[1:]  # straight to the sound encoded anew: it fills the holes with silence, so picture and sound stay together
+    apart, looked = None, False
+    tries = []  # (repair, with the sound taken apart)
+    for repair in steps:
+        tries.append((repair, False))
+        if repair and accept_gaps and info.get("acodec") == "aac":
+            tries.append((repair, True))
+    for repair, own_file in tries:
+        if repair and info.get("acodec") and not accept_gaps and not looked:
+            looked = True
             missing = sound_problem(src, info)
             if missing:
                 res = f"not repaired: {missing} ({res[:200]})"
                 break
+        if own_file:
+            apart = apart or _sound_apart(src, dst)
+            if not apart:
+                continue
         with _encode_lock:
-            res = _run(build_convert_command(src, dst, info, mode, repair), info, progress, timeout_hours)
+            res = _run(build_convert_command(src, dst, info, mode, repair, apart if own_file else None), info, progress, timeout_hours)
         if res is None:
             res = verify_convert(dst, info)
-        if res is None and repair and info.get("acodec"):
+        if res is None and repair and info.get("acodec") and not accept_gaps:
             res = sound_problem(dst, info)
         if res is None:
+            if apart:
+                _remove(apart)
             return {"ok": True, "seconds": int(time.time() - started), "info": info, "out": probe(dst), "repaired": repair}
         _remove(dst)
         if any(m in res for m in _NOT_REPAIRABLE):
             break
         logger.info("transcode: convert of %s failed (%s)", os.path.basename(src), res)
+    if apart:
+        _remove(apart)
     _remove(dst)
     return {"ok": False, "error": res}

@@ -120,6 +120,12 @@ def convert_accept_length(body: dict):
     return {"queued": convert.accept_length(_db, body.get("items") or [])}
 
 
+@router.post("/accept-sound")
+def convert_accept_sound(body: dict):
+    """Body {"ids"}: files whose sound cannot be read in full are converted anyway, the gaps silent."""
+    return {"queued": convert.accept_sound(_db, body.get("ids") or [])}
+
+
 @router.post("/check-length")
 def convert_check_length(body: dict):
     """Body {"id"}: a row that failed on the length -- measures the source and queues the file again when the converted file had all it holds."""

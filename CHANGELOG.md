@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.324.0
+
+- Convert: a file whose sound cannot be read in full can be converted anyway ("Convert with gaps", per row and in the selection bar); those parts are silent. Such files appear under "Sound incomplete" after a Retry.
+- Convert repair copes with more kinds of damage (invalid samples from broken WMA, very many broken packets, changing channel layouts).
+
 ## 0.323.0
 
 - Convert repairs damaged files by itself: when the result does not pass the check, the sound is encoded anew, and if that is not enough the picture too. The check is unchanged, and nothing is repaired when the original's sound cannot be read in full. Repaired files are marked in the list. Retry the files that failed before. Needs the new sidecar, and a restarted encode worker if you use one.

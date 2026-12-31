@@ -4818,7 +4818,7 @@
     const fmtGb = (b) => (b ? (b >= 1e9 ? `${(b / 1e9).toFixed(2)} GB` : `${Math.round(b / 1e6)} MB`) : '?');
     const fmtMin = (sec) => (sec ? `${Math.round(sec / 60)} min` : '?');
     // Why a failed file failed (the sidecar's error_kind), for the filter of the "Failed" list.
-    const KINDS = [['length', 'Length differs'], ['broken', 'ffmpeg error / damaged'], ['invisible', 'Not visible to the worker'], ['other', 'Other']];
+    const KINDS = [['length', 'Length differs'], ['sound', 'Sound incomplete'], ['broken', 'ffmpeg error / damaged'], ['invisible', 'Not visible to the worker'], ['other', 'Other']];
     const kindSelect = el('select', { title: 'Why the conversion failed', hidden: true }, [el('option', { value: '', textContent: 'All errors' }),
       ...KINDS.map(([k, t]) => el('option', { value: k, textContent: t }))]);
     let firstLoad = true;
@@ -4890,6 +4890,9 @@
     // "Check length": for every file that failed on its length, one after the other, the sidecar counts what the source really holds. Where that
     // is what the converted file had, it is queued again with that length; the others stay failed, with the finding on the row.
     const LENGTH_QUESTION = 'Where the source really holds as much video as the converted file had, it is converted again and accepted with that length (the old file then goes to the recycle bin). The others stay failed.';
+    const GAPS_QUESTION = 'Parts of the sound cannot be read in the original. In the converted file they are silent, and the old file goes to the recycle bin.';
+    const acceptGaps = (targets, btn, what) => confirmInline(btn, `Convert ${what} anyway? ${GAPS_QUESTION}`,
+      () => bulkOp('convert_accept_sound', targets.map((c) => c.id), (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; }));
     async function checkLengths(targets) {
       let queued = 0; let kept = 0; const errors = [];
       for (let i = 0; i < targets.length; i += 1) {
@@ -4923,6 +4926,8 @@
         { label: (n) => `Check length & convert ${n}`, icon: 'faRuler', title: 'Check length & convert: for the files that failed on their length, measure the source',
           accepts: (c) => c.status === 'failed' && c.error_kind === 'length',
           run: (chosen, btn) => confirmInline(btn, `Measure ${chosen.length} source file(s)? ${LENGTH_QUESTION}`, () => checkLengths(chosen)) },
+        { label: (n) => `Convert ${n} with gaps`, icon: 'faVolumeXmark', title: 'Convert with gaps: for files whose sound cannot be read in full; those parts become silent',
+          accepts: (c) => c.status === 'failed' && c.error_kind === 'sound', run: (chosen, btn) => acceptGaps(chosen, btn, `${chosen.length} file(s)`) },
         { label: (n) => `Cancel ${n}`, icon: 'faStop', title: 'Cancel: take the files out of the queue (a running conversion is stopped)',
           accepts: (c) => ACTIVE.includes(c.status), run: (chosen) => bulkOp('convert_cancel', chosen.map((c) => c.id), (r) => `${r.cancelled} file(s) taken out of the queue`) },
         { label: (n) => `Restore ${n}`, icon: 'faRotateLeft', title: 'Restore: offer the dismissed files again', accepts: (c) => c.status === 'dismissed',
@@ -5054,6 +5059,10 @@
           actions.push(window.SRW.iconButton('button', 'faRuler', 'Check length', { className: 'srw-btn', title: 'Check length: measure how much video the source really holds',
             onClick: (e) => confirmInline(e.currentTarget, `Measure "${c.scene_title || c.file_path.split('/').pop()}"? ${LENGTH_QUESTION}`, () => checkLengths([c])) }));
         }
+        if (c.status === 'failed' && c.error_kind === 'sound') {
+          actions.push(window.SRW.iconButton('button', 'faVolumeXmark', 'Convert with gaps', { className: 'srw-btn', title: 'Convert with gaps: take the file although parts of its sound cannot be read; those parts become silent',
+            onClick: (e) => acceptGaps([c], e.currentTarget, `"${c.scene_title || c.file_path.split('/').pop()}"`) }));
+        }
         const word = c.status === 'failed' ? 'Retry' : 'Convert';
         actions.push(window.SRW.iconButton('button', c.status === 'failed' ? 'faRotateRight' : 'faRightLeft', word, { className: 'srw-btn srw-btn-primary', title: `${word}: queue this file for conversion`,
           onClick: (e) => confirmInline(e.currentTarget, `Convert "${c.scene_title || c.file_path.split('/').pop()}" (${modeLabel.toLowerCase()})? The scene stays and the old file goes to the recycle bin.`,
@@ -5074,7 +5083,8 @@
           el('div', { className: 'srw-hint', textContent: c.file_path }),
           el('div', { className: 'srw-chips' }, [...facts.map((t) => el('span', { className: 'srw-chip', textContent: t })),
             c.status === 'done' && c.repaired ? el('span', { className: 'srw-chip', textContent: c.repaired === 'video' ? 'sound + picture repaired' : 'sound repaired',
-              title: 'The original was damaged: it was encoded anew until the result passed the check. A click or a glitch may remain at the damaged places.' }) : null].filter(Boolean)),
+              title: 'The original was damaged: it was encoded anew until the result passed the check. A click or a glitch may remain at the damaged places.' }) : null,
+            c.status === 'done' && c.accept_gaps ? el('span', { className: 'srw-chip', textContent: 'sound has gaps', title: 'Parts of the sound could not be read in the original; they are silent.' }) : null].filter(Boolean)),
           note ? el('div', { className: c.status === 'failed' ? 'srw-review-warning' : 'srw-hint', textContent: note }) : null,
         ]),
         el('div', { className: 'srw-rr-actions' }, [window.SRW.buildStashLink('scene', c.scene_id, 'Play in Stash'), ...actions]),

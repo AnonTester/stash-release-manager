@@ -117,11 +117,13 @@ REPAIRED_TEXT = {"audio": ", sound repaired", "video": ", sound and picture repa
 
 
 def error_kind(error):
-    """Why a row failed, for the filter of the Failed list: 'length' (the result is not as long as the header promises), 'invisible' (the
-    worker doesn't see the file), 'broken' (ffmpeg failed or the result doesn't decode), 'other'."""
+    """Why a row failed, for the filter of the Failed list: 'length' (the result is not as long as the header promises), 'sound' (the
+    source's sound cannot be read in full), 'invisible' (the worker doesn't see the file), 'broken' (ffmpeg failed or the result doesn't decode), 'other'."""
     text = error or ""
     if _LENGTH_ERROR.search(text):
         return "length"
+    if "not repaired: " in text:  # parts of the source's sound cannot be read: the user may take it with gaps
+        return "sound"
     if "is not visible on this machine" in text:
         return "invisible"
     if any(m in text for m in ("is damaged", "Invalid data found", "Nothing was written into output file", "Error at MB", "Terminating thread",
@@ -210,6 +212,16 @@ def accept_length(db, items):
     return n
 
 
+def accept_sound(db, ids):
+    """The user takes files whose sound cannot be read in full (the gaps become silence): queued again. Returns the number queued."""
+    n = 0
+    with db.connect() as conn:
+        for i in ids:
+            n += conn.execute("UPDATE convert_candidate SET accept_gaps = 1, status = 'queued', error = NULL, queued_at = datetime('now'), percentage = NULL, "
+                              "speed_x = NULL, seconds_left = NULL WHERE id = ? AND status = 'failed'", (int(i),)).rowcount
+    return n
+
+
 def cancel(db, ids):
     """Queued and running rows go back to 'wanted' (a running worker is told to stop with its next progress report)."""
     n = 0
@@ -247,7 +259,7 @@ def claim_next(db, worker, to_local, auto=False):
     source = to_local(row["file_path"])
     return {"kind": "convert", "job_id": row["id"], "provider": "convert", "stash_id": str(row["id"]), "mode": row["mode"], "source": source,
             "dest": to_local(_written_path(row["file_path"])), "title": row["scene_title"],
-            "accept_duration": row["accept_duration"]}
+            "accept_duration": row["accept_duration"], "accept_gaps": bool(row["accept_gaps"])}
 
 
 def progress(db, job_id, worker, percentage, speed_x, seconds_left):
@@ -304,7 +316,8 @@ def run_local(db, to_local, finish, encode=None, probe=None):
             info = (probe or transcode.probe)(src)
             if info and job.get("accept_duration"):  # a cut-off source, see accept_length()
                 info["duration"] = float(job["accept_duration"])
-            res = (encode or transcode.convert)(src, dst, job["mode"], progress=on_progress, info=info)
+            gaps = {"accept_gaps": True} if job.get("accept_gaps") else {}
+            res = (encode or transcode.convert)(src, dst, job["mode"], progress=on_progress, info=info, **gaps)
     except Exception as e:  # noqa: BLE001 -- never leave a half-written file or a row stuck on 'running'
         logger.exception("convert: converting %s failed", src)
         transcode._remove(dst)
@@ -421,7 +434,7 @@ def replace(db, stash_client, to_local, recycle, row):
         clear_phase(row_id)
         _set(db, row_id, status="done", new_path=final, size_after=size_after, error=None, worker=None, finished_at=time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()))
         history.add("info", "history", "convert",
-                    f"Converted to H.264 + AAC ({row['mode']}{REPAIRED_TEXT.get(row.get('repaired'), '')}): {os.path.basename(old)} -> {os.path.basename(final)} "
+                    f"Converted to H.264 + AAC ({row['mode']}{REPAIRED_TEXT.get(row.get('repaired'), '')}{', sound with gaps' if row.get('accept_gaps') else ''}): {os.path.basename(old)} -> {os.path.basename(final)} "
                     f"({(row.get('size') or 0) / 1e6:.0f} MB -> {(size_after or 0) / 1e6:.0f} MB); the old file is in the recycle bin",
                     scene_id=scene_id, scene_title=row.get("scene_title"), details={"old": old, "new": final, "mode": row["mode"]})
 

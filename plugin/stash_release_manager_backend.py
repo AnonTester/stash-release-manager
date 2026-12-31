@@ -664,6 +664,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, "/maintenance/convert/refresh", {}, timeout=300)
     elif mode == "convert_check_length":
         result = _post(sidecar_url, "/maintenance/convert/check-length", {"id": args.get("id")}, timeout=900)
+    elif mode == "convert_accept_sound":
+        result = _post(sidecar_url, "/maintenance/convert/accept-sound", {"ids": args.get("ids") or []})
     elif mode in ("convert_queue", "convert_cancel", "convert_dismiss"):
         body = {"ids": args.get("ids") or []}
         if mode == "convert_dismiss":
