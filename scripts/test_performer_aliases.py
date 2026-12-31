@@ -39,5 +39,20 @@ check("'all performers named' (the review rule) counts the performers' own names
 check("the aliases' words are 'known' words: a release naming just them has no foreign words",
       ix._foreign_words(TITLE, with_alias, REL) == [] and ix._foreign_words(TITLE, plain, REL) != [])
 
+# short and one-word credits (v0.325.3): any "as" counts, but only as whole words
+lexi = {"as": "Lexi", "performer": {"name": "Xenia Blondi", "aliases": ["Lexi", "Nik"]}}
+short = ix.alias_variants(lexi)
+check("a one-word 'as' credit is kept (as a short one), a short alias is not", [str(a) for a in short] == ["Lexi"] and isinstance(short[0], ix.ShortCredit))
+cast = ["Xenia Blondi", *short]
+check("it counts as a whole word", ix._candidate_plausible(TITLE, DATE, cast, "Hunt4K.26.10.15.Lexi.XXX.1080p-GRP"))
+check("never inside another word", not ix._candidate_plausible(TITLE, DATE, cast, "Hunt4K.26.10.15.Alexis.Fawx.XXX.1080p-GRP"))
+angie = ix.alias_variants({"as": "Angie C", "performer": {"name": "Angie Moon", "aliases": []}})[0]
+check("a short two-part credit matches split and joined, not as a part of a longer name",
+      all(ix._performer_name_in(angie, t) for t in ("a.Angie.C.XXX", "a.AngieC.XXX")) and not ix._performer_name_in(angie, "a.Angie.Cole.XXX"))
+q = ix._build_queries(TITLE, cast, "Hunt 4K", DATE)
+check("a single short word is only asked for together with the studio", "Hunt4K Lexi" in q and "Lexi" not in q)
+check("a one-word credit does not take that word out of the scene title",
+      ix._title_plausible("Angel", "Some.Angel.XXX", ix.alias_variants({"as": "Angel", "performer": {"name": "Jo Doe", "aliases": []}})))
+
 print("\nALL OK" if not FAILS else f"\n{len(FAILS)} FAILED: {FAILS}")
 sys.exit(1 if FAILS else 0)

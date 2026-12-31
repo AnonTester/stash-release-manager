@@ -182,6 +182,11 @@ class CreditName(AliasName):
     other aliases only count when judging a result."""
 
 
+class ShortCredit(CreditName):
+    """A credit that is one word or very short ("Lexi", "Angie C"), v0.325.3: it counts only as whole words of a release name (never inside another
+    word: "Alexis"), and a single word is asked for together with the studio."""
+
+
 def scene_performer_names(detail):
     """The names of a provider scene's cast for the search: women first, men marked (v0.265.1: the queries name the women -- release names do), each
     with its "as" credit and full-name aliases."""
@@ -222,17 +227,25 @@ def primary_names(performer_names):
 
 
 def alias_variants(performer):
-    """The extra names of one StashDB scene performer entry ({"as", "performer": {"name", "aliases"}}): the "as" credit and the aliases that are full
-    names (a space, 7+ characters -- a short single word like "Lexi" would match inside "Alexis")."""
+    """The extra names of one StashDB scene performer entry ({"as", "performer": {"name", "aliases"}}): the "as" credit (any length, a short one as
+    ShortCredit) and the aliases that are full names (a space, 7+ characters -- a short alias of the many a performer has would match too much)."""
     name = (performer.get("performer") or {}).get("name") or ""
-    extras = [performer.get("as")] + list((performer.get("performer") or {}).get("aliases") or [])
+    credit = (performer.get("as") or "").strip()
     out, seen = [], {re.sub(r"[^a-z0-9]+", "", name.lower())}
-    for alt in extras:
+    for alt in [credit] + list((performer.get("performer") or {}).get("aliases") or []):
         alt = (alt or "").strip()
         key = re.sub(r"[^a-z0-9]+", "", alt.lower())
-        if " " in alt and len(alt) >= 7 and key and key not in seen:
-            seen.add(key)
-            out.append((CreditName if alt == (performer.get("as") or "").strip() else AliasName)(alt, name))
+        full = " " in alt and len(alt) >= 7
+        if not key or key in seen:
+            continue
+        if credit and alt == credit and (full or len(key) >= 3):
+            whole = full and all(len(w) > 1 for w in alt.split())  # "Angie C" would sit inside "Angie Cole"
+            out.append((CreditName if whole else ShortCredit)(alt, name))
+        elif full:
+            out.append(AliasName(alt, name))
+        else:
+            continue
+        seen.add(key)
     return out
 
 
@@ -261,13 +274,17 @@ def _performer_plausible(performer_names, candidate_title):
     naming only one of several credited performers is common)."""
     if not performer_names:
         return False
-    candidate_compact = re.sub(r"[^a-z0-9]+", "", (candidate_title or "").lower())
-    return any(_performer_name_in(name, candidate_compact) for name in performer_names)
+    return any(_performer_name_in(name, candidate_title) for name in performer_names)
 
 
-def _performer_name_in(name, candidate_compact):
+def _performer_name_in(name, candidate_title):
+    """True when the release name carries this performer name: anywhere in the name with the separators taken out ("Di.Giacomo" = "DiGiacomo"),
+    a short credit only as whole words."""
     compact_name = re.sub(r"[^a-z0-9]+", "", (name or "").lower())
-    return len(compact_name) > 3 and compact_name in candidate_compact
+    words = re.sub(r"[^a-z0-9]+", " ", (candidate_title or "").lower()).split()
+    if isinstance(name, ShortCredit):
+        return any("".join(words[i:j]) == compact_name for i in range(len(words)) for j in range(i + 1, min(i + 4, len(words) + 1)))
+    return len(compact_name) > 3 and compact_name in "".join(words)
 
 
 def _all_performers_plausible(performer_names, candidate_title):
@@ -290,8 +307,7 @@ def _all_performers_plausible(performer_names, candidate_title):
     primaries = primary_names(performer_names)
     if not primaries:
         return False
-    candidate_compact = re.sub(r"[^a-z0-9]+", "", (candidate_title or "").lower())
-    return all(_performer_name_in(name, candidate_compact) for name in primaries)
+    return all(_performer_name_in(name, candidate_title) for name in primaries)
 
 
 def _names_distinguishing_performer(scene_title, performer_names, candidate_title):
@@ -301,8 +317,7 @@ def _names_distinguishing_performer(scene_title, performer_names, candidate_titl
     [Host Name, Performer B] the generic "Host.Name.Some.Series.
     ...#.7.Scene.4.1080p" outranked "Some.Series.With.Host.#1_3.Performer B" on resolution alone; "Host" says nothing there, "Performer B" does)."""
     title_words = set(_significant_words(scene_title))
-    candidate_compact = re.sub(r"[^a-z0-9]+", "", (candidate_title or "").lower())
-    return any(_performer_name_in(name, candidate_compact) for name in performer_names or []
+    return any(_performer_name_in(name, candidate_title) for name in performer_names or []
                if not set(_significant_words(name)) & title_words)
 
 
@@ -335,7 +350,8 @@ def _title_plausible(scene_title, candidate_title, performer_names=None):
         return True
     performer_words = set()
     for name in performer_names or []:
-        performer_words.update(_significant_words(name))
+        if not isinstance(name, ShortCredit):  # a one-word credit ("Angel") must not take that word out of the scene title
+            performer_words.update(_significant_words(name))
     words = [w for w in words if w not in performer_words]
     if not words:
         return False
@@ -1712,6 +1728,15 @@ def _viable_lead(releases, scene_title, scene_date, performer_names, rejected_ti
                for r in releases)
 
 
+def _credit_query(words, short, studio_name):
+    """A query with credited names; a single short word alone would bring far too much, so the studio goes with it (no studio: no query)."""
+    query = " ".join(str(w) for w in words)
+    if query in short and " " not in query:
+        studio = re.sub(r"[^A-Za-z0-9]", "", studio_name or "")
+        return f"{studio} {query}" if studio else ""
+    return query
+
+
 def _build_queries(scene_title, performer_names, studio_name, scene_date, parent_names=(), site_names=(), learned_names=(), regulars=()):
     """Staged queries for a sidecar-side search (2026-09-25, user
     report: an I Love POV scene "Exes and Oral" got "no indexer results"
@@ -1750,7 +1775,7 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
         queries.append(" ".join(names[:2]))
         # v0.325.1: the same with the names this scene credits them with
         credits = {n.of: str(n) for n in performer_names or [] if isinstance(n, CreditName)}
-        queries.append(" ".join(credits.get(n, n) for n in names[:2]))
+        queries.append(_credit_query([credits.get(n, n) for n in names[:2]], {str(n) for n in performer_names if isinstance(n, ShortCredit)}, studio_name))
         for brand in site_names or ():
             queries.append(f"{brand} {names[0]}")
     # The studio's name as release names write it (v0.217.1): "Some Studio: The Series" is released as "SomeStudio.26.10.16...", so the part before
@@ -1782,12 +1807,12 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
     women = [n for n in names if not isinstance(n, MaleName)]
     for name in (women or names)[:2]:
         queries.append(str(name))
-        credit = next((str(n) for n in performer_names or [] if isinstance(n, CreditName) and n.of == name), None)
+        credit = next((n for n in performer_names or [] if isinstance(n, CreditName) and n.of == name), None)
         if credit:
-            queries.append(credit)
+            queries.append(_credit_query([str(credit)], {str(credit)} if isinstance(credit, ShortCredit) else set(), studio_name))
     seen, unique = set(), []
     for q in queries:
-        if q.lower() not in seen:
+        if q and q.lower() not in seen:
             seen.add(q.lower())
             unique.append(q)
     return unique
