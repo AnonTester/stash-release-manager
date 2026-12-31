@@ -2020,6 +2020,32 @@
     const first = pick('A studio');
     const second = pick('The studio that sells the same videos');
     let view = null;
+    let studios = '';
+    let proof = '';
+    let barSig = '';
+    let pageRows = [];
+    const PROOF = { fingerprint: 'same fingerprint and length', 'title and performers': 'same title and performers' };
+    const pairOf = (m) => `${m.studio || '?'} ← ${m.via || '?'}`;
+    const listed = () => data.matches.filter((m) => (!studios || pairOf(m) === studios) && (!proof || m.how === proof));
+    const ticked = new Map();
+    const selection = {
+      has: (k) => ticked.has(k), add: (k, item) => ticked.set(k, item), delete: (k) => ticked.delete(k), clear: () => ticked.clear(),
+      items: () => [...ticked.values()], get size() { return ticked.size; },
+    };
+    const bulk = window.SRW.buildBulkDismissBar({
+      noDismiss: true, selection, keyOf: (m) => String(m.scene_id), pick: (m) => m, noun: 'entries',
+      getPage: () => pageRows, getTotal: () => listed().length, loadAll: async () => listed(),
+      onDone: () => {}, redraw: () => view.reload(),
+      extraActions: [{ label: (n) => `Not the same ${n}`, icon: 'faBan', title: 'Not the same video: count the ticked entries as missing again',
+        run: (chosen, btn) => confirmInline(btn, `Count ${chosen.length} entr(ies) as missing again?`, async () => {
+          for (let i = 0; i < chosen.length; i += 1) {
+            window.SRW.setBusy(status, ` ${i + 1} / ${chosen.length}…`);
+            if (!await send('coupling_refuse', { scene_id: chosen[i].scene_id })) break;
+          }
+          ticked.clear();
+          await load();
+        }) }],
+    });
 
     async function send(mode, args) {
       const r = await window.SRW.runOp(mode, args);
@@ -2043,7 +2069,11 @@
       const c = data.check || {};
       if (c.running) window.SRW.setBusy(status, ` checking: ${c.done} / ${c.total || '?'} scenes…`);
       else status.textContent = c.error ? ` error: ${c.error}` : data.checked_at ? ` ${data.matches.length} entr(ies) found, checked ${data.checked_at} UTC` : ' not checked yet';
-      view.reload();
+      const left = new Set(data.matches.map((m) => String(m.scene_id)));
+      [...ticked.keys()].forEach((k) => { if (!left.has(k)) ticked.delete(k); });
+      // the studio choices are part of the bar: built again only when they changed
+      const sig = [...new Set(data.matches.map(pairOf))].sort().join('|');
+      if (sig !== barSig) { barSig = sig; view.setFilter({}); } else view.reload();
     }
     async function load() {
       const r = await window.SRW.runOp('coupling_overview');
@@ -2054,17 +2084,38 @@
       if (r.check && r.check.running) window.setTimeout(load, 3000);
     }
     const row = (m) => window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [
+      bulk.checkbox(m),
       el('a', { className: 'srw-release-title', href: window.SRW.sceneUrl('stashdb', m.scene_id), target: '_blank', rel: 'noopener noreferrer', title: 'Open the entry at StashDB (new tab)', textContent: m.title || m.scene_id }),
       el('span', { className: 'srw-release-date', textContent: `listed at ${m.studio || '?'} · in your library under ${m.via || '?'}` }),
-      el('span', { className: 'srw-release-date', textContent: m.how === 'fingerprint' ? 'same fingerprint and length' : 'same title and performers' }),
+      el('span', { className: 'srw-release-date', textContent: PROOF[m.how] || m.how }),
       window.SRW.buildStashLink('scene', m.local_id, 'Play in Stash'),
       window.SRW.iconButton('button', 'faBan', 'Not the same', { className: 'srw-btn srw-btn-sm', title: 'Not the same video: count it as missing again and do not match it any more',
         onClick: (e) => confirmInline(e.currentTarget, `Count "${m.title || m.scene_id}" as missing again?`, async () => { if (await send('coupling_refuse', { scene_id: m.scene_id })) await load(); }) }),
     ]), {});
     view = window.SRW.buildFilteredPagedList({
-      filters: ['search'], perPage: 25, showFilterBarFrom: 0, emptyText: 'Nothing found yet.',
-      fetchPage: window.SRW.localPageFetcher(() => data.matches, { text: (m) => `${m.title || ''} ${m.studio || ''} ${m.via || ''}` }),
-      renderItems: (items) => el('ul', { className: 'srw-release-list' }, items.map(row)),
+      filters: ['search'], perPage: 25, showFilterBarFrom: 0, emptyText: 'Nothing found yet.', bulkBar: bulk.node,
+      extraFilters: {
+        label: 'Studios / proof',
+        nodes: (apply) => {
+          const count = new Map();
+          data.matches.forEach((m) => count.set(pairOf(m), (count.get(pairOf(m)) || 0) + 1));
+          const pairSelect = el('select', { title: 'Listed at ← in your library under', onChange: (e) => { studios = e.target.value; ticked.clear(); apply(); } },
+            [el('option', { value: '', textContent: 'all studios' }), ...[...count.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => el('option', { value: k, textContent: `${k} (${n})` }))]);
+          pairSelect.value = studios;
+          const proofSelect = el('select', { title: 'How the entry was matched', onChange: (e) => { proof = e.target.value; ticked.clear(); apply(); } },
+            [el('option', { value: '', textContent: 'any proof' }), ...Object.entries(PROOF).map(([k, t]) => el('option', { value: k, textContent: `${t} (${data.matches.filter((m) => m.how === k).length})` }))]);
+          proofSelect.value = proof;
+          return [pairSelect, proofSelect];
+        },
+        describe: (add) => {
+          if (studios) add(studios, () => { studios = ''; ticked.clear(); });
+          if (proof) add(PROOF[proof], () => { proof = ''; ticked.clear(); });
+        },
+        clear: () => { studios = ''; proof = ''; ticked.clear(); },
+      },
+      onTotal: (n) => { if (!n) pageRows = []; bulk.update(); },
+      fetchPage: window.SRW.localPageFetcher(listed, { text: (m) => `${m.title || ''} ${m.studio || ''} ${m.via || ''}` }),
+      renderItems: (items) => { pageRows = items; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list' }, items.map(row)); },
     });
     const coupleBtn = window.SRW.iconButton('button', 'faLink', 'Couple', { title: 'Couple the two studios', onClick: async () => {
       if (!first.value || !second.value) { notify('Coupled studios', 'Pick two studios.', 'info'); return; }
@@ -4736,11 +4787,18 @@
     const SORTS = [['title', 'Title', (c) => (c.scene_title || '').toLowerCase(), true], ['size', 'File size', (c) => c.size || 0, false],
       ['length', 'Length', (c) => c.duration || 0, false], ['format', 'Format', (c) => `${c.container}/${c.video_codec}`, true]];
     const sortSelect = el('select', { title: 'Sort the list' }, SORTS.map(([k, t]) => el('option', { value: k, textContent: `Sort: ${t}` })));
-    const sortDir = el('button', { type: 'button', className: 'srw-btn', title: 'Reverse the order', textContent: '↑',
-      onClick: () => { reversed = !reversed; sortDir.textContent = reversed ? '↓' : '↑'; view.reset(); } });
+    const sortDir = window.SRW.iconButton('button', 'faArrowUp', 'Reverse the order', { className: 'srw-btn',
+      onClick: () => { reversed = !reversed; sortDir.replaceChildren(window.SRW.icon(reversed ? 'faArrowDown' : 'faArrowUp')); selected.clear(); view.setFilter({}); } });
     let reversed = false;
     // After a file is queued the list shows "Queued / running", where the row with its status and remaining time is (it left "To convert").
-    const showActive = () => { stateSelect.value = 'active'; selected.clear(); syncBulkButtons(); if (view) view.reset(); };
+    const showActive = () => { stateSelect.value = 'active'; showState(); };
+    // the filter bar is built again on a change of its choices: chips and counts
+    async function showState() {
+      if (stateSelect.value === 'done' || stateSelect.value === 'dismissed') await loadHistory(stateSelect.value);
+      selected.clear();
+      kindSelect.hidden = stateSelect.value !== 'failed';
+      if (view) view.setFilter({});
+    }
     const stateOf = (c) => (c.status === 'failed' ? 'failed' : ACTIVE.includes(c.status) ? 'active' : c.status === 'done' ? 'done' : c.status === 'dismissed' ? 'dismissed' : 'open');
     const pool = () => {
       const st = stateSelect.value;
@@ -4754,23 +4812,19 @@
       return pool().sort((a, b) => { const x = def[2](a); const y = def[2](b); const d = typeof x === 'string' ? x.localeCompare(y) : x - y; return asc ? d : -d; });
     };
 
-    // ---- selection ----
+    // ---- selection (the shared bar; the ids are kept, the rows are looked up fresh: a status changes while a file is converted) ----
     const selected = new Set();
-    let pageIds = [];
-    const selCount = el('span', { className: 'srw-bulk-count' });
-    const bulk = el('div', { className: 'srw-bulk-bar', hidden: true });
-    const pageBox = el('input', { type: 'checkbox', title: 'Select / unselect everything on this page' });
-    pageBox.addEventListener('change', () => { pageIds.forEach((id) => (pageBox.checked ? selected.add(id) : selected.delete(id))); syncSelection(); view.reload(); });
-    const allLink = el('a', { href: '#', className: 'srw-bulk-all', onClick: (e) => { e.preventDefault(); sorted().forEach((c) => selected.add(c.id)); syncSelection(); view.reload(); } });
-    function syncSelection() {
-      selCount.textContent = `${selected.size} selected`;
-      const matching = sorted();
-      allLink.textContent = selected.size < matching.length ? `Select all ${matching.length} matching` : '';
-      bulk.hidden = selected.size === 0;
-      lengthBtn.hidden = !selectedRows().some((c) => c.status === 'failed' && c.error_kind === 'length');
-      pageBox.checked = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
+    let pageRows = [];
+    let bulkSig = null;
+    const selection = {
+      has: (k) => selected.has(k), add: (k) => selected.add(k), delete: (k) => selected.delete(k), clear: () => selected.clear(),
+      items: () => pool().filter((c) => selected.has(c.id)), get size() { return selected.size; },
+    };
+    // built again only when something it shows changed: the list is read every few seconds and an open selection menu would close each time
+    function syncBulk() {
+      const sig = JSON.stringify([stateSelect.value, pageRows.map((c) => [c.id, c.status]), [...selected], pool().length]);
+      if (sig !== bulkSig) { bulkSig = sig; bulk.update(); }
     }
-    const selectedRows = () => pool().filter((c) => selected.has(c.id));
     async function bulkOp(op, ids, done) {
       const r = await window.SRW.runOp(op, { ids });
       if (r.error) { notify('Convert', r.error, 'error'); return null; }
@@ -4785,10 +4839,6 @@
       const time = onSidecar ? '' : ` (roughly ${minutes < 90 ? `${minutes} min` : `${(minutes / 60).toFixed(1)} h`} of encoding at 4x)`; // how fast a sidecar is, nobody knows
       return `${cs.length} file(s), ${re.length} to re-encode${time}, ${cs.length - re.length} to repack`;
     };
-    const convertBtn = el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Convert', title: 'Queue the selected files; they are converted one after the other',
-      onClick: (e) => confirmInline(e.currentTarget,
-        `Convert ${estimate(selectedRows())}? The scene stays, the converted file joins it and the old file goes to the recycle bin.${onSidecar ? ' This sidecar converts them; a long list keeps it busy for a long time.' : ' Needs an encode worker.'}`,
-        () => bulkOp('convert_queue', [...selected], (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; })) });
     // "Check length": for every file that failed on its length, one after the other, the sidecar counts what the source really holds. Where that
     // is what the converted file had, it is queued again with that length; the others stay failed, with the finding on the row.
     const LENGTH_QUESTION = 'Where the source really holds as much video as the converted file had, it is converted again and accepted with that length (the old file then goes to the recycle bin). The others stay failed.';
@@ -4807,33 +4857,34 @@
       notify('Convert', `${queued} file(s) queued again, ${kept} not accepted${errors.length ? `, ${errors.length} could not be checked (${errors[0]})` : ''}.`,
         errors.length ? 'error' : 'success');
     }
-    const lengthBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Check length & convert', title: 'For the selected files that failed on their length: measure the source',
-      onClick: (e) => {
-        const targets = selectedRows().filter((c) => c.status === 'failed' && c.error_kind === 'length');
-        confirmInline(e.currentTarget, `Measure ${targets.length} source file(s)? ${LENGTH_QUESTION}`, () => checkLengths(targets));
-      } });
-    const cancelBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Cancel', title: 'Take the selected queued / running files out of the queue (a running conversion is stopped)',
-      onClick: () => bulkOp('convert_cancel', [...selected], (r) => `${r.cancelled} file(s) taken out of the queue`) });
-    const dismissBtn = el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit', textContent: 'Dismiss', title: 'Keep these files as they are; they leave the list',
-      onClick: (e) => confirmInline(e.currentTarget, `Dismiss ${selected.size} file(s)? They stay as they are and are not offered again (restore them under Dismissed).`,
-        () => bulkOp('convert_dismiss', [...selected], (r) => `${r.changed} file(s) dismissed`)) });
-    const restoreBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Restore', title: 'Offer the selected dismissed files again',
-      onClick: async () => { const r = await window.SRW.runOp('convert_dismiss', { ids: [...selected], restore: true }); if (r.error) { notify('Convert', r.error, 'error'); return; } selected.clear(); load(); } });
-    const clearBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Clear selection', onClick: () => { selected.clear(); syncSelection(); view.reload(); } });
-    bulk.append(selCount, allLink, convertBtn, lengthBtn, cancelBtn, dismissBtn, restoreBtn, clearBtn);
-    function syncBulkButtons() {
-      const st = stateSelect.value;
-      convertBtn.hidden = !(st === 'open' || st === 'failed');
-      convertBtn.textContent = st === 'failed' ? 'Retry' : 'Convert';
-      kindSelect.hidden = st !== 'failed';
-      cancelBtn.hidden = st !== 'active';
-      dismissBtn.hidden = !(st === 'open' || st === 'failed');
-      restoreBtn.hidden = st !== 'dismissed';
-    }
+    // The actions of the selection bar: each one for the selected files it fits.
+    const queueRun = (chosen, btn) => confirmInline(btn,
+      `Convert ${estimate(chosen)}? The scene stays, the converted file joins it and the old file goes to the recycle bin.${onSidecar ? ' This sidecar converts them; a long list keeps it busy for a long time.' : ' Needs an encode worker.'}`,
+      () => bulkOp('convert_queue', chosen.map((c) => c.id), (r) => { showActive(); return `${r.queued} file(s) queued -- progress under “Queued / running”`; }));
+    const bulk = window.SRW.buildBulkDismissBar({
+      selection, keyOf: (c) => c.id, pick: (c) => c, noun: 'file(s)',
+      getPage: () => pageRows, getTotal: () => sorted().length, loadAll: async () => sorted(),
+      redraw: () => view.reload(), onDone: () => load(),
+      dismissAccepts: (c) => c.status === 'wanted' || c.status === 'failed',
+      dismissChunk: async (chunk) => { const r = await window.SRW.runOp('convert_dismiss', { ids: chunk.map((c) => c.id) }); return r.error ? r : { previous: chunk }; },
+      undo: (done) => window.SRW.runOp('convert_dismiss', { ids: done.map((c) => c.id), restore: true }),
+      extraActions: [
+        { label: (n) => `Convert ${n}`, icon: 'faRightLeft', primary: true, title: 'Convert: queue the selected files; they are converted one after the other',
+          accepts: (c) => c.status === 'wanted', run: queueRun },
+        { label: (n) => `Retry ${n}`, icon: 'faRotateRight', primary: true, title: 'Retry: queue the failed files again', accepts: (c) => c.status === 'failed', run: queueRun },
+        { label: (n) => `Check length & convert ${n}`, icon: 'faRuler', title: 'Check length & convert: for the files that failed on their length, measure the source',
+          accepts: (c) => c.status === 'failed' && c.error_kind === 'length',
+          run: (chosen, btn) => confirmInline(btn, `Measure ${chosen.length} source file(s)? ${LENGTH_QUESTION}`, () => checkLengths(chosen)) },
+        { label: (n) => `Cancel ${n}`, icon: 'faStop', title: 'Cancel: take the files out of the queue (a running conversion is stopped)',
+          accepts: (c) => ACTIVE.includes(c.status), run: (chosen) => bulkOp('convert_cancel', chosen.map((c) => c.id), (r) => `${r.cancelled} file(s) taken out of the queue`) },
+        { label: (n) => `Restore ${n}`, icon: 'faRotateLeft', title: 'Restore: offer the dismissed files again', accepts: (c) => c.status === 'dismissed',
+          run: async (chosen) => { const r = await window.SRW.runOp('convert_dismiss', { ids: chosen.map((c) => c.id), restore: true }); if (r.error) { notify('Convert', r.error, 'error'); return; } selected.clear(); load(); } },
+      ],
+    });
 
     // ---- the data ----
-    const refreshBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Find candidates',
-      title: 'Reads every file from Stash and lists those that no browser plays directly (nothing is changed). Files already in Upgrade wanted are left out.',
+    const refreshBtn = window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Find candidates', { className: 'srw-btn',
+      title: 'Find candidates: reads every file from Stash and lists those that no browser plays directly (nothing is changed). Files already in Upgrade wanted are left out.',
       onClick: async () => {
         refreshBtn.disabled = true; window.SRW.setBusy(status, 'reading Stash…');
         const r = await window.SRW.runOp('convert_refresh');
@@ -4863,7 +4914,7 @@
         ...(checking.length > 3 ? [`and ${checking.length - 3} more finishing`] : []),
       ];
       activeLine.append(`Converting now (${running.length} running${checking.length ? `, ${checking.length} finishing` : ''}${queued.length ? `, ${queued.length} waiting` : ''}): ${parts.join(' · ') || (onSidecar ? 'waiting for the encoder' : 'waiting for an encode worker')} `,
-        el('a', { href: '#', textContent: 'show', onClick: (e) => { e.preventDefault(); stateSelect.value = 'active'; selected.clear(); syncBulkButtons(); view.reset(); } }));
+        el('a', { href: '#', textContent: 'show', onClick: (e) => { e.preventDefault(); showActive(); } }));
     }
     async function load() {
       const r = await window.SRW.runOp('convert_list');
@@ -4899,24 +4950,33 @@
       if (firstLoad && stateSelect.value === 'open' && !rows.some((c) => stateOf(c) === 'open') && rows.some((c) => c.status === 'failed')) stateSelect.value = 'failed';
       firstLoad = false;
       for (const id of [...selected]) if (!rows.concat(history.done, history.dismissed).some((c) => c.id === id)) selected.delete(id);
+      kindSelect.hidden = stateSelect.value !== 'failed';
       if (!view) {
         view = window.SRW.buildFilteredPagedList({
-          filters: ['search'], perPage: 30, showFilterBarFrom: 10,
+          filters: ['search'], perPage: 30, showFilterBarFrom: 0, bulkBar: bulk.node,
+          extraFilters: {
+            label: 'Status / kind / sort',
+            nodes: () => [stateSelect, kindSelect, modeSelect, sortSelect, sortDir],
+            describe: (add) => {
+              if (stateSelect.value !== 'open') add(STATES.find((x) => x[0] === stateSelect.value)[1], () => { stateSelect.value = 'open'; showState(); });
+              if (stateSelect.value === 'failed' && kindSelect.value) add(KINDS.find((x) => x[0] === kindSelect.value)[1], () => { kindSelect.value = ''; selected.clear(); });
+              if (modeSelect.value) add(MODE_TEXT[modeSelect.value][0], () => { modeSelect.value = ''; selected.clear(); });
+            },
+            clear: () => { modeSelect.value = ''; kindSelect.value = ''; selected.clear(); if (stateSelect.value !== 'open') { stateSelect.value = 'open'; showState(); } },
+          },
+          onTotal: (n) => { if (!n) pageRows = []; syncBulk(); },
           emptyText: 'Nothing here (click "Find candidates" to read the library).',
           fetchPage: window.SRW.localPageFetcher(() => sorted(), { text: (c) => `${c.scene_title} ${c.file_path}` }),
           reuseRows: true, rowSig: (c) => (selected.has(c.id) ? '1' : '0'),
-          renderItems: (items) => { pageIds = items.map((c) => c.id); syncSelection();
-            return el('ul', { className: 'srw-release-list srw-upgrade-list' }, [el('li', { className: 'srw-upgrade-selectall' }, [el('label', {}, [pageBox, ' select this page'])]), ...items.map(buildRow)]); },
+          renderItems: (items) => { pageRows = stateSelect.value === 'done' ? [] : items; setTimeout(syncBulk, 0);
+            return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map(buildRow)); },
         });
         list.appendChild(view.node);
-        [stateSelect, modeSelect, kindSelect].forEach((s) => s.addEventListener('change', async () => {
-          if (s === stateSelect && (s.value === 'done' || s.value === 'dismissed')) await loadHistory(s.value);
-          selected.clear(); syncBulkButtons(); view.reset(); }));
-        sortSelect.addEventListener('change', () => view.reset());
+        stateSelect.addEventListener('change', () => showState());
+        [modeSelect, kindSelect, sortSelect].forEach((s) => s.addEventListener('change', () => { selected.clear(); view.setFilter({}); }));
       }
-      syncBulkButtons();
       view.reload();
-      syncSelection();
+      syncBulk();
       // Progress: asked again every few seconds while something is queued or running (and only while this page is on screen).
       const busy = rows.some((c) => ACTIVE.includes(c.status));
       if (busy && !timer) timer = setInterval(() => { if (!section.isConnected) { clearInterval(timer); timer = null; return; } load(); }, 5000);
@@ -4932,37 +4992,36 @@
     }
     function buildRow(c) {
       const [modeLabel, modeTitle] = MODE_TEXT[c.mode] || [c.mode, ''];
-      const cb = el('input', { type: 'checkbox', title: 'Select' });
-      cb.checked = selected.has(c.id);
-      cb.addEventListener('change', () => { if (cb.checked) selected.add(c.id); else selected.delete(c.id); syncSelection(); });
+      const cb = c.status === 'done' ? null : bulk.checkbox(c);
       const facts = [`${c.container}/${c.video_codec}/${c.audio_codec || 'no sound'}`, c.width && c.height ? `${c.width}x${c.height}` : null, fmtGb(c.size), fmtMin(c.duration),
         c.bit_rate ? `${(c.bit_rate / 1e6).toFixed(1)} Mbit/s` : null].filter(Boolean);
       const note = {
         wanted: '', failed: c.error || 'failed', queued: onSidecar ? 'waiting for the encoder' : 'waiting for an encode worker', verifying: phaseText(c, 'checking the converted file'), replacing: phaseText(c, 'putting the converted file into the scene'),
         running: `${c.worker === 'sidecar' ? 'this sidecar' : c.worker || 'worker'}: ${c.percentage || 0} %${c.speed_x ? ` (${c.speed_x}x)` : ''}${c.seconds_left ? `, about ${Math.max(1, Math.round(c.seconds_left / 60))} min left` : ''}`,
         done: `converted: ${fmtGb(c.size)} -> ${fmtGb(c.size_after)}; the old file is in the recycle bin`, dismissed: 'dismissed -- the file is kept as it is',
-      }[c.status] || c.status;
+      }[c.status] ?? c.status;
       const actions = [];
       if (c.status === 'wanted' || c.status === 'failed') {
         if (c.status === 'failed' && c.error_kind === 'length') {
-          actions.push(el('button', { type: 'button', className: 'srw-btn', textContent: 'Check length', title: 'Measure how much video the source really holds',
+          actions.push(window.SRW.iconButton('button', 'faRuler', 'Check length', { className: 'srw-btn', title: 'Check length: measure how much video the source really holds',
             onClick: (e) => confirmInline(e.currentTarget, `Measure "${c.scene_title || c.file_path.split('/').pop()}"? ${LENGTH_QUESTION}`, () => checkLengths([c])) }));
         }
-        actions.push(el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: c.status === 'failed' ? 'Retry' : 'Convert', title: 'Queue this file for conversion',
+        const word = c.status === 'failed' ? 'Retry' : 'Convert';
+        actions.push(window.SRW.iconButton('button', c.status === 'failed' ? 'faRotateRight' : 'faRightLeft', word, { className: 'srw-btn srw-btn-primary', title: `${word}: queue this file for conversion`,
           onClick: (e) => confirmInline(e.currentTarget, `Convert "${c.scene_title || c.file_path.split('/').pop()}" (${modeLabel.toLowerCase()})? The scene stays and the old file goes to the recycle bin.`,
             async () => { const r = await window.SRW.runOp('convert_queue', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load(); showActive(); }) }));
         actions.push(el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Keep the file as it is',
           onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id] }); await load();
             window.SRW.dismissedNotice(`Dismissed: ${c.scene_title || 'file'}`, 'The file is kept as it is.', () => window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }), () => load()); } }));
       } else if (c.status === 'queued' || c.status === 'running') {
-        actions.push(el('button', { type: 'button', className: 'srw-btn', textContent: 'Cancel', title: c.status === 'running' ? 'Stop this conversion' : 'Take it out of the queue',
+        actions.push(window.SRW.iconButton('button', 'faStop', 'Cancel', { className: 'srw-btn', title: c.status === 'running' ? 'Cancel: stop this conversion' : 'Cancel: take it out of the queue',
           onClick: async () => { await window.SRW.runOp('convert_cancel', { ids: [c.id] }); load(); } }));
       } else if (c.status === 'dismissed') {
-        actions.push(el('button', { type: 'button', className: 'srw-btn', textContent: 'Restore', onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }); load(); } }));
+        actions.push(window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn', title: 'Restore: offer this file again', onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }); load(); } }));
       }
       return el('li', { className: 'srw-release-row srw-upgrade-row' }, [
         el('div', { className: 'srw-rr-main' }, [
-          el('div', {}, [cb, ' ', el('a', { href: `/scenes/${c.scene_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab)', textContent: c.scene_title || c.file_path.split('/').pop() }), ' ',
+          el('div', {}, [cb, cb ? ' ' : null, el('a', { href: `/scenes/${c.scene_id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab)', textContent: c.scene_title || c.file_path.split('/').pop() }), ' ',
             el('span', { className: 'srw-chip', textContent: modeLabel, title: modeTitle })]),
           el('div', { className: 'srw-hint', textContent: c.file_path }),
           el('div', { className: 'srw-chips' }, facts.map((t) => el('span', { className: 'srw-chip', textContent: t }))),
@@ -4972,16 +5031,17 @@
       ]);
     }
 
-    const section = el('div', { className: 'srw-panel srw-convert' }, [
-      el('p', {
-        className: 'srw-hint',
+    const about = el('p', {
+        className: 'srw-hint', hidden: true,
         textContent: 'Files that no browser plays directly: an old video codec (MPEG-4 in AVI, WMV, FLV, MPEG-1 ...) is encoded again as H.264 + AAC in an MP4 of the same size; good H.264 in an old container (FLV ...) is only repacked. '
           + 'The work is done by this sidecar or by an encode worker on another machine, as set in the encoder settings. The Stash scene stays: the converted file joins it, and the old file goes to the recycle bin. HEVC and VR files and files that only have AC3 sound are not part of this page.',
-      }),
+      });
+    const aboutBtn = window.SRW.iconButton('button', 'faCircleInfo', 'About this page', { className: 'srw-btn', title: 'What this page does', onClick: () => { about.hidden = !about.hidden; } });
+    const section = el('div', { className: 'srw-panel srw-convert' }, [
+      el('div', { className: 'srw-toolbar' }, [refreshBtn, aboutBtn, status]),
+      about,
       workerLine,
       activeLine,
-      el('div', { className: 'srw-toolbar' }, [refreshBtn, stateSelect, kindSelect, modeSelect, sortSelect, sortDir, status]),
-      bulk,
       list,
     ]);
     section.hidden = true; // until it is known whether the encoder is on

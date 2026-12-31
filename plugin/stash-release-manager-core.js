@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.321.3';
+  const PLUGIN_VERSION = '0.321.4';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -3842,7 +3842,7 @@
     pick = (r) => ({ provider: r.provider, scene_stashdb_id: r.scene_stashdb_id, entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id, status: r.status }),
     dismissChunk = (chunk) => runOp('releases_bulk_dismiss', { scenes: chunk }),
     undo = (rows) => runOp('releases_restore', { rows }),
-    redraw = () => {}, selection = null, extraActions = null, extraSelect = null, noDismiss = false,
+    redraw = () => {}, selection = null, extraActions = null, extraSelect = null, noDismiss = false, dismissAccepts = () => true,
   }) {
     const node = el('div', { className: 'srw-bulk-dismiss srw-bulk-menu-bar' });
     let last = null; // { rows, count } -- the Undo
@@ -3953,8 +3953,9 @@
           count.append(' · ', el('a', { href: '#', className: 'srw-bulk-all', textContent: `Select all ${total}`, onClick: (e) => { e.preventDefault(); selectAllMatching(); } }));
         }
         node.appendChild(count);
-        const btn = noDismiss ? null : el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${n}` });
-        if (btn) btn.addEventListener('click', () => confirmInline(btn, `Dismiss the ${n} selected ${noun}?`, () => dismiss(sel.items().map(pick)), { danger: true }));
+        const fit = noDismiss ? [] : sel.items().filter(dismissAccepts);
+        const btn = !fit.length ? null : el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${fit.length}` });
+        if (btn) btn.addEventListener('click', () => confirmInline(btn, `Dismiss the ${fit.length} selected ${noun}?`, () => dismiss(fit.map(pick)), { danger: true }));
         extraBtns.forEach((b) => node.appendChild(b));
         if (btn) node.appendChild(btn);
         node.appendChild(iconButton('button', 'faXmark', 'Clear selection', { className: 'srw-btn srw-btn-sm', title: 'Clear the selection', onClick: clearAll }));

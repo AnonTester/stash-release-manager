@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.321.4
+- Convert: the shared filter bar and selection bar, icon buttons, the description behind an info icon; "wanted" no longer shown under every open file.
+- Coupled studios: filter by studios and proof, select several entries for "Not the same".
+- Reload the plugin; rebuild the sidecar container so the versions match.
+
 ## 0.321.3
 - Compare dialogs: "None of these" (before: "Not this one: all") stands above the matches and has its own icon.
 - Review: Identify: "Review done" uses the check icon. Reset metadata, Remove this ID and Remove are text buttons again, as they delete something.
