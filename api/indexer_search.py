@@ -177,6 +177,26 @@ class MaleName(str):
     him -- release names are named after the women ("HotMilfsFuck.26.10.25.Sofia.Fine...", never "...Tyler.Nixon")."""
 
 
+class CreditName(AliasName):
+    """The name a performer is credited with in THIS scene (StashDB's "as"). Release names use it, so the queries ask for it too (v0.325.1); the
+    other aliases only count when judging a result."""
+
+
+def scene_performer_names(detail):
+    """The names of a provider scene's cast for the search: women first, men marked (v0.265.1: the queries name the women -- release names do), each
+    with its "as" credit and full-name aliases."""
+    names, men = [], []
+    for p in (detail or {}).get("performers") or []:
+        name = (p.get("performer") or {}).get("name")
+        if not name:
+            continue
+        if (p["performer"].get("gender") or "").upper() == "MALE":
+            men += [MaleName(name), *alias_variants(p)]
+        else:
+            names += [name, *alias_variants(p)]
+    return names + men
+
+
 def strip_studio_initials(performer_names, studio_names):
     """StashDB lists some studios' performers with the studio's initials as a tag ("Aika Monroe Ls" at Lancelot Styles); no release or search
     index carries it ("AnalVids.26.11.11.Aika.Monroe"). The performer's name without that last word replaces it (v0.265.11). Only a last word that
@@ -212,7 +232,7 @@ def alias_variants(performer):
         key = re.sub(r"[^a-z0-9]+", "", alt.lower())
         if " " in alt and len(alt) >= 7 and key and key not in seen:
             seen.add(key)
-            out.append(AliasName(alt, name))
+            out.append((CreditName if alt == (performer.get("as") or "").strip() else AliasName)(alt, name))
     return out
 
 
@@ -1728,6 +1748,9 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
         names = others
     if names:
         queries.append(" ".join(names[:2]))
+        # v0.325.1: the same with the names this scene credits them with
+        credits = {n.of: str(n) for n in performer_names or [] if isinstance(n, CreditName)}
+        queries.append(" ".join(credits.get(n, n) for n in names[:2]))
         for brand in site_names or ():
             queries.append(f"{brand} {names[0]}")
     # The studio's name as release names write it (v0.217.1): "Some Studio: The Series" is released as "SomeStudio.26.10.16...", so the part before
@@ -1759,6 +1782,9 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
     women = [n for n in names if not isinstance(n, MaleName)]
     for name in (women or names)[:2]:
         queries.append(str(name))
+        credit = next((str(n) for n in performer_names or [] if isinstance(n, CreditName) and n.of == name), None)
+        if credit:
+            queries.append(credit)
     seen, unique = set(), []
     for q in queries:
         if q.lower() not in seen:

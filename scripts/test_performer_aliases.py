@@ -26,7 +26,13 @@ check("... but only with the right date", not ix._candidate_plausible(TITLE, "20
 check("a release of another day naming the alias is still no match", not ix._candidate_plausible(TITLE, DATE, with_alias, "Hunt4K.26.10.01.Kitty.Wild.XXX.1080p.MP4-GRP"))
 check("primary_names drops the aliases", ix.primary_names(with_alias) == plain)
 q = ix._build_queries(TITLE, with_alias, "Hunt 4K", DATE)
-check("queries use the performers' own names only", "Xenia Blondi Stanley Johnson" in q and not any("Kitty" in x for x in q))
+check("queries ask for the own names and for the scene's 'as' credit, never for another alias",
+      "Xenia Blondi Stanley Johnson" in q and "Kitty Wild Stanley Johnson" in q and "Kitty Wild" in q and not any("Ksenia" in x or "Virgin" in x for x in q))
+check("the credit comes after the performer's own name", q.index("Xenia Blondi Stanley Johnson") < q.index("Kitty Wild Stanley Johnson") and q.index("Xenia Blondi") < q.index("Kitty Wild"))
+check("without a credit the queries are as before", ix._build_queries(TITLE, plain, "Hunt 4K", DATE) == ix._build_queries(TITLE, ["Xenia Blondi", AliasName("Ksenia Blonde", "Xenia Blondi"), "Stanley Johnson"], "Hunt 4K", DATE))
+detail = {"performers": [{"as": None, "performer": {"name": "Stanley Johnson", "gender": "MALE", "aliases": []}}, {**entry, "performer": {**entry["performer"], "gender": "FEMALE"}}]}
+names = ix.scene_performer_names(detail)
+check("the cast of a scene: women first, men marked, credit and aliases with them", names[0] == "Xenia Blondi" and isinstance(names[1], ix.CreditName) and isinstance(names[-1], ix.MaleName))
 check("'all performers named' (the review rule) counts the performers' own names only, never an alias",
       not ix._all_performers_plausible(["Xenia Blondi", AliasName("Kitty Wild", "Xenia Blondi")], "x.Kitty.Wild.y")
       and ix._all_performers_plausible(["Xenia Blondi", AliasName("Kitty Wild", "Xenia Blondi")], "x.Xenia.Blondi.y"))

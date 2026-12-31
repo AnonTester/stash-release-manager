@@ -44,7 +44,7 @@ from datetime import datetime, timedelta, timezone
 import quality_profile_repo
 import release_repo
 import vr_check
-from indexer_search import candidate_url, public_candidate, search_and_grab, vr_height
+from indexer_search import candidate_url, public_candidate, scene_performer_names, search_and_grab, vr_height
 
 logger = logging.getLogger(__name__)
 
@@ -468,7 +468,7 @@ def search_one(db, cand_id, get_provider_client, search_source, quality_profile,
         if own is not None:
             quality_profile = own
     is_vr = cand["reason"].startswith("vr_") or bool(cand.get("is_vr"))
-    performers = [p["performer"]["name"] for p in detail.get("performers") or [] if (p.get("performer") or {}).get("name")]
+    performers = scene_performer_names(detail)
     previous = None if dry_run else _prepare_release_rows(db, cand, detail, is_vr)
     try:
         result = search_and_grab(
