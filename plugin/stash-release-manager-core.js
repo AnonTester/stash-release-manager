@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.321.0';
+  const PLUGIN_VERSION = '0.321.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -1635,6 +1635,98 @@
       video.addEventListener('error', () => { note.textContent = 'Stash’s transcode failed -- open the scene in Stash.'; });
     }
     return { video, note, pl };
+  }
+
+  // ==================== The compare dialog (v0.321.1) ====================
+  //
+  // ONE layout for every "look at it and decide" dialog, so they do not drift apart again: the player bar, the video column(s) with their facts,
+  // the provider scenes as boxes, and the decisions at the bottom, each with a line that says what it does. A page only swaps its own parts in.
+
+  const compareFacts = (rows) => el('div', { className: 'srw-wf-facts' }, rows.filter(Boolean).map(([k, v]) =>
+    el('div', {}, [el('span', { className: 'srw-hint', textContent: `${k} ` }), v])));
+
+  // A file and its player. No sceneId = no video (only the heading and `extras`). `name` labels the sound choice when there are two.
+  function compareColumn({ heading, sceneId = null, path = '', seconds = 0, facts = null, extras = [], name = '' }) {
+    const scene = sceneId === null ? null : buildScenePlayer(sceneId, path, seconds || 0);
+    const col = el('div', { className: 'srw-cmp-col' }, [el('h5', {}, [].concat(heading)), ...(scene ? [scene.video, scene.note] : []),
+      facts ? compareFacts(facts) : null, ...extras].filter(Boolean));
+    col.srwPlayer = scene && scene.pl;
+    col.srwName = name;
+    return col;
+  }
+
+  // Play / jump for every player of the dialog; with two, also which one is heard and "to the same time".
+  function compareBar(columns) {
+    const videos = columns.filter((c) => c.srwPlayer);
+    if (!videos.length) return null;
+    const players = videos.map((c) => c.srwPlayer);
+    const names = videos.map((c, i) => c.srwName || String.fromCharCode(65 + i));
+    const two = players.length > 1;
+    const each = (fn) => players.forEach((p) => { try { fn(p); } catch (e) { /* not ready yet */ } });
+    const button = (text, onClick, title) => el('button', { type: 'button', className: 'srw-btn srw-btn-sm', textContent: text, title, onClick });
+    let audio = null;
+    if (two) {
+      audio = el('select', { title: 'Which file plays sound' }, [...names.map((n, i) => el('option', { value: String(i), textContent: `Sound: ${n}` })),
+        el('option', { value: '', textContent: 'Sound: off' })]);
+      const apply = (chosen) => players.forEach((p, i) => p.setMuted(audio.value !== String(i), chosen));
+      audio.addEventListener('change', () => apply(true));
+      if (players.some((p) => p.video.muted)) audio.value = ''; // the players were left muted
+      apply(false);
+    }
+    return el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
+      iconButton('button', 'faPlay', two ? 'Play both' : 'Play', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => { const pr = p.video.play(); if (pr && pr.catch) pr.catch(() => { /* needs a click */ }); }) }),
+      iconButton('button', 'faPause', two ? 'Pause both' : 'Pause', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => p.video.pause()) }),
+      ...[['−10 s', -10], ['+10 s', 10], ['+60 s', 60]].map(([text, by]) => button(text, () => each((p) => p.seek(p.time() + by)))),
+      two ? button('Same time', () => players[1].seek(players[0].time()), `Jump “${names[1]}” to the position of “${names[0]}”`) : null,
+      button('Jump to 50 %', () => each((p) => p.seek(p.total * 0.5)), 'To the middle of its own length'),
+      audio,
+    ].filter(Boolean));
+  }
+
+  // One decision: the button and under it what it does (default: the button's own tooltip).
+  const compareOption = (button, text = button.title) => el('div', { className: 'srw-wf-option' }, [button, text ? el('div', { className: 'srw-hint', textContent: text }) : null].filter(Boolean));
+
+  // A provider scene: cover, title, facts line by line, what speaks for and against it, its own decisions.
+  function compareBox({ heading = null, provider, url = '', image = '', cover = null, title, facts = [], verdicts = [], notes = [], actions = [] }) {
+    const link = (child, hint) => (url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: hint || `Open at ${providerLabel(provider)} (new tab)` }, [child]) : child);
+    const img = cover || link(image ? el('img', { className: 'srw-wf-cover', src: window.SRW.imageSrc(image), loading: 'lazy', alt: '' })
+      : el('span', { className: 'srw-match-cover srw-film-thumb-empty', textContent: '🎬' }));
+    return el('div', { className: 'srw-cmp-col srw-wf-box srw-movie-hit' }, [
+      heading ? el('h5', { textContent: heading }) : null,
+      el('div', { className: 'srw-wf-boxbody' }, [img, el('div', {}, [
+        el('div', { className: 'srw-wf-title' }, [provider ? providerBadge(provider, url) : null, ' ', link(el('span', { textContent: title }))].filter(Boolean)),
+        compareFacts(facts),
+        verdicts.length ? el('div', { className: 'srw-verdicts' }, verdicts.map(([tone, text]) => el('span', { className: `srw-verdict srw-verdict-${tone}`, textContent: text }))) : null,
+        ...notes.filter(Boolean),
+      ].filter(Boolean))].filter(Boolean)),
+      actions.length ? el('div', { className: 'srw-wf-options srw-cv-own' }, actions.map((b) => compareOption(b))) : null,
+    ].filter(Boolean));
+  }
+
+  // top: lines above the player bar; columns: compareColumn() (or a page's own tool column); below: nodes under them; options: compareOption().
+  function compareView({ top = [], columns = [], below = [], question = null, options = [], status = null, footer = [] }) {
+    const decisions = options.filter(Boolean);
+    return el('div', { className: 'srw-wf srw-cv' }, [
+      ...top, compareBar(columns),
+      columns.length ? el('div', { className: `srw-cmp-grid${columns.length === 1 ? ' srw-cv-one' : ''}` }, columns) : null,
+      ...below,
+      decisions.length && question ? el('h5', { className: 'srw-wf-decide', textContent: question }) : null,
+      decisions.length ? el('div', { className: 'srw-wf-options srw-wf-decide' }, decisions) : null,
+      status, footer.length ? el('div', { className: 'srw-toolbar' }, footer) : null,
+    ].filter(Boolean));
+  }
+
+  const stopVideos = (node) => node.querySelectorAll('video').forEach((v) => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) { /* gone already */ } });
+
+  // The dialog around a view: closing it (or drawing another view) stops the players.
+  function compareDialog(title, { subtitle = null, waiting = 'Loading…', onClose = null } = {}) {
+    const body = el('div', {}, [el('p', { className: 'srw-hint', textContent: waiting })]);
+    const modal = openModal(title, body, { size: 'modal-xl srw-modal-wide', subtitle, onClose: () => { stopVideos(body); if (onClose) onClose(); } });
+    return {
+      modal, body, stop: () => stopVideos(body),
+      show(view) { stopVideos(body); body.replaceChildren(view); },
+      close: () => { stopVideos(body); modal.close(); },
+    };
   }
 
   // Five real frames cut from THIS file: a decision made by looking needs them.
@@ -4316,7 +4408,7 @@
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
-    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
+    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, compareColumn, compareBox, compareOption, compareView, compareDialog, stopVideos, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
   };
   startActivityWatch();
   loadProviders();

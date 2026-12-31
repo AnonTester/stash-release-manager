@@ -631,41 +631,25 @@
   let fpProviders = {}; // Fingerprint check: provider key -> {key, name, batch, submit}, set by renderLibraryCheck()
   const fpName = (key) => (fpProviders[key || 'stashdb'] || {}).name || (key === 'theporndb' ? 'ThePornDB' : 'StashDB');
   let uploadEnabled = false; // Settings > fingerprint_upload_enabled, set by renderFindings(), read by the Needs-manual-review rows
-  // The jump buttons over the player of a compare dialog, the same as in Review: Identify.
-  function playerBar(scene) {
-    const { el } = window.SRW;
-    const jump = (fn) => { try { fn(scene.pl); } catch (e) { /* not ready yet */ } };
-    return el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-      window.SRW.iconButton('button', 'faPlay', 'Play', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
-      window.SRW.iconButton('button', 'faPause', 'Pause', { className: 'srw-btn srw-btn-sm', onClick: () => jump((pl) => pl.video.pause()) }),
-      ...[['−10 s', -10], ['+10 s', 10], ['+60 s', 60]].map(([text, by]) => el('button', { className: 'srw-btn srw-btn-sm', textContent: text, onClick: () => jump((pl) => pl.seek(pl.time() + by)) })),
-      el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump to 50 %', onClick: () => jump((pl) => pl.seek(pl.total * 0.5)) }),
-    ]);
-  }
-
-  // "Compare and decide", one dialog for every list that offers matches for a file (v0.314.0: Unidentified scenes, Fingerprint check, Import
-  // folder): your file plays on the left, the matches stand on the right as cards.
+  // "Compare and decide" for one file against provider scenes (v0.321.1: built on the shared compare dialog, SRW.compareView): your file on top,
+  // the matches as boxes under it, what concerns the whole file at the bottom.
   function openMatchDialog(title, subtitle, waiting = 'Asking the providers about the matches…') {
     const { el } = window.SRW;
-    const body = el('div', {}, [busyNote('p', waiting)]);
-    let player = null;
-    const modal = window.SRW.openModal(title, body, { size: 'modal-xl srw-modal-wide', subtitle,
-      onClose: () => { if (player) { player.video.pause(); player.video.removeAttribute('src'); player.video.load(); } } });
-    // show(): player and file on the left; returns the right column, for the cards
+    const dialog = window.SRW.compareDialog(title, { subtitle, waiting });
+    // show(): draws player and file; returns the area for the boxes (a line or a toolbar appended there takes the full width)
     const show = ({ sceneId, path, seconds, facts = null }) => {
-      const scene = window.SRW.buildScenePlayer(sceneId, path, seconds || 0);
-      player = scene;
-      const right = el('div', { className: 'srw-cmp-split-right' });
-      body.replaceChildren(playerBar(scene), el('div', { className: 'srw-cmp-col srw-cmp-split' }, [
-        el('div', { className: 'srw-cmp-split-left' }, [
-          el('h5', {}, ['Your file: ', el('a', { href: `/scenes/${sceneId}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sceneId} open in Stash` })]),
-          ...[scene.video, scene.note, facts ? el('div', { className: 'srw-hint', textContent: facts }) : null,
-            el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: path }), window.SRW.buildSceneFrames(sceneId)].filter(Boolean)]),
-        right,
-      ]));
-      return right;
+      const boxes = el('div', { className: 'srw-cv-boxes' });
+      dialog.show(window.SRW.compareView({
+        columns: [window.SRW.compareColumn({
+          heading: ['Your file: ', el('a', { href: `/scenes/${sceneId}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sceneId} open in Stash` })],
+          sceneId, path, seconds,
+          facts: [['File', el('span', { title: path, textContent: (path || '').split('/').pop() || '?' })], facts ? ['In Stash', document.createTextNode(facts)] : null],
+          extras: [window.SRW.buildSceneFrames(sceneId)] })],
+        below: [boxes],
+      }));
+      return boxes;
     };
-    return { modal, body, show };
+    return { modal: dialog.modal, body: dialog.body, show };
   }
 
   const plainTitle = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
@@ -683,20 +667,10 @@
     return out;
   }
 
-  function matchCard({ provider, url, image, title, meta, verdicts, notes = [], actions }) {
-    const { el } = window.SRW;
-    const link = (child) => (url ? el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', title: `Open this scene at ${window.SRW.providerLabel(provider)} (new tab)` }, [child]) : child);
-    return el('div', { className: 'srw-cmp-id srw-movie-hit' }, [
-      link(image ? el('img', { className: 'srw-match-cover', src: window.SRW.imageSrc(image), loading: 'lazy', alt: '' })
-        : el('span', { className: 'srw-match-cover srw-film-thumb-empty', textContent: '🎬' })),
-      el('div', {}, [
-        el('div', {}, [window.SRW.providerBadge(provider, url), ' ', link(el('strong', { textContent: title }))]),
-        el('div', { className: 'srw-hint', textContent: meta }),
-        el('div', { className: 'srw-verdicts' }, verdicts.map(([tone, text]) => el('span', { className: `srw-verdict srw-verdict-${tone}`, textContent: text }))),
-        ...notes.filter(Boolean),
-        el('div', { className: 'srw-toolbar' }, actions),
-      ]),
-    ]);
+  function matchCard({ provider, url, image, title, studio, date, minutes, cast, verdicts, notes = [], actions }) {
+    const facts = [['Studio', studio], ['Date', date], ['Length', minutes ? `${Math.round(minutes)} min` : ''], ['Cast', (cast || []).join(', ')]];
+    return window.SRW.compareBox({ provider, url, image, title, verdicts, notes, actions,
+      facts: facts.map(([k, v]) => [k, document.createTextNode(v || '—')]) });
   }
 
   // The open findings of all runs as ONE list, like the other review lists (v0.309.0; before: two folding boxes with text rows): All | Wrong ID | Unclear,
@@ -843,7 +817,8 @@
     const plain = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
     const card = (f, c, d, done) => {
       const provider = f.provider || 'stashdb';
-      const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it' });
+      const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'That’s it',
+        title: c.current ? 'Keep this id; the finding closes' : 'Give your scene this id: title, date, studio, performers and tags are taken over; files are not touched' });
       take.addEventListener('click', () => confirmInline(take, c.current
         ? `“${f.scene_title}” keeps its id and the finding closes. Correct?`
         : `Give “${f.scene_title}” the id of “${c.title || c.id}”? Title, date, details, studio, performers and tags are taken over; files are not touched.`, async () => {
@@ -859,7 +834,7 @@
       }));
       if (c.held_by) { take.disabled = true; take.textContent = `held by scene #${c.held_by}`; }
       return matchCard({ provider, url: window.SRW.sceneUrl(provider, c.id), image: c.image_url, title: c.title || c.id,
-        meta: [c.studio, c.date].filter(Boolean).join(' · '),
+        studio: c.studio, date: c.date, minutes: c.minutes, cast: c.performers,
         verdicts: matchVerdicts(c, { minutes: d.minutes, date: d.date, studio: d.studio, title: f.scene_title }),
         notes: [c.current ? el('span', { className: 'srw-unid-state srw-unid-held', textContent: 'your scene has this id' }) : null,
           c.held_by ? el('div', { className: 'srw-held-note' }, ['Another scene of yours has this id: ',
@@ -1955,12 +1930,14 @@
         }
         return matchCard({
           provider, url: window.SRW.sceneUrl(provider, x.id), image: x.image_url, title: x.title || x.id,
-          meta: [x.studio, x.date, fmtMin(x.seconds), (x.performers || []).join(', ')].filter(Boolean).join(' · '),
+          studio: x.studio, date: x.date, minutes: x.seconds ? x.seconds / 60 : 0, cast: x.performers,
           verdicts: matchVerdicts({ minutes: x.seconds ? x.seconds / 60 : 0, date: x.date, title: x.title, studio: x.studio }, own),
           notes: isTag ? [el('span', { className: 'srw-unid-state srw-unid-held', textContent: 'your scene has this id' })] : [],
           actions: take ? [take] : [],
         });
-      }), ...(near.length ? [el('p', { className: 'srw-hint' }, [`Similar picture only, not counted: `,
+      }), ...(c.status === 'open' ? [el('div', { className: 'srw-wf-options srw-wf-decide' }, [window.SRW.compareOption(
+        el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', onClick: async () => { dialog.modal.close(); await decide('organize_shared_dismiss', c); } }),
+        'Leave it as it is and take it off the list')])] : []), ...(near.length ? [el('p', { className: 'srw-hint' }, [`Similar picture only, not counted: `,
         ...near.flatMap((x, i) => [i ? ', ' : '', el('a', { href: window.SRW.sceneUrl(provider, x.id), target: '_blank', rel: 'noopener noreferrer', textContent: x.title || x.id })])])] : []));
     }
 
@@ -2639,7 +2616,7 @@
             count();
           } });
         node = matchCard({ provider: c.provider, url: window.SRW.sceneUrl(c.provider, c.provider_id), image: c.image_url, title: c.title || c.provider_id,
-          meta: `${c.date || '?'} · ${c.studio || '?'} · ${(c.performers || []).join(', ') || '—'}`,
+          studio: c.studio, date: c.date, minutes: c.minutes, cast: c.performers,
           verdicts: matchVerdicts(c, { minutes: found.minutes, title: x.title, file: x.path }), actions: [take, no] });
         return node;
       }));
@@ -3540,7 +3517,8 @@
         const r = await window.SRW.runOp('compare_unidentified_matches', { scene_id: x.id });
         if (r.error) { right.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error}` })); return; }
         const cards = (r.matches || []).map((m) => {
-          const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: m.held_by_scene ? `held by scene #${m.held_by_scene}` : 'That’s it', disabled: Boolean(m.held_by_scene) || undefined });
+          const take = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: m.held_by_scene ? `held by scene #${m.held_by_scene}` : 'That’s it', disabled: Boolean(m.held_by_scene) || undefined,
+            title: m.held_by_scene ? 'Another scene of yours has this id' : 'Give your scene this id: title, date, studio, performers and tags are filled in' });
           take.addEventListener('click', (e) => ask(e.currentTarget, `Put “${m.title || m.provider_id}” on this file? Title, date, studio, performers and tags are filled in; the old state is saved to the backup file.`, async () => {
             take.disabled = true;
             const res = await window.SRW.runOp('compare_unidentified_choose', { scene_id: x.id, provider: m.provider, provider_id: m.provider_id });
@@ -3560,7 +3538,7 @@
               () => window.SRW.runOp('compare_unidentified_reject', { ...args, undo: true }), () => load());
           });
           return matchCard({ provider: m.provider, url: m.url, image: m.image_url, title: m.title || m.provider_id,
-            meta: `${m.date || '?'} · ${m.studio || '?'} · ${(m.performers || []).join(', ') || '—'}`,
+            studio: m.studio, date: m.date, minutes: m.minutes, cast: m.performers,
             verdicts: matchVerdicts({ minutes: m.minutes, date: m.date, title: m.title }, { minutes: x.minutes, date: r.date, title: x.title, file: x.file }),
             notes: [m.held_by_scene ? el('div', { className: 'srw-held-note' }, [`Another scene of yours has this id: `,
               el('a', { href: `/scenes/${m.held_by_scene}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${m.held_by_scene} open in Stash` }),
@@ -5665,66 +5643,38 @@
 
     function renderPair(p) {
       const videos = [];
-      const cols = ['a', 'b'].map((side) => buildColumn(p, side, p[side], videos));
+      const cols = ['a', 'b'].map((side) => buildColumn(p, side, p[side], videos)[0]);
       const dist = p.phash_distance;
       const distText = dist == null ? '' : dist <= 8
         ? ` Both files look like the SAME video (phash distance ${dist}).`
         : ` The files are DIFFERENT videos (phash distance ${dist}).`;
       const sharedText = p.shared_ids && p.shared_ids.length
         ? `Both scenes carry the same provider id (${p.shared_ids.map((x) => x.slice(0, 8)).join(', ')}).` : 'The scenes carry different provider ids.';
-      const names = p.names || { a: 'A', b: 'B' };
-      const audio = el('select', { title: 'Which scene plays sound' }, [
-        el('option', { value: 'a', textContent: `Sound: ${names.a}` }), el('option', { value: 'b', textContent: `Sound: ${names.b}` }),
-        el('option', { value: '', textContent: 'Sound: off' }),
-      ]);
-      const applyAudio = (chosen) => videos.forEach((pl, i) => pl.setMuted(audio.value !== ['a', 'b'][i], chosen));
-      audio.addEventListener('change', () => applyAudio(true));
-      if (videos.some((pl) => pl.video.muted)) audio.value = ''; // the players were left muted
-      applyAudio(false);
-      const each = (fn) => videos.forEach((pl) => { try { fn(pl); } catch (e) { /* not ready yet */ } });
-      const playAll = () => each((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => { /* autoplay policy: needs a user gesture */ }); });
-      const bar = el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-        window.SRW.iconButton('button', 'faPlay', 'Play both', { className: 'srw-btn srw-btn-sm', onClick: playAll }),
-        window.SRW.iconButton('button', 'faPause', 'Pause both', { className: 'srw-btn srw-btn-sm', onClick: () => each((pl) => pl.video.pause()) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '−10 s', onClick: () => each((pl) => pl.seek(pl.time() - 10)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '+10 s', onClick: () => each((pl) => pl.seek(pl.time() + 10)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '+60 s', onClick: () => each((pl) => pl.seek(pl.time() + 60)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', title: `Jump both to the same position (the time of ${names.a})`,
-          textContent: `${names.b} to ${names.a}’s time`, onClick: () => { if (videos[1] && videos[0]) videos[1].seek(videos[0].time()); } }),
-        el('button', { className: 'srw-btn srw-btn-sm', title: 'Both to the middle of their own length -- the quick way to compare different cuts',
-          textContent: 'Jump to 50 %', onClick: () => each((pl) => pl.seek(pl.total * 0.5)) }),
-        audio,
-      ]);
       const setStatus = async (s) => {
         const r = await window.SRW.runOp('compare_status', { id: p.id, status: s });
         if (r.error) { window.SRW.notify('Compare scenes', r.error, 'error'); return; }
         window.SRW.notify('Compare scenes', s === 'done' ? 'Marked done.' : s === 'skipped' ? 'Put on "later".' : 'Reopened.', 'success');
         closePair(); load();
       };
-      // each choice sits in the column of the file that STAYS, above its player, so both are level (v0.270.2)
-      if (p.readonly) ['a', 'b'].forEach((side, i) => cols[i].firstChild.after(el('div', { className: 'srw-toolbar' }, [p.actions[side]])));
-      const footer = el('div', { className: 'srw-toolbar' }, p.readonly ? [el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair })] : [
-        el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Done', onClick: () => setStatus('done') }),
-        el('button', { className: 'srw-btn', textContent: 'Later', onClick: () => setStatus('skipped') }),
-        el('button', { className: 'srw-btn', textContent: 'Reopen', onClick: () => setStatus('pending') }),
-        el('button', { className: 'srw-btn', textContent: 'Close', onClick: closePair }),
-      ]);
-      viewer.replaceChildren(...[
-        p.readonly ? null : el('h4', { textContent: p.label || `Pair ${p.id}` }),
-        el('p', { className: 'srw-hint', textContent: `${sharedText}${distText}` }),
-        bar,
-        el('div', { className: 'srw-cmp-grid' }, cols),
-        footer,
-      ].filter(Boolean));
+      const action = (icon, label, title, status, cls = 'srw-btn') => window.SRW.compareOption(
+        window.SRW.iconButton('button', icon, label, { className: cls, title, onClick: () => setStatus(status) }));
+      // a choice that keeps one of the two files stands under that file's column
+      const options = p.readonly ? [window.SRW.compareOption(p.actions.a), window.SRW.compareOption(p.actions.b)] : [
+        action('faCheck', 'Done', 'This pair is finished; it leaves the open list', 'done', 'srw-btn srw-btn-primary'),
+        action('faClock', 'Later', 'I come back to it', 'skipped'),
+        action('faRotateLeft', 'Reopen', 'Back to the open list', 'pending'),
+      ];
+      viewer.replaceChildren(window.SRW.compareView({
+        top: [p.readonly ? null : el('h4', { textContent: p.label || `Pair ${p.id}` }), el('p', { className: 'srw-hint', textContent: `${sharedText}${distText}` })].filter(Boolean),
+        columns: cols, options,
+      }));
     }
 
+    // Returns [the file's column, the tool column or null] (the review has its ids and identify tools beside the player).
     function buildColumn(p, side, s, videos) {
       const tag = side === 'review' ? 'Scene' : ((p.names && p.names[side]) || side.toUpperCase());
-      if (!s || s.missing) return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: `${tag}: scene not found` })]);
+      if (!s || s.missing) return [window.SRW.compareColumn({ heading: `${tag}: scene not found` }), null];
       const f = (s.files && s.files[0]) || {};
-      // the player is shared (SRW.buildScenePlayer, core.js): native stream, else Stash's transcode
-      const { video, note, pl } = window.SRW.buildScenePlayer(s.id, f.path, f.duration || 0);
-      videos.push(pl);
       const rows = [
         ['Title', s.title || '(none)'], ['Date', s.date || '—'], ['Studio', s.studio || '—'],
         ['Performers', (s.performers || []).join(', ') || '—'],
@@ -5761,24 +5711,14 @@
           p.readonly ? null : rm,
         ].filter(Boolean));
       }) : [el('div', { className: 'srw-hint', textContent: 'No provider id on this scene.' })];
-      const wrap = el('div', { className: 'srw-cmp-videowrap', style: 'position: relative' }, [video]);
-      const heading = el('h5', {}, [`${tag}: `, el('a', { href: `/scenes/${s.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${s.id} open in Stash` })]);
-      if (side === 'review') {
-        // The review has the whole width of its dialog (v0.240.7): the player and the facts left, the ids and the tools to identify the scene right.
-        return el('div', { className: 'srw-cmp-col srw-cmp-split' }, [
-          el('div', { className: 'srw-cmp-split-left' }, [heading, wrap, note, buildFaceHint(s), buildFramesStrip(s), table].filter(Boolean)),
-          el('div', { className: 'srw-cmp-split-right' }, [
-            el('div', { className: 'srw-cmp-ids' }, ids),
-            buildIdentifyPanel(p, s, tag, (s.stash_ids || []).length > 0),
-          ].filter(Boolean)),
-        ]);
-      }
-      return el('div', { className: 'srw-cmp-col' }, [
-        heading,
-        wrap, note, buildFaceHint(s), buildFramesStrip(s), table,
-        el('div', { className: 'srw-cmp-ids' }, ids),
-        p.readonly || (s.stash_ids || []).length ? null : buildIdentifyPanel(p, s, tag),
-      ]);
+      const heading = [`${tag}: `, el('a', { href: `/scenes/${s.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${s.id} open in Stash` })];
+      const tools = el('div', { className: 'srw-cmp-ids' }, ids);
+      const identify = p.readonly || (side !== 'review' && (s.stash_ids || []).length) ? null : buildIdentifyPanel(p, s, tag, (s.stash_ids || []).length > 0);
+      const review = side === 'review';
+      const column = window.SRW.compareColumn({ heading, name: tag, sceneId: s.id, path: f.path, seconds: f.duration || 0,
+        extras: [buildFaceHint(s), buildFramesStrip(s), table, ...(review ? [] : [tools, identify])] });
+      videos.push(column.srwPlayer);
+      return [column, review ? el('div', { className: 'srw-cmp-split-right' }, [tools, identify].filter(Boolean)) : null];
     }
 
     // Alias provider ids: a StashDB scene whose video is owned as ANOTHER local scene (the producer sold one video under two
@@ -6439,20 +6379,14 @@
         reviewViewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error || 'one of the scenes is gone'}` }), el('button', { className: 'srw-btn', textContent: 'Back', onClick: back }));
         return;
       }
-      const players = [];
-      const column = (heading, sc) => {
+      const column = (heading, name, sc) => {
         const f = (sc.files || [])[0] || {};
-        const { video, note, pl } = window.SRW.buildScenePlayer(sc.id, f.path, f.duration || 0);
-        players.push(pl);
-        const facts = [['Scene', el('a', { href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sc.id} ${sc.title || ''}` })],
+        return window.SRW.compareColumn({ heading, name, sceneId: sc.id, path: f.path, seconds: f.duration || 0, facts: [
+          ['Scene', el('a', { href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `#${sc.id} ${sc.title || ''}` })],
           ['File', el('span', { title: f.path || '', textContent: (f.path || '').split('/').pop() || '?' })],
-          ['Video', `${f.width ? `${f.width}×${f.height}` : '?'} · ${fmtDur(f.duration)} · ${fmtMb(f.size)}${f.codec ? ` · ${f.codec}` : ''}`]];
-        return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: heading }), video, note,
-          el('div', { className: 'srw-wf-facts' }, facts.map(([k, v]) => el('div', {}, [el('span', { className: 'srw-hint', textContent: `${k} ` }), v])))]);
+          ['Video', document.createTextNode(`${f.width ? `${f.width}×${f.height}` : '?'} · ${fmtDur(f.duration)} · ${fmtMb(f.size)}${f.codec ? ` · ${f.codec}` : ''}`)]] });
       };
-      const cols = [column('This file (in Review)', r.a), column('In your library', r.b)];
-      const each = (fn) => players.forEach((pl) => { try { fn(pl); } catch (e) { /* not ready yet */ } });
-      players.forEach((pl) => pl.video.addEventListener('play', () => players.forEach((o) => o.setMuted(o !== pl))));
+      const cols = [column('This file (in Review)', 'This file', r.a), column('In your library', 'Library', r.b)];
       const status = el('div', { className: 'srw-key-status srw-wf-status' });
       const decide = (e, action, question, done, opts) => window.SRW.confirmInline(e.currentTarget, question, async () => {
         window.SRW.setBusy(status, 'working…');
@@ -6461,50 +6395,34 @@
         window.SRW.notify('Review', done, 'success');
         closeReview(); loadReview();
       }, opts);
-      const option = (icon, label, text, onClick, cls = 'srw-btn') => el('div', { className: 'srw-wf-option' }, [
-        window.SRW.iconButton('button', icon, label, { className: cls, onClick }), el('div', { className: 'srw-hint', textContent: text })]);
+      const option = (icon, label, text, onClick, cls = 'srw-btn') => window.SRW.compareOption(window.SRW.iconButton('button', icon, label, { className: cls, onClick }), text);
       const a = (r.a.files || [])[0] || {};
       const b = (r.b.files || [])[0] || {};
       const shorter = a.duration && b.duration && a.duration < b.duration * 0.95 ? ` WARNING: this file is shorter (${fmtDur(a.duration)} against ${fmtDur(b.duration)}).` : '';
-      reviewViewer.replaceChildren(
-        el('div', { className: 'srw-wf' }, [
-          el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-            window.SRW.iconButton('button', 'faPlay', 'Play both', { className: 'srw-btn srw-btn-sm', onClick: () => each((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
-            window.SRW.iconButton('button', 'faPause', 'Pause both', { className: 'srw-btn srw-btn-sm', onClick: () => each((pl) => pl.video.pause()) }),
-            el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump both to 50 %', title: 'Both to the middle of their own length', onClick: () => each((pl) => pl.seek(pl.total * 0.5)) }),
-          ]),
-          el('p', {}, [el('strong', { textContent: `${c.provider} scene: ` }),
-            c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: c.title || c.provider_id }) : (c.title || c.provider_id),
-            ` · ${c.date || '?'} · ${c.studio || '?'}${c.minutes ? ` · ${c.minutes} min at the provider` : ''}`]),
-          el('div', { className: 'srw-cmp-grid' }, cols),
-          el('div', { className: 'srw-wf-options srw-wf-decide' }, [
-            option('faXmark', 'Not this one', 'The fingerprint at the provider is wrong. Nothing changes; the match is not offered again.', () => rejectMatch(s, c, p), 'srw-btn srw-btn-primary'),
-            option('faBoxArchive', `Keep #${r.b.id}`, 'Same scene: this file goes to the recycle bin and its Stash entry is removed.',
-              (e) => decide(e, 'keep', `Move this file to the recycle bin and remove scene #${id}? Scene #${r.b.id} stays as it is.`, `Scene #${r.b.id} kept, the other file is in the recycle bin.`, { danger: true })),
-            option('faArrowRight', 'Use this file instead', `Same scene: this file takes the place of the file in #${r.b.id}; the old file goes to the recycle bin.`,
-              (e) => decide(e, 'replace', `Replace the file of scene #${r.b.id} with this one? The old file goes to the recycle bin.${shorter}`, `The file of scene #${r.b.id} was replaced.`, { danger: true })),
-            option('faLayerGroup', 'Keep both', `Same scene: this file becomes a second file of #${r.b.id}. It stays where it is; nothing is deleted.`,
-              (e) => decide(e, 'both', `Add this file to scene #${r.b.id} as a second file?`, `The file is now a second file of scene #${r.b.id}.`)),
-          ]),
-          status,
-          el('div', { className: 'srw-toolbar' }, [el('button', { className: 'srw-btn', textContent: 'Back', onClick: back })]),
-        ]));
+      reviewViewer.replaceChildren(window.SRW.compareView({
+        top: [el('p', {}, [el('strong', { textContent: `${c.provider} scene: ` }),
+          c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: c.title || c.provider_id }) : (c.title || c.provider_id),
+          ` · ${c.date || '?'} · ${c.studio || '?'}${c.minutes ? ` · ${c.minutes} min at the provider` : ''}`])],
+        columns: cols,
+        options: [
+          option('faXmark', 'Not this one', 'The fingerprint at the provider is wrong. Nothing changes; the match is not offered again.', () => rejectMatch(s, c, p), 'srw-btn srw-btn-primary'),
+          option('faBoxArchive', `Keep #${r.b.id}`, 'Same scene: this file goes to the recycle bin and its Stash entry is removed.',
+            (e) => decide(e, 'keep', `Move this file to the recycle bin and remove scene #${id}? Scene #${r.b.id} stays as it is.`, `Scene #${r.b.id} kept, the other file is in the recycle bin.`, { danger: true })),
+          option('faArrowRight', 'Use this file instead', `Same scene: this file takes the place of the file in #${r.b.id}; the old file goes to the recycle bin.`,
+            (e) => decide(e, 'replace', `Replace the file of scene #${r.b.id} with this one? The old file goes to the recycle bin.${shorter}`, `The file of scene #${r.b.id} was replaced.`, { danger: true })),
+          option('faLayerGroup', 'Keep both', `Same scene: this file becomes a second file of #${r.b.id}. It stays where it is; nothing is deleted.`,
+            (e) => decide(e, 'both', `Add this file to scene #${r.b.id} as a second file?`, `The file is now a second file of scene #${r.b.id}.`)),
+        ],
+        status,
+        footer: [window.SRW.iconButton('button', 'faArrowLeft', 'Back', { className: 'srw-btn', onClick: back })],
+      }));
     }
 
     function renderReview(s) {
       const videos = [];
       // p.id 0 = "no pair": the backend then checks the review tag instead of pair membership.
       // After an action the list is read again: a scene that was identified has lost its tag and is gone (v0.171.0); otherwise it stays open.
-      const col = buildColumn({ id: 0, refresh: async () => { await loadReview(); if (allReview.some((x) => x.id === s.id)) openReview(s.id); else { closeReview(); } } }, 'review', s, videos);
-      const each = (fn) => videos.forEach((pl) => { try { fn(pl); } catch (e) { /* not ready yet */ } });
-      const bar = el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-        window.SRW.iconButton('button', 'faPlay', 'Play', { className: 'srw-btn srw-btn-sm', onClick: () => each((pl) => { const pr = pl.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
-        window.SRW.iconButton('button', 'faPause', 'Pause', { className: 'srw-btn srw-btn-sm', onClick: () => each((pl) => pl.video.pause()) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '−10 s', onClick: () => each((pl) => pl.seek(pl.time() - 10)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '+10 s', onClick: () => each((pl) => pl.seek(pl.time() + 10)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: '+60 s', onClick: () => each((pl) => pl.seek(pl.time() + 60)) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump to 50 %', onClick: () => each((pl) => pl.seek(pl.total * 0.5)) }),
-      ]);
+      const [col, aside] = buildColumn({ id: 0, refresh: async () => { await loadReview(); if (allReview.some((x) => x.id === s.id)) openReview(s.id); else { closeReview(); } } }, 'review', s, videos);
       const setMark = async (status) => {
         const r = await window.SRW.runOp('compare_review_status', { scene_id: s.id, status });
         if (r.error) { window.SRW.notify('Review', r.error, 'error'); return; }
@@ -6533,8 +6451,8 @@
       const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
         title: 'No provider will ever know it: leaves every list but “Dismissed”',
         onClick: async () => { if (await setReviewStatus(s.id, 'dismissed')) { closeReview(); loadReview(); } } });
-      const restoreBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
-      const doneBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Review done' });
+      const restoreBtn = window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { title: 'Restore: take it off “Dismissed” again', onClick: async () => { if (await setReviewStatus(s.id, 'restore')) { closeReview(); loadReview(); } } });
+      const doneBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Review done', title: 'Take the review tag off; everything else on the scene stays' });
       doneBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
         `Take the tag “Review: Identify Scene” off scene #${s.id}? Everything else on the scene stays; the state is saved to the backup file.`
           + (entry.provider_ids ? '' : ' It has no provider id, so it will be listed under Unidentified scenes again (use Dismiss if no provider knows it).'),
@@ -6548,20 +6466,16 @@
       let groupLine = null;
       if (entry.kind === 'movie') {
         groupLine = el('div', { className: 'srw-group-line' });
-        const right = col.querySelector('.srw-cmp-split-right');
         const panel = buildMoviePanel(s, groupLine);
-        if (right) right.prepend(panel); else col.appendChild(panel);
+        if (aside) aside.prepend(panel); else col.appendChild(panel);
       }
-      // (replaceChildren turns a null into the text "null": the film parts are left out of the list for single scenes)
-      reviewViewer.replaceChildren(...[
-        groupLine,
-        entry.kind === 'movie' ? filmSceneHit(s, entry) : null,
-        bar,
-        el('div', { className: 'srw-cmp-grid srw-cmp-grid-one' }, [col]),
-        el('div', { className: 'srw-toolbar' }, [doneBtn, ...(dismissed ? [restoreBtn] : [entry.status && entry.status !== 'open' ? reopenBtn : null,
-          entry.status === 'later' ? null : laterBtn, entry.status === 'nosource' ? null : noSourceBtn]), parkBtn,
-          dismissed ? null : dismissBtn].filter(Boolean)),
-      ].filter(Boolean));
+      const decisions = [doneBtn, ...(dismissed ? [restoreBtn] : [entry.status && entry.status !== 'open' ? reopenBtn : null,
+        entry.status === 'later' ? null : laterBtn, entry.status === 'nosource' ? null : noSourceBtn]), parkBtn.hidden ? null : parkBtn, dismissed ? null : dismissBtn];
+      reviewViewer.replaceChildren(window.SRW.compareView({
+        top: [groupLine, entry.kind === 'movie' ? filmSceneHit(s, entry) : null].filter(Boolean),
+        columns: [col, aside].filter(Boolean),
+        options: decisions.filter(Boolean).map((b) => window.SRW.compareOption(b)),
+      }));
     }
 
     // Re-check at the providers (v0.266.0): monthly on its own; the button asks now.

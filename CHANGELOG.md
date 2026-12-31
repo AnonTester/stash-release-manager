@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.321.1
+- All compare dialogs (Library and Import failed) look and work the same: player bar, your video(s), the provider scenes as boxes, and the decisions at the bottom with a line saying what each does.
+- Reload the plugin; rebuild the sidecar container so the versions match.
+
 ## 0.321.0
 - Coupled studios (Organize library > Shared fingerprints): a studio and its sub-studios, and pairs you couple yourself, count as one. An entry at the second studio is "in your library" when it shares a fingerprint with your file and the length fits, or has the same title and performers. "Not the same" takes a match back.
 - Shared fingerprints: the status choice is in the filter bar; "Keep this id" and "That's it" as in the Fingerprint check.

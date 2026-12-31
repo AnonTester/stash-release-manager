@@ -2730,3 +2730,12 @@ label.srw-changed { display: inline-block; }
 .srw-release-item.srw-source-row { flex-wrap: nowrap; }
 .srw-source-info { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.5rem; min-width: 0; overflow-wrap: anywhere; }
 .srw-source-row > .srw-rr-actions { flex: 0 0 auto; }
+
+/* The compare dialog (v0.321.1): one video alone stands centred and not wider than needed; the provider scenes are boxes side by side. */
+.srw-wf .srw-cmp-grid.srw-cv-one { grid-template-columns: minmax(0, 60rem); justify-content: center; }
+.srw-cv-boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); gap: 0.6rem; align-items: stretch; }
+.srw-cv-boxes > :not(.srw-wf-box) { grid-column: 1 / -1; }
+.srw-wf-box.srw-movie-hit { display: block; }
+.srw-cv-boxes > .srw-wf-box { display: flex; flex-direction: column; justify-content: space-between; }
+.srw-wf-options.srw-cv-own { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); margin-top: 0.6rem; }
+.srw-cv .srw-cmp-split-right { min-width: 0; }

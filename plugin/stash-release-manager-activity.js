@@ -104,11 +104,10 @@
   // The dialog: both videos on one row, the two stash-box scenes under them, the decisions at the bottom.
   function openFailedImportDialog(r, { uploadEnabled: canSubmit, onChanged }) {
     const { el, confirmInline, runOp, notify } = window.SRW;
-    const body = el('div', { className: 'srw-wf' }, [el('p', { className: 'srw-hint', textContent: 'Loading both videos…' })]);
-    const players = [];
-    const stopPlayers = () => players.splice(0).forEach((p) => { try { p.video.pause(); p.video.removeAttribute('src'); p.video.load(); } catch (e) { /* gone */ } });
-    const modal = window.SRW.openModal(`Import failed: ${r.title || ''}`, body, { size: 'modal-xl srw-modal-wide', onClose: stopPlayers });
-    const close = () => { stopPlayers(); modal.close(); };
+    const dialog = window.SRW.compareDialog(`Import failed: ${r.title || ''}`, { waiting: 'Loading both videos…' });
+    const { body } = dialog;
+    const { close } = dialog;
+    const stopPlayers = dialog.stop;
     const args = { provider: r.provider, scene_stashdb_id: r.scene_stashdb_id };
 
     const cover = (provider, id, fallback) => {
@@ -117,50 +116,32 @@
       window.SRW.coverImage(img, { kind: 'scene', provider, id, fallback: fallback || '', link: a, onNone: () => a.replaceWith(el('div', { className: 'srw-hint', textContent: 'no cover' })) });
       return a;
     };
-    const lines = (rows) => el('div', { className: 'srw-wf-facts' }, rows.filter(Boolean).map(([k, v]) => el('div', {}, [el('span', { className: 'srw-hint', textContent: `${k} ` }), v])));
     const sceneLink = (card) => el('a', { href: `/scenes/${card.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: card.title || `scene ${card.id}` });
     const fileFacts = (card) => {
       const f = card.file || {};
       const name = (f.path || '').split('/').pop();
-      return lines([
+      return [
         ['Scene', sceneLink(card)],
         ['File', el('span', { title: f.path || '', textContent: name || '?' })],
         ['Video', document.createTextNode(`${f.width ? `${f.width}×${f.height}` : '?'} · ${wfClock(f.duration)} min · ${wfSize(f.size)}${f.codec ? ` · ${f.codec}` : ''}`)],
-      ]);
+      ];
     };
-    const videoCol = (heading, card, hint) => {
-      if (!card) return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: heading }), el('p', { className: 'srw-hint', textContent: hint })]);
-      const { video, note, pl } = window.SRW.buildScenePlayer(card.id, card.file && card.file.path, card.file && card.file.duration);
-      players.push(pl);
-      return el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: heading }), video, note, fileFacts(card)]);
-    };
-    const boxCol = (heading, provider, id, fallback, title, rows) => el('div', { className: 'srw-cmp-col srw-wf-box' }, [
-      el('h5', { textContent: heading }),
-      el('div', { className: 'srw-wf-boxbody' }, [id ? cover(provider, id, fallback) : null,
-        el('div', {}, [el('div', { className: 'srw-wf-title', textContent: title }), lines(rows)])].filter(Boolean)),
-    ]);
+    const videoCol = (heading, card, hint, name) => (card
+      ? window.SRW.compareColumn({ heading, name, sceneId: card.id, path: card.file && card.file.path, seconds: card.file && card.file.duration, facts: fileFacts(card) })
+      : window.SRW.compareColumn({ heading, extras: [el('p', { className: 'srw-hint', textContent: hint })] }));
+    const boxCol = (heading, provider, id, fallback, title, rows) => window.SRW.compareBox({ heading, title, facts: rows, cover: id ? cover(provider, id, fallback) : el('span') });
 
     function render(v) {
       const wantedCast = (r.cast_names || '').split('|').filter(Boolean).join(', ');
       const wantedRows = [['Studio', document.createTextNode(r.studio_name || '—')], ['Date', document.createTextNode(r.scene_date || '—')], wantedCast ? ['Cast', document.createTextNode(wantedCast)] : null];
       const found = v.found;
       const status = el('div', { className: 'srw-key-status srw-wf-status' });
-      const each = (fn) => players.forEach((p) => { try { fn(p); } catch (e) { /* not ready yet */ } });
-      const bar = el('div', { className: 'srw-toolbar srw-cmp-bar' }, [
-        window.SRW.iconButton('button', 'faPlay', 'Play both', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => { const pr = p.video.play(); if (pr && pr.catch) pr.catch(() => {}); }) }),
-        window.SRW.iconButton('button', 'faPause', 'Pause both', { className: 'srw-btn srw-btn-sm', onClick: () => each((p) => p.video.pause()) }),
-        el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Jump both to 50 %', title: 'Both to the middle of their own length',
-          onClick: () => each((p) => p.seek(p.total * 0.5)) }),
-        el('span', { className: 'srw-hint', textContent: v.local ? 'Sound comes from whichever player you press play on.' : '' }),
-      ]);
-      if (players.length > 1) players.forEach((p) => p.video.addEventListener('play', () => players.forEach((o) => o.setMuted(o !== p))));
-
-      const top = el('div', { className: 'srw-cmp-grid' }, [
-        v.local ? videoCol(v.is_upgrade ? 'Your file (it would be replaced)' : 'In your library', v.local, '')
-          : el('div', { className: 'srw-cmp-col' }, [el('h5', { textContent: 'Not in your library' }), cover(r.provider, r.scene_stashdb_id, r.image_url),
-            el('p', { className: 'srw-hint', textContent: `There is no file of “${r.title || ''}” yet.` })]),
-        videoCol('Downloaded file', v.downloaded, 'Stash no longer has a scene for this file.'),
-      ]);
+      const columns = [
+        v.local ? videoCol(v.is_upgrade ? 'Your file (it would be replaced)' : 'In your library', v.local, '', 'Library')
+          : window.SRW.compareColumn({ heading: 'Not in your library', extras: [cover(r.provider, r.scene_stashdb_id, r.image_url),
+            el('p', { className: 'srw-hint', textContent: `There is no file of “${r.title || ''}” yet.` })] }),
+        videoCol('Downloaded file', v.downloaded, 'Stash no longer has a scene for this file.', 'Download'),
+      ];
       const under = el('div', { className: 'srw-cmp-grid' }, [
         boxCol('The scene you wanted', r.provider, r.scene_stashdb_id, r.image_url, r.title || '', wantedRows),
         found ? boxCol(found.source === 'name' ? 'The release name points to' : 'The download matches', r.provider, found.id, '', found.title || found.id,
@@ -182,8 +163,7 @@
           if (onChanged) onChanged('gone'); // the download left this tab (imported, discarded, taken for another scene ...)
         } catch (err) { status.textContent = ` error: ${err.message}`; }
       };
-      const option = (icon, label, text, onClick, cls = 'srw-btn') => el('div', { className: 'srw-wf-option' }, [
-        window.SRW.iconButton('button', icon, label, { className: cls, onClick }), el('div', { className: 'srw-hint', textContent: text })]);
+      const option = (icon, label, text, onClick, cls = 'srw-btn') => window.SRW.compareOption(window.SRW.iconButton('button', icon, label, { className: cls, onClick }), text);
       const shorter = /shorter than your file/.test(v.verdict.text) ? ` WARNING: ${v.verdict.text.split('. ').pop()}` : '';
       const renamerNote = (res) => ((res.left_to_renamer || (res.organized && res.organized.left_to_renamer) || []).length
         ? ` The file is named by ${(res.left_to_renamer || res.organized.left_to_renamer).join(', ')}.` : '');
@@ -261,13 +241,11 @@
           } catch (err) { status.textContent = ` error: ${err.message}`; } finally { button.disabled = false; }
         }));
 
-      body.replaceChildren(
-        el('div', { className: `srw-wf-verdict srw-wf-${v.verdict.tone}`, textContent: v.verdict.text }),
-        el('div', { className: 'srw-hint', textContent: v.release_name ? `Downloaded release: ${v.release_name}` : '' }),
-        bar, top, under,
-        el('h5', { className: 'srw-wf-decide', textContent: 'What do you want to do?' }),
-        el('div', { className: 'srw-wf-options' }, options), status,
-      );
+      dialog.show(window.SRW.compareView({
+        top: [el('div', { className: `srw-wf-verdict srw-wf-${v.verdict.tone}`, textContent: v.verdict.text }),
+          el('div', { className: 'srw-hint', textContent: v.release_name ? `Downloaded release: ${v.release_name}` : '' })],
+        columns, below: [under], question: 'What do you want to do?', options, status,
+      }));
     }
     async function load() {
       try {
