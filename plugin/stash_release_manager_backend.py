@@ -878,6 +878,10 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _get(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/group", timeout=120)
     elif mode == "maintenance_check_choose":
         result = _post(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/choose", {"candidate_id": args.get("candidate_id")}, timeout=120)
+    elif mode in ("maintenance_takeover_preview", "maintenance_takeover_name", "maintenance_takeover_apply"):
+        step = mode.rsplit("_", 1)[1]
+        body = {"kind": args.get("kind"), "ref": args.get("ref"), "candidate_id": args.get("candidate_id"), "choice": args.get("choice")}
+        result = _post(sidecar_url, f"/maintenance/take-over/{step}", body, timeout=900 if step == "apply" else 120)
     elif mode == "maintenance_check_recheck":
         result = _post(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/recheck", {}, timeout=120)
     elif mode == "maintenance_check_confirm":

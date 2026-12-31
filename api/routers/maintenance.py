@@ -34,6 +34,7 @@ import own_ids
 import quality_profile_repo
 import release_repo
 import library_rename
+import take_over
 import upgrades
 import vr_check
 import duration_check
@@ -1498,6 +1499,77 @@ def choose_candidate(finding_id: int, body: dict):
     library_check_repo.set_finding_status(_db, finding_id, "applied", applied_title=result["title"])
     history.event("info", "maintenance", f"Fingerprint check: \"{finding.get('scene_title')}\" is now \"{result['title']}\"", details={"scene": finding.get("scene_id")})
     return {"ok": True, "changed": True, "title": result["title"]}
+
+
+# --- choosing a provider scene field by field (v0.325.0, take_over.py) ---
+
+def _take_over_target(body):
+    """(what it is about, scene id, endpoint, provider scene id) of {"kind": "finding" | "shared", "ref", "candidate_id"}."""
+    kind, ref, target = body.get("kind"), body.get("ref"), str(body.get("candidate_id") or "")
+    stash = _get_stash_client()
+    if kind == "finding":
+        finding = library_check_repo.get_finding(_db, int(ref))
+        if not finding or finding.get("status") != "pending":
+            raise HTTPException(status_code=404, detail="no open finding with this id")
+        if target not in [c["id"] for c in finding["candidates"]]:
+            raise HTTPException(status_code=400, detail="this is not one of the finding's candidates")
+        _lookup, _prow, endpoint = _finding_provider(finding)
+        return finding, finding["scene_id"], endpoint or stash.stashdb_endpoint, target
+    if kind == "shared":
+        row = next((r for r in shared_fingerprint.rows(_db) if str(r["scene_id"]) == str(ref)), None)
+        if row is None:
+            raise HTTPException(status_code=404, detail="this scene is not on the list (any more)")
+        if target not in {c["id"] for c in row["candidates"]}:
+            raise HTTPException(status_code=400, detail="that scene is not one of the candidates")
+        endpoint = _importer().endpoint_of(row["provider"])
+        if not endpoint:
+            raise HTTPException(status_code=400, detail=f"provider {row['provider']} is not set up")
+        return row, row["scene_id"], endpoint, target
+    raise HTTPException(status_code=400, detail="kind must be 'finding' or 'shared'")
+
+
+def _take_over_call(fn):
+    try:
+        return fn()
+    except HTTPException:
+        raise
+    except RuntimeError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:  # noqa: BLE001
+        logger.exception("take over failed")
+        raise HTTPException(status_code=500, detail=f"{type(e).__name__}: {e}")
+
+
+@router.post("/take-over/preview")
+def take_over_preview(body: dict):
+    _about, scene_id, endpoint, target = _take_over_target(body)
+    return _take_over_call(lambda: take_over.preview(_get_stash_client(), _organizer(), scene_id, endpoint, target))
+
+
+@router.post("/take-over/name")
+def take_over_name(body: dict):
+    _about, scene_id, endpoint, target = _take_over_target(body)
+    return _take_over_call(lambda: take_over.filename(_get_stash_client(), _organizer(), scene_id, endpoint, target, body.get("choice") or {}))
+
+
+@router.post("/take-over/apply")
+def take_over_apply(body: dict):
+    about, scene_id, endpoint, target = _take_over_target(body)
+    importer = _importer()
+    result = _take_over_call(lambda: take_over.apply(_get_stash_client(), _organizer(), scene_id, endpoint, target, body.get("choice") or {},
+                                                     backup=lambda: importer._backup_scene(scene_id, "take-over")))
+    if result["took_id"]:
+        own_ids.record(_db, scene_id, target, "fingerprint check" if body["kind"] == "finding" else "several matches")
+    title = about.get("scene_title") if body["kind"] == "finding" else about.get("local_title")
+    if body["kind"] == "finding":
+        library_check_repo.set_finding_status(_db, about["id"], "applied", applied_title=result["title"] or "Saved by you")
+    elif result["took_id"]:
+        shared_fingerprint.set_status(_db, scene_id, "retagged", note=about["tag_id"], tag_id=target)
+    else:
+        shared_fingerprint.set_status(_db, scene_id, "kept")
+    history.event("info", "maintenance", f"Chosen by you: \"{title}\" saved as \"{result['title']}\"" + (" and renamed" if result["renamed"] else ""),
+                  details={"scene": scene_id, "provider_scene": target if result["took_id"] else None})
+    return result
 
 
 @router.post("/library-check/findings/{finding_id}/recheck")

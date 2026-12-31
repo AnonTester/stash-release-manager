@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.324.0';
+  const PLUGIN_VERSION = '0.325.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -1731,6 +1731,146 @@
       show(view) { stopVideos(body); body.replaceChildren(view); },
       close: () => { stopVideos(body); modal.close(); },
     };
+  }
+
+  // Choosing a provider scene field by field (v0.325.0, api/take_over.py). The dialog's content is swapped for three columns (the provider's value,
+  // the scene's value, what will be saved); "Back" returns to the matches. args = {kind, ref, candidate_id}; onSaved(result) after the save.
+  async function takeOver({ dialog, args, label, onSaved }) {
+    const body = dialog.body;
+    const before = [...body.childNodes];
+    body.querySelectorAll('video').forEach((v) => v.pause());
+    const back = () => body.replaceChildren(...before);
+    const backBtn = () => iconButton('button', 'faArrowLeft', 'Back to the matches', { className: 'srw-btn srw-btn-sm', onClick: back });
+    const wait = el('p', { className: 'srw-hint', textContent: 'Reading the scene and the provider…' });
+    body.replaceChildren(el('div', { className: 'srw-toolbar' }, [backBtn()]), wait);
+    const data = await runOp('maintenance_takeover_preview', args);
+    if (!wait.isConnected) return;
+    if (data.error) { wait.textContent = `error: ${data.error}`; return; }
+
+    const choice = { studio: data.studio.default, cover: data.cover.default, rename: data.filename.possible };
+    data.fields.forEach((f) => { choice[f.key] = f[f.default]; });
+    ['performers', 'tags', 'ids'].forEach((k) => { choice[k] = new Set(data[k].filter((e) => e.checked).map((e) => e.key)); });
+    const wire = () => ({ ...choice, performers: [...choice.performers], tags: [...choice.tags], ids: [...choice.ids] });
+
+    const nameNew = el('span', {});
+    const nameNote = el('div', { className: 'srw-hint' });
+    const renameBox = el('input', { type: 'checkbox', checked: choice.rename, onChange: () => { choice.rename = renameBox.checked; } });
+    const renameLabel = el('label', { className: 'srw-to-check' }, [renameBox, ' Rename']);
+    const showName = (n) => {
+      nameNew.textContent = n.new || '—';
+      nameNote.textContent = n.reason ? `Not renamed: ${n.reason}.` : '';
+      renameBox.disabled = !n.possible;
+      renameLabel.hidden = !n.possible;
+    };
+    showName(data.filename);
+    let nameTimer = null; let nameRun = 0;
+    // The name follows title, date, studio and tags.
+    const renamed = () => {
+      clearTimeout(nameTimer);
+      nameTimer = setTimeout(async () => {
+        const mine = ++nameRun;
+        const r = await runOp('maintenance_takeover_name', { ...args, choice: wire() });
+        if (mine === nameRun && !r.error) { showName(r); renameBox.checked = r.possible && choice.rename; }
+      }, 600);
+    };
+
+    const cell = (column, children, props = {}) => el('div', { className: 'srw-to-cell', 'data-column': column, ...props }, children);
+    const row = (name, cells) => el('div', { className: 'srw-to-row' }, [el('div', { className: 'srw-to-label', textContent: name }), ...cells]);
+    const setters = []; // "All new" / "Keep current"
+    // A row where one of two values wins: a click on a value takes it; `editor` shows (and for text lets you change) what will be saved.
+    const either = (name, values, take, editor, isPicked, notWithAll = false) => {
+      const buttons = ['new', 'current'].map((side) => {
+        const b = el('button', { type: 'button', className: 'srw-to-pick', title: side === 'new' ? 'Take the new value' : 'Keep the current value' }, [values[side]()]);
+        b.addEventListener('click', () => { take(side); paint(); renamed(); });
+        return [side, b];
+      });
+      const paint = () => buttons.forEach(([side, b]) => b.classList.toggle('srw-to-picked', isPicked(side)));
+      setters.push((side) => { if (!(notWithAll && side === 'new') && !buttons.find(([s]) => s === side)[1].disabled) take(side); paint(); });
+      paint();
+      return { node: row(name, [cell('New', [buttons[0][1]]), cell('Current', [buttons[1][1]]), cell('Will be saved', [editor])]), buttons: Object.fromEntries(buttons), paint };
+    };
+    const text = (v) => el('span', { textContent: v || '—' });
+
+    const rows = [];
+    const cover = el('img', { className: 'srw-to-cover', alt: 'cover that will be saved' });
+    const currentCover = () => el('img', { className: 'srw-to-cover', alt: 'current cover', src: `/scene/${data.scene_id}/screenshot` });
+    const newCover = () => (data.cover.new ? el('img', { className: 'srw-to-cover', alt: 'new cover', src: data.cover.new }) : text(''));
+    const showCover = () => { cover.src = choice.cover === 'new' ? data.cover.new : `/scene/${data.scene_id}/screenshot`; };
+    showCover();
+    const coverRow = either('Cover', { new: newCover, current: currentCover }, (side) => { choice.cover = side; showCover(); }, cover, (side) => choice.cover === side);
+    coverRow.buttons.new.disabled = !data.cover.new;
+    rows.push(coverRow.node);
+
+    const titles = { title: 'Title', date: 'Date', details: 'Description' };
+    data.fields.forEach((f) => {
+      const input = f.key === 'details' ? el('textarea', { rows: 5, className: 'srw-input srw-to-input' }) : el('input', { type: 'text', className: 'srw-input srw-to-input' });
+      input.value = choice[f.key];
+      const r = either(titles[f.key], { new: () => text(f.new), current: () => text(f.current) },
+        (side) => { choice[f.key] = f[side]; input.value = f[side]; }, input, (side) => choice[f.key] === f[side]);
+      input.addEventListener('input', () => { choice[f.key] = input.value; r.paint(); renamed(); });
+      rows.push(r.node);
+    });
+
+    const s = data.studio;
+    const studioSaved = el('span', {});
+    const showStudio = () => { studioSaved.textContent = choice.studio === 'new' ? `${s.new}${s.new_known ? '' : ' (will be created)'}` : (s.current || '—'); };
+    showStudio();
+    const studioRow = either('Studio', { new: () => text(s.new && !s.new_known ? `${s.new} (not in Stash)` : s.new), current: () => text(s.current) },
+      (side) => { choice.studio = side; showStudio(); }, studioSaved, (side) => choice.studio === side, !s.new_known); // "All new" creates nothing
+    studioRow.buttons.new.disabled = !s.new;
+    rows.push(studioRow.node);
+
+    // Lists: every entry has its own tick.
+    const list = (name, key, entries, describe) => {
+      if (!entries.length) return row(name, [cell('New', [text('')]), cell('Current', [text('')]), cell('Will be saved', [text('')])]);
+      const lines = entries.map((e) => {
+        const box = el('input', { type: 'checkbox', checked: choice[key].has(e.key) });
+        const set = (on) => {
+          box.checked = on;
+          choice[key][on ? 'add' : 'delete'](e.key);
+          // one id per provider
+          if (on && key === 'ids') lines.forEach((l) => { if (l.entry !== e && l.entry.endpoint === e.endpoint) l.set(false); });
+          if (key === 'tags') renamed();
+        };
+        box.addEventListener('change', () => set(box.checked));
+        return { entry: e, set, node: el('div', { className: 'srw-to-line' }, [
+          cell('New', [text(e.new ? describe(e) : '')]), cell('Current', [text(e.current ? describe(e) : '')]),
+          cell('Will be saved', [el('label', { className: 'srw-to-check' }, [box, ` ${describe(e)}${e.known === false ? ' (create new)' : ''}`])])]) };
+      });
+      // "All new": the provider's entries in place of the current ones (known ones only: nothing is created unasked). "Keep current": as it was.
+      setters.push((side) => {
+        const wanted = (e) => (side === 'new' ? e.new && e.known !== false : e.current);
+        if (key === 'ids' && !lines.some((l) => wanted(l.entry))) return;
+        lines.filter((l) => !wanted(l.entry)).forEach((l) => l.set(false));
+        lines.filter((l) => wanted(l.entry)).forEach((l) => l.set(true));
+      });
+      return el('div', { className: 'srw-to-row srw-to-list' }, [el('div', { className: 'srw-to-label', textContent: name }), el('div', { className: 'srw-to-lines' }, lines.map((l) => l.node))]);
+    };
+    rows.push(list('Performers', 'performers', data.performers, (e) => e.name));
+    rows.push(list('Tags', 'tags', data.tags, (e) => e.name));
+    rows.push(list('Scene ids', 'ids', data.ids, (e) => `${e.label} ${e.stash_id.slice(0, 8)}`));
+    rows.push(row('File name', [cell('New', [nameNew]), cell('Current', [text(data.filename.current)]), cell('Will be saved', [renameLabel, nameNote])]));
+
+    const save = iconButton('button', 'faCheck', 'Save', { className: 'srw-btn srw-btn-primary', title: 'Save: write what stands under “Will be saved”' });
+    save.addEventListener('click', () => confirmInline(save, `Save this to the scene${choice.rename && !renameBox.disabled ? ' and rename the file' : ''}?`, async () => {
+      save.style.display = '';
+      save.disabled = true;
+      const res = await runOp('maintenance_takeover_apply', { ...args, choice: wire() });
+      if (res.error) { save.disabled = false; notify(label, res.error, 'error'); return; }
+      notify(label, `Saved: "${res.title}"${res.renamed ? ', file renamed' : ''}${res.rename_problem ? `. NOT renamed: ${res.rename_problem}` : ''}.`, res.rename_problem ? 'error' : 'success');
+      dialog.modal.close();
+      await onSaved(res);
+    }));
+    const all = (side) => { setters.forEach((f) => f(side)); renamed(); };
+    body.replaceChildren(
+      el('div', { className: 'srw-toolbar' }, [backBtn(),
+        iconButton('button', 'faAnglesRight', 'All new', { className: 'srw-btn srw-btn-sm', title: 'All new: take everything the provider has', onClick: () => all('new') }),
+        iconButton('button', 'faAnglesLeft', 'Keep current', { className: 'srw-btn srw-btn-sm', title: 'Keep current: leave the scene’s values as they are', onClick: () => all('current') }),
+        el('span', { className: 'srw-hint', textContent: `${data.provider}: click a value to take it. Nothing is saved before “Save”.` })]),
+      el('div', { className: 'srw-to' }, [
+        el('div', { className: 'srw-to-row srw-to-head' }, [el('div', {}), el('div', { textContent: 'New' }), el('div', { textContent: 'Current' }), el('div', { textContent: 'Will be saved' })]),
+        ...rows]),
+      el('div', { className: 'srw-toolbar' }, [save]));
   }
 
   // Five real frames cut from THIS file: a decision made by looking needs them.
@@ -4424,7 +4564,7 @@
     describeProgress, applyProgress, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
-    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, compareColumn, compareBox, compareOption, compareView, compareDialog, stopVideos, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
+    buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, compareColumn, compareBox, compareOption, compareView, compareDialog, takeOver, stopVideos, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,
   };
   startActivityWatch();
   loadProviders();

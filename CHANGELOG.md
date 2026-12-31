@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.325.0
+
+- Fingerprint check: "That's it" no longer overwrites the scene outright. It shows three columns (new, current, will be saved) for cover, title, date, description, studio, performers, tags, scene ids and file name; you choose each one. Your own tags and performers stay unless you untick them, and nothing unknown is created unless you tick it.
+- A performer created on the way now gets the id of the provider it came from (before: always filed as a StashDB id).
+
 ## 0.324.0
 
 - Convert: a file whose sound cannot be read in full can be converted anyway ("Convert with gaps", per row and in the selection bar); those parts are silent. Such files appear under "Sound incomplete" after a Retry.

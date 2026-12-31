@@ -189,6 +189,7 @@ query($source: ScraperSourceInput!, $input: ScrapeSingleSceneInput!) {
     }
     tags { stored_id name }
     remote_site_id
+    image
   }
 }
 """
@@ -1306,7 +1307,7 @@ class StashClient:
                 return {"id": str(local_id), "title": f"(alias: same video as local scene {local_id})"}
         return None
 
-    def create_performer_from_scraped(self, scraped_performer):
+    def create_performer_from_scraped(self, scraped_performer, endpoint=None):
         """Creates a local performer from a `scrapeSingleScene`
         `ScrapedPerformer` entry (see SCRAPE_SCENE_BY_STASHDB_ID_QUERY,
         widened 2026-09-19 to request the full field set below rather
@@ -1356,7 +1357,7 @@ class StashClient:
             "death_date": scraped_performer.get("death_date"),
             "alias_list": [a.strip() for a in aliases.split(",") if a.strip()] if aliases else [],
             "image": images[0] if images else None,
-            "stash_ids": [{"endpoint": self.stashdb_endpoint, "stash_id": scraped_performer.get("remote_site_id")}],
+            "stash_ids": [{"endpoint": endpoint or self.stashdb_endpoint, "stash_id": scraped_performer.get("remote_site_id")}],
         }
         variables = {"input": {k: v for k, v in input_fields.items() if v is not None}}
         data = self._graphql(
@@ -1437,7 +1438,7 @@ class StashClient:
                 if p.get("stored_id"):
                     continue
                 try:
-                    performer_ids.append(self.create_performer_from_scraped(p))
+                    performer_ids.append(self.create_performer_from_scraped(p, endpoint))
                 except Exception:
                     logger.exception("retag_scene: failed to auto-create missing performer %r", p.get("name"))
         if performer_ids:
@@ -1521,6 +1522,16 @@ class StashClient:
         self._graphql(STUDIO_SET_STASH_IDS_MUTATION, {"input": {"id": str(studio_id), "stash_ids": stash_ids}})
         logger.info("linked local studio %s to %s id %s", studio_id, endpoint, stash_id)
         return True
+
+    def create_studio(self, name, endpoint, stash_id=None):
+        """A studio the provider lists and Stash does not know (v0.325.0, only when the user picks it)."""
+        fields = {"name": name}
+        if stash_id:
+            fields["stash_ids"] = [{"endpoint": endpoint, "stash_id": stash_id}]
+        return self._graphql("mutation($i: StudioCreateInput!) { studioCreate(input: $i) { id } }", {"i": fields})["studioCreate"]["id"]
+
+    def update_scene(self, fields):
+        return self._graphql(SCENE_UPDATE_MUTATION, {"input": fields})["sceneUpdate"]
 
     def studio_stash_ids(self, studio_id):
         data = self._graphql(STUDIO_STASH_IDS_QUERY, {"id": str(studio_id)})

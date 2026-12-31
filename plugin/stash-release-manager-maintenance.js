@@ -879,23 +879,27 @@
     };
 
     const plain = (t) => ` ${(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()} `;
-    const card = (f, c, d, done) => {
+    const card = (f, c, d, dialog) => {
       const provider = f.provider || 'stashdb';
       const take = window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
-        title: c.current ? 'Keep this id; the finding closes' : 'Give your scene this id: title, date, studio, performers and tags are taken over; files are not touched' });
-      take.addEventListener('click', () => confirmInline(take, c.current
-        ? `“${f.scene_title}” keeps its id and the finding closes. Correct?`
-        : `Give “${f.scene_title}” the id of “${c.title || c.id}”? Title, date, details, studio, performers and tags are taken over; files are not touched.`, async () => {
-        take.style.display = '';
-        take.disabled = true;
-        const res = await window.SRW.runOp('maintenance_check_choose', { finding_id: f.id, candidate_id: c.id });
-        if (res.error) { take.disabled = false; window.SRW.notify('Fingerprint check', res.error, 'error'); return; }
-        window.SRW.notify('Fingerprint check', res.changed ? `"${f.scene_title}" is now "${res.title}".` : `"${f.scene_title}" keeps its id.`, 'success');
-        done();
+        title: c.current ? 'Keep this id; the finding closes' : 'Compare with your scene and choose what to take over' });
+      const finished = async () => {
         await refresh();
         // The finding is gone with its "Add to group" button: a movie scene without a group is offered one right here (v0.312.1).
         if (f.movie && !(f.groups || []).length) addToGroup(f);
-      }));
+      };
+      take.addEventListener('click', () => {
+        if (!c.current) { window.SRW.takeOver({ dialog, args: { kind: 'finding', ref: f.id, candidate_id: c.id }, label: 'Fingerprint check', onSaved: finished }); return; }
+        confirmInline(take, `“${f.scene_title}” keeps its id and the finding closes. Correct?`, async () => {
+          take.style.display = '';
+          take.disabled = true;
+          const res = await window.SRW.runOp('maintenance_check_choose', { finding_id: f.id, candidate_id: c.id });
+          if (res.error) { take.disabled = false; window.SRW.notify('Fingerprint check', res.error, 'error'); return; }
+          window.SRW.notify('Fingerprint check', `"${f.scene_title}" keeps its id.`, 'success');
+          dialog.modal.close();
+          await finished();
+        });
+      });
       if (c.held_by) { take.disabled = true; take.title = `Held by scene #${c.held_by}`; }
       return matchCard({ provider, url: window.SRW.sceneUrl(provider, c.id), image: c.image_url, title: c.title || c.id,
         studio: c.studio, date: c.date, minutes: c.minutes, cast: c.performers,
@@ -908,7 +912,8 @@
 
     // "Compare and decide", as on Unidentified scenes: your file plays on the left, the candidates stand on the right.
     async function compare(f) {
-      const { modal, body, show } = openMatchDialog(f.kind === 'mismatch' ? 'Wrong ID: is it this one?' : 'Several matches: which one is it?', f.scene_title, 'Asking the provider about the matches…');
+      const dialog = openMatchDialog(f.kind === 'mismatch' ? 'Wrong ID: is it this one?' : 'Several matches: which one is it?', f.scene_title, 'Asking the provider about the matches…');
+      const { modal, body, show } = dialog;
       const d = await loadDetails(f);
       if (!d || d.missing) {
         details.delete(f.id);
@@ -920,7 +925,7 @@
         el('div', { className: 'srw-hint', textContent: `${d.candidates.length} match(es). Play the video and check the performers; at most one is right.` }),
         f.movie ? el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-hint', textContent: longMovie(f) ? `${Math.round(f.seconds / 60)} min: probably the whole film.` : 'Not one scene but the whole film?' }),
           window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', { className: 'srw-btn srw-btn-sm', onClick: () => { modal.close(); wholeFilmDialog(f); } })]) : null,
-        ...d.candidates.map((c) => card(f, c, d, () => modal.close()))].filter(Boolean));
+        ...d.candidates.map((c) => card(f, c, d, dialog))].filter(Boolean));
     }
 
     // "Add to group" for a movie scene without one: the same tools as on Movies & groups, for its movie folder.
@@ -1971,23 +1976,12 @@
         const isTag = x.id === c.tag_id;
         const take = c.status !== 'open' ? null : window.SRW.iconButton('button', 'faCheck', 'That’s it', { className: 'srw-btn srw-btn-sm srw-btn-primary',
           title: isTag ? 'Keep this id; the scene is not listed again'
-            : 'Give your scene this provider scene (title, date, studio, performers); your scene is saved first. A file in scenes/ is renamed / moved to match.' });
+            : 'Compare with your scene and choose what to take over; your scene is saved first.' });
         if (take && isTag) {
           take.addEventListener('click', () => confirmInline(take, `“${titleOf(c)}” keeps its id and is not listed again. Correct?`, async () => { dialog.modal.close(); await decide('organize_shared_keep', c); }));
         }
         else if (take) {
-          take.addEventListener('click', () => confirmInline(take, `Give "${titleOf(c)}" the scene "${x.title}" (${x.studio || '?'}, ${x.date || '?'})? Its metadata is replaced (the old state is saved), and a file in scenes/ is renamed / moved to match.`, async () => {
-            const res = await window.SRW.runOp('organize_shared_use', { scene_id: c.scene_id, candidate_id: x.id });
-            if (res.error) { notify('Several matches', res.error, 'error'); return; }
-            const org = res.organized;
-            const why = org && ((org.failed || [])[0] || (org.not_organized || [])[0]);
-            notify('Several matches', !org ? 'Done. The file keeps its name and place (not a file of scenes/).'
-              : (org.left_to_renamer || []).length ? `Done. The file is left to ${org.left_to_renamer.join(', ')}.`
-                : why ? `The scene is changed, but the file was NOT renamed: ${why.reason || 'see Organize library'}.`
-                  : (org.done || []).length ? 'Done. The file is renamed / moved.' : 'Done. The file already had the right name.', why ? 'error' : 'success');
-            dialog.modal.close();
-            await load();
-          }));
+          take.addEventListener('click', () => window.SRW.takeOver({ dialog, args: { kind: 'shared', ref: c.scene_id, candidate_id: x.id }, label: 'Several matches', onSaved: () => load() }));
         }
         return matchCard({
           provider, url: window.SRW.sceneUrl(provider, x.id), image: x.image_url, title: x.title || x.id,
