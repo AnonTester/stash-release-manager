@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.321.4';
+  const PLUGIN_VERSION = '0.321.5';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -1485,6 +1485,7 @@
   // registry.add(element, [presets that make it inert], reason); registry.apply(preset).
   function createScopeStateRegistry() {
     const entries = [];
+    const whisparrOnly = [];
     return {
       add(element, inertIn, reason) {
         if (!element) return;
@@ -1494,7 +1495,10 @@
         if (first && (first.tagName === 'H4' || first.classList.contains('srw-subsection-heading'))) first.after(hint); else element.prepend(hint);
         entries.push({ element, inertIn, hint });
       },
+      // not greyed out but gone: what concerns Whisparr alone
+      onlyWithWhisparr(element) { if (element) whisparrOnly.push(element); },
       apply(preset) {
+        whisparrOnly.forEach((element) => { element.hidden = preset === 'no_whisparr'; });
         entries.forEach(({ element, inertIn, hint }) => {
           const inert = inertIn.includes(preset);
           element.inert = inert;
@@ -2076,7 +2080,7 @@
     } else if (result.search_skipped) {
       notify(`Added to wishlist: ${name}`, 'Not searched now -- the scheduled search will find it. "Search now" looks right away.', 'success');
     } else if (!result.search_result) {
-      notify(`Added to wishlist: ${name}`, 'Whisparr is searching for it.', 'success');
+      notify(`Added to wishlist: ${name}`, whisparrOn() ? 'Whisparr is searching for it.' : '', 'success');
     } else {
       notify(`Added to wishlist: ${name}`,
         `${searchStatusLabel(null, result.search_result)} -- it keeps being searched automatically.`, 'success');
@@ -2234,9 +2238,20 @@
   let searchCapsPromise = null;
   function getSearchCapabilities(force = false) {
     if (!searchCapsPromise || force) {
-      searchCapsPromise = runOp('settings_search_backend').catch((e) => ({ error: e.message }));
+      searchCapsPromise = runOp('settings_search_backend').then((caps) => {
+        if (caps && !caps.error && caps.scope_preset) {
+          try { window.localStorage.setItem('srw:whisparr', caps.scope_preset === 'no_whisparr' ? '0' : '1'); } catch (e) { /* no storage */ }
+        }
+        return caps;
+      }).catch((e) => ({ error: e.message }));
     }
     return searchCapsPromise;
+  }
+
+  // Whisparr's parts of the interface are shown only while a Whisparr scope is in force: a stored address and key alone do not count. The last
+  // answer is kept in the browser, so a page knows it while it is being built.
+  function whisparrOn() {
+    try { return window.localStorage.getItem('srw:whisparr') === '1'; } catch (e) { return false; }
   }
 
   // Manual search actions for a release the automatic search didn't
@@ -4402,7 +4417,7 @@
     getSettings, runOp, invalidateOps: () => opCache.clear(), sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
     getRoute, onNavigate, initNavigationWatcher, createSettingsDraft, leaveGuard,
     el, waitForElement, entityIcon, buildPageHeader,
-    watchKind, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
+    watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
     buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,

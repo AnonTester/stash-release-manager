@@ -40,11 +40,11 @@
     { key: 'library-check', group: 'identify', icon: 'faClipboardCheck', label: 'Fingerprint check', hint: 'Finds scenes whose StashDB id is wrong, by comparing fingerprints with what StashDB has registered', build: (c) => renderLibraryCheck(c) },
     { key: 'import', group: 'files', icon: 'faFileImport', label: 'Import folder', hint: 'Bring a folder of videos into the library: identify, rename, move', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildImportSection()); } },
     { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Rename and move files to your naming scheme, studio by studio; shared fingerprints', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
-    { key: 'unknown-quality', group: 'files', icon: 'faQuestion', label: 'Unknown quality', hint: 'Files with "Unknown" in their name (an old Whisparr naming): rename them properly', build: (c) => { c.appendChild(window.SRW.el('p', { className: 'srw-hint', textContent: unknownQualityReason })); c.appendChild(buildUnknownQualitySection()); } },
+    { key: 'unknown-quality', group: 'files', icon: 'faQuestion', label: 'Unknown quality', hint: 'Files with "Unknown" in their name (an old naming): rename them properly', build: (c) => { c.appendChild(window.SRW.el('p', { className: 'srw-hint', textContent: unknownQualityReason })); c.appendChild(buildUnknownQualitySection()); } },
     { key: 'convert', group: 'files', icon: 'faRightLeft', label: 'Convert', hint: 'Re-encode or repack files that no browser can play', build: (c) => c.appendChild(buildConvertSection()) },
     { key: 'upgrades', group: 'quality', icon: 'faCircleUp', label: 'Upgrade wanted', hint: 'Files below your quality rules, 2D or mono VR, wrong length: search for a better release', build: (c) => c.appendChild(flatten(buildUpgradeSection())) },
     { key: 'vr-check', group: 'quality', icon: 'faVrCardboard', label: 'VR: 2D / mono files', hint: 'VR scenes that are really flat or mono: check the frames and set the verdict', build: (c) => c.appendChild(flatten(buildVrCheckSection())) },
-    { key: 'movies', group: 'movies', icon: 'faFilm', label: 'Movies & groups', hint: 'Videos without a group, groups that look alike, films already in the library, Whisparr tools', build: (c) => c.appendChild(buildMoviesSection()) },
+    { key: 'movies', group: 'movies', icon: 'faFilm', label: 'Movies & groups', get hint() { return `Videos without a group, groups that look alike, films already in the library${window.SRW && window.SRW.whisparrOn() ? ', Whisparr tools' : ''}`; }, build: (c) => c.appendChild(buildMoviesSection()) },
     { key: 'duration-movies', group: 'movies', icon: 'faStopwatch', label: 'Duration: movie scenes', hint: 'Movie files whose length does not match the provider: shorter, longer, or the whole film', build: (c) => c.appendChild(buildDurationArea(true)) },
     { key: 'movie-upgrades', group: 'movies', icon: 'faCircleUp', label: 'Upgrade: movies', hint: 'Movie files below your quality profile: a better release is searched', build: (c) => c.appendChild(window.SRW_Films.buildPane('upgrade')) },
     { key: 'multi-file', group: 'movies', icon: 'faLayerGroup', label: 'Multi-file groups', hint: 'Stash groups with more than three files: match their scenes to StashDB or name them', build: (c) => c.appendChild(window.SRW_Films.buildPane('groups')) },
@@ -286,7 +286,7 @@
       heading.textContent = providers.length > 1 ? 'Fingerprint check: wrong scene IDs' : `Fingerprint check: wrong ${n} IDs`;
       hint.textContent = `Compares the fingerprints of your files with the ones ${n} has registered and finds scenes whose ${n} ID is wrong `
         + `-- a local scene pointing at the wrong ${n} scene -- and says what the file really is. A wrong ID can be corrected here (title, `
-        + 'date, performers, studio and tags are taken over from the right scene); files and Whisparr are never touched. '
+        + 'date, performers, studio and tags are taken over from the right scene); files are never touched. '
         + `Scenes ${n} cannot judge (no fingerprints registered yet, or several candidates) are listed as “Unclear”.`;
       slowNote.hidden = chosen().batch !== false;
       slowNote.textContent = `${n} is asked one file at a time, so a check of the whole library takes long (about one request per second per file). `
@@ -801,7 +801,7 @@
         label: (n) => `Apply ${n}`, icon: 'faSquareCheck', primary: true, accepts: (it) => it.kind === 'mismatch', skippedWhy: 'only a wrong ID can be applied, not the',
         title: 'Correct the ticked wrong IDs',
         run: (rows, btn) => confirmInline(btn, `Correct ${rows.length} scene(s)? Title, date, details, studio, performers, tags and id are taken over from the matched scene. `
-          + 'Only Stash metadata changes, never a file or Whisparr.', async () => {
+          + 'Only Stash metadata changes, never a file.', async () => {
           btn.style.display = '';
           btn.disabled = true;
           const failures = [];
@@ -1788,7 +1788,7 @@
     const scenesPane = el('div', {}, [
       el('p', {
         className: 'srw-hint',
-        textContent: 'Brings the Whisparr library folder (scenes/) in line with the naming scheme, studio by studio: '
+        textContent: 'Brings the library folder scenes/ in line with the naming scheme, studio by studio: '
           + 'the scene\'s own studio in StashDB\'s spelling, then title and date. Only files whose fingerprints match '
           + 'their tag are offered. .funscript/.nfo with the same name are renamed along; if the file is the only video '
           + 'in its folder, folder.jpg etc. move with it and the empty folder is removed. Stash keeps every scene '
@@ -4539,9 +4539,10 @@
     ]);
     // The five parts are tabs (v0.154.0), like the sections of Activity, History and the entity panel; the count of a list shows in its tab once loaded.
     const whisparrPane = el('div');
-    if (window.SRW_Films && window.SRW_Films.buildWhisparrSyncTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrSyncTools());
-    if (window.SRW_Films && window.SRW_Films.buildWhisparrFileTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrFileTools());
-    if (window.SRW_Films && window.SRW_Films.buildWhisparrHistoryTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrHistoryTools());
+    const withWhisparr = window.SRW.whisparrOn();
+    if (withWhisparr && window.SRW_Films && window.SRW_Films.buildWhisparrSyncTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrSyncTools());
+    if (withWhisparr && window.SRW_Films && window.SRW_Films.buildWhisparrFileTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrFileTools());
+    if (withWhisparr && window.SRW_Films && window.SRW_Films.buildWhisparrHistoryTools) whisparrPane.appendChild(window.SRW_Films.buildWhisparrHistoryTools());
     const seedPane = el('div');
     if (window.SRW_Films && window.SRW_Films.buildSeedTools) seedPane.appendChild(window.SRW_Films.buildSeedTools());
 
@@ -4611,7 +4612,7 @@
           el('span', { className: 'srw-release-title', textContent: `${v.title}${v.year ? ` (${v.year})` : ''}` }),
           el('span', { className: 'srw-history-category', textContent: v.verdict === 'clear' ? 'clear' : 'to decide' }),
           el('span', { className: 'srw-release-date', textContent: `${v.resolution} · ${v.minutes} min · ${v.size_mb} MB` }),
-          el('div', { className: 'srw-hint', textContent: `${v.verdict === 'clear' ? 'Length fits' : `ThePornDB says ${v.expected_min ? Math.round(v.expected_min) : '?'} min, the file has ${Math.round(v.minutes)} min`}; the file ${what}. Whisparr entry ${v.whisparr_entry}.` }),
+          el('div', { className: 'srw-hint', textContent: `${v.verdict === 'clear' ? 'Length fits' : `ThePornDB says ${v.expected_min ? Math.round(v.expected_min) : '?'} min, the file has ${Math.round(v.minutes)} min`}; the file ${what}.${window.SRW.whisparrOn() ? ` Whisparr entry ${v.whisparr_entry}.` : ''}` }),
           window.SRW.buildStashLink('scene', v.scene_id),
           group ? window.SRW.buildStashLink('group', group.id, 'Open group') : null,
           el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Use the existing file',
@@ -4629,7 +4630,7 @@
     const keepLibrary = (other) => window.SRW.keepResult(LIB_KEY, { clear: libItems.filter((x) => x.verdict === 'clear'), manual: libItems.filter((x) => x.verdict !== 'clear'),
       other: other != null ? other : ((window.SRW.recallResult(LIB_KEY) || { value: {} }).value.other || 0) });
     async function loadLibrary(restored) {
-      window.SRW.setBusy(libStatus, ' checking (reads Whisparr\'s movie list once, can take half a minute)…');
+      window.SRW.setBusy(libStatus, window.SRW.whisparrOn() ? ' checking (reads Whisparr\'s movie list once, can take half a minute)…' : ' checking…');
       const r = restored || await window.SRW.runOp('films_library_check');
       if (r.error) { libStatus.textContent = ` error: ${r.error}`; return; }
       if (!restored) window.SRW.keepResult(LIB_KEY, r);
@@ -4651,7 +4652,7 @@
       if (!r.error) await loadLibrary();
     }));
     const libraryPane = el('div', {}, [
-      el('p', { className: 'srw-hint', textContent: 'Wanted movies whose file is ALREADY in the library (Whisparr imported it earlier, often under another ThePornDB id) -- they would be downloaded again. “Clear” = the length fits '
+      el('p', { className: 'srw-hint', textContent: 'Wanted movies whose file is ALREADY in the library (imported earlier, often under another ThePornDB id) -- they would be downloaded again. “Clear” = the length fits '
         + 'and the scene is in at most one group; “to decide” = the length does not fit (ThePornDB sometimes lists one disc only) or the file is in several groups. Using the existing file downloads, moves and deletes nothing.' }),
       el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', 'faClipboardCheck', 'Check', { className: 'srw-btn', onClick: () => loadLibrary() }), applyClearBtn, libStatus]),
       libSummary,
@@ -4664,7 +4665,7 @@
     }
 
     const panes = [
-      { key: 'whisparr', label: 'Whisparr', pane: whisparrPane },
+      ...(withWhisparr ? [{ key: 'whisparr', label: 'Whisparr', pane: whisparrPane }] : []),
       { key: 'library', label: () => `Already in the library${libLoaded ? ` (${libItems.length})` : ''}`, pane: libraryPane, watch: libSummary },
       { key: 'seed', label: 'Look-up on ThePornDB', pane: seedPane },
       { key: 'no-group', label: () => `Videos without a group${noGroupLoaded ? ` (${folders.length})` : ''}`, pane: noGroupPane, watch: noGroupStatus, onShow: () => noGroupLoader() },

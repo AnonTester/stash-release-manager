@@ -258,6 +258,8 @@
     panels.general.appendChild(buildContentScopeSection(settings));
     // Whisparr scope: only when Whisparr is configured. Without it the sidecar does everything (the backend forces 'no_whisparr').
     const whisparrConfigured = !!effective.whisparr_url && !!effective.whisparr_api_key_set;
+    // connection and scope selector stay while Whisparr is configured, everything else of it only under a scope that uses it
+    const whisparrActive = whisparrConfigured && (settings.whisparr_scope_preset || 'bookkeeping_only') !== 'no_whisparr';
     const importSection = buildFileImportSection(whisparrConfigured ? settings : { ...settings, file_import_source: 'sidecar_sabnzbd' });
     const importParts = splitSection(importSection, ['Fingerprints', 'Recycle bin', 'History log']);
     if (whisparrConfigured) {
@@ -274,6 +276,7 @@
           + 'Keep it off until you have seen the dry run (Library > Movies & groups > Whisparr > “Imported movies”); the movies imported before are caught up there by hand.',
       });
       workflow.appendChild(fileAuto);
+      scopeState.onlyWithWhisparr(fileAuto);
       // Stage D (v0.160.0): wanted movies whose file is already in the library -- the clear cases are used automatically after the Whisparr sync.
       const libAuto = el('div', {}, [el('p', { className: 'srw-subsection-heading', textContent: 'Movies already in the library' })]);
       appendSettingRow(libAuto, {
@@ -283,6 +286,7 @@
           + 'Nothing is downloaded, moved or deleted. Keep it off until you have looked at the list (Library > Movies & groups > Already in the library); movies where the length does not fit always wait for you.',
       });
       workflow.appendChild(libAuto);
+      scopeState.onlyWithWhisparr(libAuto);
       scopeState.add(libAuto, ['no_whisparr'], 'Not used: with “No Whisparr” the movies are not looked up in Whisparr, so this check has nothing to go on.');
       scopeState.add(fileAuto, ['no_whisparr', 'full_whisparr'], 'Not used: with “No Whisparr” nothing is reported, with “Full Whisparr management” Whisparr imports the movies itself.');
       panels.general.appendChild(workflow);
@@ -337,7 +341,7 @@
       el('h4', { textContent: 'Safety check' }),
       el('p', { className: 'srw-hint', textContent: 'Looks for what could go wrong when files are moved or renamed: another plugin that renames files when a scene is updated '
         + '(renamerOnUpdate and relatives would move every file again after each move), target folders that are not in a Stash library, formats that give every file the same name, '
-        + 'the Whisparr scope, and files that were moved again by something else. Nothing is changed. Import folder, Organize library and the Organized hook refuse to move files '
+        + (window.SRW.whisparrOn() ? 'the Whisparr scope, ' : '') + 'and files that were moved again by something else. Nothing is changed. Import folder, Organize library and the Organized hook refuse to move files '
         + 'while another renamer is enabled (you can continue anyway for a browser session).' }),
       window.SRW.buildSafetyPanel(),
     ]));
@@ -359,7 +363,7 @@
     scopeState.add(scheduleParts['Indexer search re-scan'], ['full_whisparr'],
       'Not used: with “Full Whisparr management” Whisparr searches for scenes itself. Movies are searched by the movie search below.');
     panels.jobs.appendChild(buildInactiveSettingsSection(settings));
-    panels.jobs.appendChild(buildJobsOverviewSection(settings, whisparrConfigured, (key) => {
+    panels.jobs.appendChild(buildJobsOverviewSection(settings, whisparrActive, (key) => {
       if (key === 'watchlist') window.location.assign('/plugins/stash-release-manager/watchlist'); else showTab(key);
     }));
 
@@ -1188,6 +1192,7 @@
         const imp = wrapSubsection(wsettings, 'Import status');
         if (q) scopeState.add(q, ['no_whisparr'], 'Not used: with “No Whisparr” nothing is handed to Whisparr.');
         if (imp) scopeState.add(imp, ['no_whisparr'], 'Not used: with “No Whisparr” there is nothing in Whisparr to check.');
+        scopeState.onlyWithWhisparr(wsettings);
         parts.push(wsettings);
       }
       if (mine !== moreSeq) return;
@@ -1964,7 +1969,7 @@
       // search for VR content at all.
       assignWrap.appendChild(el('p', {
         className: 'srw-hint',
-        textContent: 'VR releases are matched by Whisparr\'s own dedicated "VR" quality tag, not by '
+        textContent: 'VR releases are not matched by '
           + 'resolution (real VR content is often 5K/8K, which a resolution-based profile can\'t express '
           + 'anyway) -- so VR search is just on or off, no profile to pick.',
       }));
@@ -2158,6 +2163,7 @@
     }));
     const select = el('select');
     Object.entries(SEARCH_BACKEND_LABELS).forEach(([key, label]) => {
+      if (key === 'whisparr' && info.scope_preset === 'no_whisparr' && info.backend !== 'whisparr') return;
       const available = info.available[key];
       const opt = el('option', { value: key, textContent: available ? label : `${label} — not configured` });
       select.appendChild(opt);
@@ -2169,8 +2175,7 @@
     if (!info.explicit) {
       section.appendChild(el('p', {
         className: 'srw-hint',
-        textContent: 'Not chosen explicitly yet — currently derived automatically (Prowlarr if configured, '
-          + 'otherwise Whisparr). Saving makes the choice explicit.',
+        textContent: `Not chosen explicitly yet — currently derived automatically (Prowlarr if configured, otherwise ${info.scope_preset === 'no_whisparr' ? 'the direct indexers' : 'Whisparr'}). Saving makes the choice explicit.`,
       }));
     }
     // Since 2026-09-25 never locked: ThePornDB/other providers always
@@ -3335,7 +3340,7 @@
     wrap.appendChild(noteLine);
     // One value, three writes: the preset, the file import source derived from it, and the sync of Whisparr's own import handling
     saveSetting(wrap, { key: 'whisparr_scope_preset', label: 'Whisparr scope preset', controls: [select], read: () => select.value,
-      write: (v) => { select.value = v; showNote(); onSourceChange(optionFor(v).fileImportSource, v); },
+      write: (v) => { select.value = v; showNote(); own.hidden = v === 'no_whisparr'; onSourceChange(optionFor(v).fileImportSource, v); },
       save: async (value) => {
         const first = await window.SRW.runOp('settings_set', { key: 'whisparr_scope_preset', value });
         if (first && first.error) return first;
@@ -3344,8 +3349,8 @@
         await window.SRW.runOp('file_import_sync_source');
         return {};
       },
-      onSaved: () => { refreshStatus(); } });
-    wrap.appendChild(el('button', {
+      onSaved: () => { refreshStatus(); window.SRW.getSearchCapabilities(true); } });
+    const applyBtn = el('button', {
       className: 'srw-btn srw-btn-primary', textContent: 'Apply to Whisparr',
       onClick: async (e) => {
         e.target.disabled = true;
@@ -3360,9 +3365,13 @@
           e.target.disabled = false;
         }
       },
-    }));
-    wrap.appendChild(el('br'));
-    wrap.appendChild(statusLine);
+    });
+    // under “No Whisparr” only the choice itself stays: nothing to apply, no state of Whisparr to report
+    const own = el('div', {}, [applyBtn, el('br'), statusLine]);
+    const showOwn = () => { own.hidden = select.value === 'no_whisparr'; };
+    select.addEventListener('change', showOwn);
+    showOwn();
+    wrap.appendChild(own);
     refreshStatus();
     return wrap;
   }
@@ -3670,7 +3679,7 @@
       ])));
     section.appendChild(el('p', {
       className: 'srw-hint',
-      textContent: 'Available tokens for both format fields below (mirrors Whisparr\'s own scene-naming '
+      textContent: 'Available tokens for both format fields below (the usual scene-naming '
         + 'tokens, so an existing format string produces the same filenames):',
     }));
     section.appendChild(tokenList);

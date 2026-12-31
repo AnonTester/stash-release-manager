@@ -377,7 +377,7 @@
           f.import_error ? el('div', { className: 'srw-search-status', textContent: f.import_error }) : null,
           f.grabbed_title ? el('div', { className: 'srw-hint', textContent: `Download: ${f.grabbed_title}` }) : null,
           // Whisparr bookkeeping (like the scenes: Whisparr is told about the movie per the Whisparr scope preset)
-          f.whisparr_id ? el('div', { className: 'srw-hint', textContent: 'In Whisparr' }) : null,
+          f.whisparr_id && window.SRW.whisparrOn() ? el('div', { className: 'srw-hint', textContent: 'In Whisparr' }) : null,
           f.status === 'grabbed' && f.mode === 'scenes' ? el('div', { className: 'srw-search-status',
             textContent: `Put together from StashDB scenes: ${f.scenes_imported || 0} of ${f.scenes_total || (f.scene_ids || []).length} imported -- the scenes are on Scenes > On Wishlist, the Group follows when all are in` }) : null,
           f.status === 'grabbed' && f.mode !== 'scenes' ? el('div', { className: 'srw-search-status', textContent: f.pending_import_path

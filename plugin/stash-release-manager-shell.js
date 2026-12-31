@@ -449,6 +449,7 @@
     // Warm what every row needs for its links before any module builds one.
     await SRW.loadMetadataProviderUrls();
     const scope = await SRW.getContentScope();
+    await SRW.getSearchCapabilities(); // whether Whisparr's parts are shown
     SRW.viewKind = SPLIT_HUBS.includes(r.hub) && !ONE_LIST.includes(r.view) ? (scope === 'both' ? kind() : scope) : null;
     const def = activeViewDef();
     const force = (def && def.panes) || {};
@@ -521,7 +522,7 @@
     const areas = (window.SRW_Maintenance && window.SRW_Maintenance.areas) || [];
     areas.forEach((a) => add(`Library: ${a.label}`, a.hint || '', `/library/${a.key}`, `maintenance ${a.group || ''}`, 'library'));
     SETTINGS_TARGETS.forEach(([label, key, words]) => add(`Settings: ${label}`, words.split(' ').slice(0, 7).join(', '), `/settings#${key}`, words, 'settings'));
-    SETTING_ENTRIES.forEach(([tab, key, label]) => add(`Setting: ${label}`, key, `/settings#${tab}:${key}`, `${key} ${key.replace(/_/g, ' ')}`, 'settings'));
+    SETTING_ENTRIES.filter(([, key]) => SRW.whisparrOn() || !['film_whisparr_file_auto', 'film_library_auto'].includes(key)).forEach(([tab, key, label]) => add(`Setting: ${label}`, key, `/settings#${tab}:${key}`, `${key} ${key.replace(/_/g, ' ')}`, 'settings'));
     add('Settings: Setup guide', 'first steps, step by step', '/setup', 'setup wizard first start');
     return out;
   }
