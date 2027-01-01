@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.331.0
+
+- VR: 2D / mono files: "Frame from file" works for the selection: tick the rows (or all) and load the pictures in one go, two files at a time, with progress. A loaded picture stays while the page is open.
+- VR, Fingerprint check, Duration and Compare groups: a row that left the list (decided on its own) also leaves the selection; a following bulk Dismiss no longer touches it. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.6
 
 - Organize library (Rename all / Move all) and the Whisparr tools of Movies & groups: icon buttons, the words are the tooltip. Reload the plugin; the sidecar has no change of its own.

@@ -858,7 +858,7 @@
     const matching = () => window.SRW.filterLocally(shownFindings(), view.state, fields);
 
     bulk = window.SRW.buildBulkDismissBar({
-      getPage: () => pageRows, getTotal: () => (view ? matching().length : 0), loadAll: async () => matching(), noun: 'findings', selection,
+      getPage: () => pageRows, getTotal: () => (view ? matching().length : 0), loadAll: async () => matching(), noun: 'findings', selection, known: () => items,
       keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id, kind: f.kind }),
       dismissChunk: (chunk) => window.SRW.runOp('check_bulk_dismiss', { ids: chunk.map((x) => x.id) }),
       undo: (rows) => window.SRW.runOp('check_bulk_restore', { rows }),
@@ -1086,12 +1086,12 @@
 
   // "Dismiss N on this page" / "Dismiss all N matching" for a findings list whose rows are all in the browser (v0.250.1): the matching ones are what the
   // list's own search leaves (the same filter function as the list); `onRemoved(items)` takes them out of the list's data; an Undo calls `reread()`.
-  function localBulkBar({ getRows, getView, fields, shown, keyOf, pick, dismissChunk, undo, onRemoved, reread, noun = 'findings', selection = null, selectUi = true }) {
+  function localBulkBar({ getRows, getView, fields, shown, keyOf, pick, dismissChunk, undo, onRemoved, reread, noun = 'findings', selection = null, selectUi = true, extraActions = null }) {
     const matching = () => { const v = getView(); return v ? window.SRW.filterLocally(getRows(), v.state, fields) : []; };
     return window.SRW.buildBulkDismissBar({
       getPage: shown, getTotal: () => matching().length,
       filterActive: () => { const v = getView(); return Boolean(v && (v.state.search || '').trim()); },
-      loadAll: async () => matching(), keyOf, pick, dismissChunk, undo, noun, selection, selectUi,
+      loadAll: async () => matching(), keyOf, pick, dismissChunk, undo, noun, selection, selectUi, extraActions, known: getRows,
       redraw: () => { const v = getView(); if (v) v.reload(); }, // the lists are in the browser: no request
       onDone: async (items, all) => {
         if (all && !items.length) { await reread(); return; } // an Undo: read the list again
@@ -1118,6 +1118,50 @@
     let dismissed = [];
     let vrBulk = null; // "Dismiss N on this page" / "all N matching" of the findings list (v0.250.1)
     const counts = el('span', { hidden: true }); // text changes -> the tab labels follow (buildPaneTabs `watch`)
+    // vr frames begin
+    // "Frame from file" for one row or the selection (v0.331.0). The pictures are kept while the page is open: a row is built anew when it is ticked.
+    const frames = new Map(); // finding id -> { url } | { busy: true } | { error }
+    const framePaint = new Map(); // finding id -> repaints the row shown now
+    const frameStatus = el('p', { className: 'srw-hint', hidden: true });
+    const setFrame = (id, state) => { frames.set(id, state); (framePaint.get(id) || (() => {}))(); };
+    async function loadFrame(f) {
+      setFrame(f.id, { busy: true });
+      let r;
+      try { r = await window.SRW.runOp('vr_check_frame', { finding_id: f.id }); } catch (e) { r = { error: e.message || String(e) }; }
+      const state = r && r.data_url ? { url: r.data_url } : { error: (r && r.error) || 'no picture' };
+      setFrame(f.id, state);
+      return state;
+    }
+    const FRAMES_AT_ONCE = 2; // each one is an ffmpeg run that reads from the NAS
+    const noFrameYet = (f) => { const x = frames.get(f.id); return !x || Boolean(x.error); };
+    let frameRun = null; // a second click while it runs adds to it
+    async function loadFrames(picked) {
+      const ids = new Set(picked.map((x) => x.id)); // the selection holds only ids
+      const todo = findings.filter((f) => ids.has(f.id) && noFrameYet(f) && !(frameRun && frameRun.queue.some((q) => q.id === f.id)));
+      if (!todo.length) return;
+      if (frameRun) { frameRun.queue.push(...todo); frameRun.total += todo.length; frameRun.show(); return; }
+      const run = { queue: [...todo], total: todo.length, done: 0, failed: [] };
+      run.show = () => { frameStatus.hidden = false; window.SRW.setRunning(frameStatus, `Frames from the files: ${run.done} / ${run.total}`, run.done); };
+      frameRun = run;
+      run.show();
+      const timer = window.setInterval(run.show, 3000); // says when nothing moves
+      const worker = async () => {
+        while (run.queue.length && frameStatus.isConnected) { // the page was left: no further files are read
+          const f = run.queue.shift();
+          const state = findings.some((x) => x.id === f.id) ? await loadFrame(f) : {}; // decided in the meantime: not needed any more
+          run.done += 1;
+          if (state.error) run.failed.push(`${f.scene_title || f.file_path}: ${state.error}`);
+          run.show();
+        }
+      };
+      await Promise.all(Array.from({ length: FRAMES_AT_ONCE }, worker));
+      window.clearInterval(timer);
+      frameRun = null;
+      frameStatus.textContent = run.failed.length ? `${run.failed.length} of ${run.total} frame(s) could not be read: ${run.failed.join(' · ')}` : '';
+      frameStatus.hidden = !run.failed.length;
+      if (vrBulk) vrBulk.update();
+    }
+    // vr frames end
     const quickBtn = window.SRW.iconButton('button', ['faMagnifyingGlassChart', 'faBolt'], 'Quick check', {
       className: 'srw-btn srw-btn-primary',
       title: 'Quick check: only VR files whose aspect ratio is neither ~2:1 nor ~1:1 (a few minutes)',
@@ -1233,6 +1277,8 @@
             view.reload(); if (dismissedView) dismissedView.reload();
           },
           reread: () => loadFindings(),
+          extraActions: [{ label: (n) => `Frame from file ${n}`, icon: 'faImage', title: 'Frame from file: show a frame from the middle of every selected file (two eyes side by side = VR)',
+            accepts: noFrameYet, skippedWhy: 'it is there already for the other', run: (items) => loadFrames(items) }],
         });
         view = window.SRW.buildFilteredPagedList({
           filters: ['search'],
@@ -1244,6 +1290,7 @@
           renderItems: (items) => { shown = items; const ul = el('ul', { className: 'srw-release-list' }, items.map((f) => buildRow(f))); vrBulk.update(); return ul; },
         });
         list.appendChild(vrBulk.node);
+        list.appendChild(frameStatus);
         list.appendChild(view.node);
       }
       view.reload();
@@ -1281,19 +1328,22 @@
         className: 'srw-btn srw-btn-sm',
         title: 'Frame from file: show a frame from the middle of this file (two eyes side by side = VR)',
         onClick: async () => {
-          const glyph = [...frameBtn.childNodes];
-          frameBtn.disabled = true;
-          window.SRW.busyIcon(frameBtn);
-          let r;
-          try { r = await window.SRW.runOp('vr_check_frame', { finding_id: f.id }); } catch (e) { r = { error: e.message || String(e) }; }
-          frameBtn.disabled = false;
-          frameBtn.replaceChildren(...glyph);
-          if (r.error) { window.SRW.notify('Frame from file', r.error, 'error'); return; }
-          thumb.querySelector('img').src = r.data_url;
-          thumb.querySelector('img').classList.add('srw-vr-thumb-frame');
-          thumb.title = 'Frame from the file -- click to open the scene in Stash';
+          const r = await loadFrame(f);
+          if (r.error) window.SRW.notify('Frame from file', r.error, 'error');
+          if (vrBulk) vrBulk.update();
         },
       });
+      const frameGlyph = [...frameBtn.childNodes];
+      const paintFrame = () => {
+        const x = frames.get(f.id) || {};
+        frameBtn.disabled = Boolean(x.busy);
+        if (x.busy) window.SRW.busyIcon(frameBtn); else frameBtn.replaceChildren(...frameGlyph);
+        if (!x.url) return;
+        const img = thumb.querySelector('img');
+        img.src = x.url;
+        img.classList.add('srw-vr-thumb-frame');
+        thumb.title = 'Frame from the file -- click to open the scene in Stash';
+      };
       // Own verdict (v0.105.0): the check can be wrong (a 360° mono file judged "2D"). Kept over re-checks of the same file.
       const verdictBtns = [['mono', '2D', ['fa2', 'faD']], ['vr_mono', 'VR mono', ['faVrCardboard', 'fa1']], ['stereo', 'Stereo (3D)', ['fa3', 'faD']]].map(([value, label, glyph]) => window.SRW.iconButton('button', glyph, label, {
         // The check's own judgement ("2D") is only a suspicion: the same button confirms it (v0.239.0). Disabled only once it is YOUR verdict.
@@ -1359,6 +1409,8 @@
         className: 'srw-vr-thumb-link', href: sceneHref, target: '_blank', rel: 'noopener noreferrer',
         title: 'Open the scene in Stash (new tab)',
       }, [el('img', { className: 'srw-vr-thumb', src: `/scene/${f.scene_id}/screenshot`, loading: 'lazy', alt: '' })]);
+      framePaint.set(f.id, paintFrame);
+      paintFrame();
       return el('li', { className: 'srw-release-item' }, [
         !isDismissed && vrBulk ? vrBulk.checkbox(f) : null, // the tick box of the bulk Dismiss bar
         el('span', { className: `srw-vr-verdict srw-vr-verdict-${f.verdict}`, textContent: verdict }),
@@ -1434,7 +1486,7 @@
       getTotal: () => (view ? window.SRW.filterLocally(findings, view.state, durationFields).filter(open).length : 0),
       filterActive: () => Boolean(view && (view.state.search || '').trim()),
       loadAll: async () => window.SRW.filterLocally(findings, view.state, durationFields).filter(open),
-      keyOf: (x) => String(x.scene_id), pick: (x) => ({ scene_id: x.scene_id }), noun: 'scenes',
+      keyOf: (x) => String(x.scene_id), pick: (x) => ({ scene_id: x.scene_id }), noun: 'scenes', known: () => findings,
       redraw: () => view.reload(), // local data: no request
       dismissChunk: (chunk) => window.SRW.runOp('duration_check_bulk_ignore', { scene_ids: chunk.map((x) => x.scene_id) }),
       undo: (rows) => window.SRW.runOp('duration_check_bulk_ignore', { scene_ids: rows.map((x) => x.scene_id), restore: true }),

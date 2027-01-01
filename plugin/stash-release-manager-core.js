@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.330.6';
+  const PLUGIN_VERSION = '0.331.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -85,7 +85,7 @@
       + 'indexer_search_stuck_preview films_stuck_preview watchlist_inactive_list watchlist_pending_decisions maintenance_counts '
       + 'maintenance_counts_slow unknown_quality_list upgrades_list covers');
     const NEUTRAL = new Set(('torrents_health releases_download_progress indexer_search_progress file_import_status sidecar_health health '
-      + 'upgrades_library_check_status upgrades_duration_status maintenance_check_status vr_check_status duration_check_status compare_status '
+      + 'upgrades_library_check_status upgrades_duration_status maintenance_check_status vr_check_status vr_check_frame duration_check_status compare_status '
       + 'organize_recount_status ui_overview connections_check download_clients_check sanity_check history_list films_list films_groups releases_list '
       + 'convert_list convert_queue convert_history recycle_bin_files sabnzbd_history scene_page_status search_entity_state search_tags '
       + 'search_scenes_by_tag watchlist_watch_state upgrades_get').split(' '));
@@ -4148,7 +4148,7 @@
     dismissChunk = (chunk) => runOp('releases_bulk_dismiss', { scenes: chunk }),
     undo = (rows) => runOp('releases_restore', { rows }),
     redraw = () => {}, selection = null, extraActions = null, extraSelect = null, noDismiss = false, dismissAccepts = () => true,
-    undoKey = null, extraNodes = null,
+    undoKey = null, extraNodes = null, known = null, // known(): every row the list has now
   }) {
     const node = el('div', { className: 'srw-bulk-dismiss srw-bulk-menu-bar' });
     const chosen = new Map();
@@ -4205,6 +4205,8 @@
       redraw(); update();
     }
     function update() {
+      // a row that left the list (judged on its own, gone after a reload) leaves the selection too: a bulk action must not hit what is not shown (v0.331.0)
+      if (known && sel.size) { const there = new Set(known().map(keyOf)); sel.items().map(keyOf).forEach((k) => { if (!there.has(k)) sel.delete(k); }); }
       syncBoxes();
       node.innerHTML = '';
       const page = bare(getPage());
