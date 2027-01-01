@@ -1538,8 +1538,8 @@
     });
     const thrInput = el('input', { type: 'number', min: '1', max: '90', value: String(threshold), className: 'srw-input-narrow',
       title: 'Deviation in percent', onChange: (e) => { threshold = Math.max(1, Math.min(90, Number(e.target.value) || 5)); load(); } });
-    const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run check',
-      title: 'Compares the length of every library file with the provider\'s length (StashDB / ThePornDB). The first run asks the providers about every scene and takes a while; later runs only ask about new ones.' });
+    const runBtn = window.SRW.iconButton('button', 'faStopwatch', 'Run duration check', { className: 'srw-btn srw-btn-primary',
+      title: 'Run duration check: compares the length of every library file with the provider\'s length (StashDB / ThePornDB). The first run asks the providers about every scene and takes a while; later runs only ask about new ones.' });
     let wasRunning = false;
     function updateSummary(job, total) {
       const j = job || {};
@@ -5331,7 +5331,7 @@
     }
     const isOpen = (c) => c.status === 'wanted' || c.status === 'review' || c.status === 'check';
     const searchable = (c) => isOpen(c) && Boolean(c.provider_scene_id);
-    const applyProfileBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Set', title: 'Use this quality profile for the selected candidates', onClick: async () => {
+    const applyProfileBtn = window.SRW.iconButton('button', 'faCheck', 'Set', { className: 'srw-btn', title: 'Set: use this quality profile for the selected candidates', onClick: async () => {
       const r = await runBulk('profile', candidates.filter((c) => selected.has(c.id)), { profile_id: Number(profileSelect.value) || null });
       if (!r) return;
       notify('Upgrade wanted', `Quality profile set on ${r.changed} candidate(s).`, 'success'); load();
@@ -5390,9 +5390,9 @@
     });
     // ---- the rest of the toolbar ----
     const autoLine = el('span', { className: 'srw-hint' });
-    const refreshBtn = el('button', {
-      className: 'srw-btn srw-btn-primary', textContent: 'Find candidates',
-      title: 'Rebuild the list from the VR check results and the library files',
+    const refreshBtn = window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Find candidates', {
+      className: 'srw-btn srw-btn-primary',
+      title: 'Find candidates: rebuild the list from the VR check results and the library files',
       onClick: async () => {
         refreshBtn.disabled = true;
         window.SRW.setBusy(status, ' collecting…');
@@ -5510,9 +5510,9 @@
     reasonSelect.addEventListener('change', () => { showDuration(); if (view) view.setFilter({}); });
     stateSelect.addEventListener('change', () => { refreshCounts(); if (view) view.setFilter({}); });
     durDirSelect.addEventListener('change', () => { durDirection = durDirSelect.value; refreshCounts(); if (view) view.setFilter({}); });
-    const libraryCheckBtn = el('button', {
-      type: 'button', className: 'srw-btn', textContent: 'Check the whole library…',
-      title: 'Look at every scene of your library once: wrong length, 2D / mono / low-bitrate VR files, files below the quality profile cutoff',
+    const libraryCheckBtn = window.SRW.iconButton('button', ['faMagnifyingGlassChart', 'faList'], 'Check the whole library…', {
+      className: 'srw-btn',
+      title: 'Check the whole library: look at every scene of your library once: wrong length, 2D / mono / low-bitrate VR files, files below the quality profile cutoff',
       onClick: (e) => confirmInline(e.currentTarget,
         'Check the whole library once? It asks the providers for the length of every scene (the first run can take an hour or more), looks for 2D / mono / low-bitrate VR files and for files below the cutoff of the quality profile. It only fills this list; nothing is downloaded. The result stays; a second run within 30 days reuses the providers\' lengths and is quick.',
         async () => {
@@ -5681,8 +5681,8 @@
         });
         if (c.provider_scene_id) {
           if (dryRunButton) {
-            actions.push(el('button', {
-              type: 'button', className: 'srw-btn', textContent: 'Dry run', title: 'Search and show what would be grabbed -- nothing is downloaded',
+            actions.push(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faEye'], 'Dry run', {
+              className: 'srw-btn', title: 'Dry run: search and show what would be grabbed -- nothing is downloaded',
               onClick: async (e) => {
                 const b = e.currentTarget; b.disabled = true; window.SRW.setBusy(result, 'searching…');
                 const r = await window.SRW.runOp('upgrades_search', { id: c.id, dry_run: true });

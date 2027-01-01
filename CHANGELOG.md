@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.4
+
+- Upgrade wanted and Duration: movie scenes: the remaining text buttons are icon buttons (Find candidates, Check the whole library, Set, Dry run, Run duration check); the words are the tooltip. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.3
 
 - VR: 2D / mono files: the buttons are icon buttons like on the other pages (the words are the tooltip); only Fix wrong download and Dismiss stay text. Reload the plugin; the sidecar has no change of its own.
