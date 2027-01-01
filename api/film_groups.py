@@ -1,10 +1,11 @@
-"""Existing Stash groups with MORE THAN 3 files (v0.112.0) -- normally a film that is split into scenes. For them: the StashDB scene check
+"""Existing Stash groups with MORE THAN 3 files (v0.112.0) -- normally a film that is split into scenes -- and movies in parts (film_parts.py). For them: the StashDB scene check
 (film_stashdb) and, for scenes without a title, a title derived from the file name (dry run first, backup, undo)."""
 import json
 import os
 import re
 import time
 
+import film_parts
 import film_stashdb
 from library_movies import has_cover
 
@@ -17,11 +18,11 @@ _GROUPS_QUERY = """
 _QUALITY = re.compile(r"\b(?:web-?dl|web-?rip|dvd-?rip|hdtv|bluray|blu-ray|bdrip)\b[- ]*\d*p?|\b\d{3,4}p\b|\((?:19|20)\d{2}\)", re.I)
 
 
-def _entry(g):
+def _entry(g, mode=None):
     files = [(s, f) for s in g["scenes"] for f in (s.get("files") or [])]
     file_minutes = round(sum((f.get("duration") or 0) for _, f in files) / 60, 1)
-    return {
-        "id": g["id"], "name": g["name"], "date": g.get("date"), "studio": (g.get("studio") or {}).get("name"),
+    entry = {
+        "id": g["id"], "name": g["name"], "date": g.get("date"), "studio": (g.get("studio") or {}).get("name"), "studio_id": (g.get("studio") or {}).get("id"),
         "urls": g.get("urls") or [], "director": g.get("director") or "", "synopsis": g.get("synopsis") or "",
         "cover": has_cover(g), "files": len(files), "scenes": len(g["scenes"]), "file_minutes": file_minutes,
         "group_minutes": round(g["duration"] / 60, 1) if g.get("duration") else None,
@@ -30,25 +31,30 @@ def _entry(g):
         # StashDB ids the group's scenes already carry: those scenes are "owned" in the StashDB check
         "stashdb_ids": sorted({x["stash_id"] for s in g["scenes"] for x in (s.get("stash_ids") or []) if "stashdb.org" in (x.get("endpoint") or "")}),
         "scene_list": [{"id": s["id"], "title": s.get("title") or "", "minutes": round(sum((f.get("duration") or 0) for f in s["files"]) / 60, 1),
-                        "file": os.path.basename(s["files"][0]["path"]) if s["files"] else "", "has_id": bool(s.get("stash_ids"))}
+                        "file": os.path.basename(s["files"][0]["path"]) if s["files"] else "", "has_id": bool(s.get("stash_ids")),
+                        "performers": [{"id": p["id"], "name": p["name"]} for p in s.get("performers") or [] if p.get("id")]}
                        for s in g["scenes"]],
     }
+    entry["parts"] = film_parts.is_in_parts(entry["scene_list"], mode)
+    return entry
 
 
-def list_groups(stash_client):
-    out = [e for e in (_entry(g) for g in stash_client._graphql(_GROUPS_QUERY, {})["findGroups"]["groups"]) if e["files"] >= MIN_FILES]
+def list_groups(stash_client, modes=None):
+    """Groups with MIN_FILES files and more, and the movies in parts from two files on. `modes` = film_parts.modes()."""
+    modes = modes or {}
+    out = [e for e in (_entry(g, modes.get(str(g["id"]))) for g in stash_client._graphql(_GROUPS_QUERY, {})["findGroups"]["groups"]) if e["files"] >= MIN_FILES or e["parts"]]
     out.sort(key=lambda r: (-r["files"], r["name"].lower()))
     return out
 
 
-_GROUP_QUERY = """query($id: ID!) { findGroup(id: $id) { id name date duration director synopsis urls front_image_path studio { name }
-  scenes { id title stash_ids { endpoint stash_id } performers { name } files { path duration } } } }"""
+_GROUP_QUERY = """query($id: ID!) { findGroup(id: $id) { id name date duration director synopsis urls front_image_path studio { id name }
+  scenes { id title stash_ids { endpoint stash_id } performers { id name } files { path duration } } } }"""
 
 
-def group_info(stash_client, group_id):
+def group_info(stash_client, group_id, mode=None):
     """ONE group of any size (the Group page tab) in the same shape as list_groups() entries; None when it does not exist."""
     g = stash_client._graphql(_GROUP_QUERY, {"id": str(group_id)})["findGroup"]
-    return _entry(g) if g else None
+    return _entry(g, mode) if g else None
 
 
 def _series_regex(group_name):

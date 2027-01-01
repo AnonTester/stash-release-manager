@@ -247,6 +247,15 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, f"/films/groups/{args.get('group_id')}/assign", {"items": args.get("items") or []}, timeout=300)
     elif mode == "films_group_assign_undo":
         result = _post(sidecar_url, "/films/groups/assign-undo", {"applied": args.get("applied") or []}, timeout=300)
+    elif mode == "films_group_parts":
+        result = _get(sidecar_url, f"/films/groups/{args.get('group_id')}/parts", timeout=120)
+    elif mode == "films_group_parts_mode":
+        result = _post(sidecar_url, f"/films/groups/{args.get('group_id')}/parts-mode", {"mode": args.get("parts_mode") or ""}, timeout=30)
+    elif mode == "films_group_parts_apply":
+        result = _post(sidecar_url, f"/films/groups/{args.get('group_id')}/parts-apply", {"items": args.get("items") or []}, timeout=300)
+    elif mode == "films_group_parts_undo":
+        result = _post(sidecar_url, f"/films/groups/{args.get('group_id')}/parts-undo",
+                       {"applied": args.get("applied") or [], "contents": args.get("contents") or []}, timeout=300)
     elif mode == "films_group_name_undo":
         result = _post(sidecar_url, "/films/groups/name-undo", {"applied": args.get("applied") or []}, timeout=180)
     elif mode == "films_seed_cover":

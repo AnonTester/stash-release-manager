@@ -576,6 +576,7 @@
         window.SRW_GroupPanel.filmPicture({ group: g, sceneId: (g.scene_list[0] || {}).id, onClick: open }),
         el('div', { className: 'srw-row-info' }, [
           el('div', {}, [el('a', { className: 'srw-release-title', href: `/groups/${g.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: g.name }),
+            g.parts ? el('span', { className: 'srw-film-class', textContent: 'in parts', title: 'Every file is a part of the movie (DVD1, DVD2) and holds several scenes' }) : null,
             g.untitled ? el('span', { className: 'srw-film-class srw-film-class-unsure', textContent: `${g.untitled} untitled` }) : null,
             g.with_provider_id ? el('span', { className: 'srw-film-class srw-film-class-sure', textContent: `${g.with_provider_id} with provider id` }) : null]),
           el('div', { className: 'srw-hint', textContent: [g.studio, g.date, `${g.files} files in ${g.scenes} scenes`,
@@ -585,11 +586,11 @@
       ]);
     }
     const groupsView = window.SRW.buildFilteredPagedList({
-      filters: ['search'], perPage: 40, showFilterBarFrom: 15, emptyText: 'No group with more than 3 files.',
+      filters: ['search'], perPage: 40, showFilterBarFrom: 15, emptyText: 'No group with more than 3 files and no movie in parts.',
       fetchPage: window.SRW.localPageFetcher(() => groups || [], { text: (g) => `${g.name} ${g.studio || ''}` }),
       renderItems: (items) => el('ul', { className: 'srw-release-list' }, items.map(buildGroupRow)),
     });
-    groupsPane.append(el('p', { className: 'srw-hint', textContent: 'Groups already in Stash with MORE THAN 3 files -- normally a movie that is split into scenes. '
+    groupsPane.append(el('p', { className: 'srw-hint', textContent: 'Groups already in Stash with MORE THAN 3 files -- normally a movie that is split into scenes -- and movies in parts (DVD1, DVD2) from two files on. '
       + '"Group tools" opens the parts of a movie: check whether StashDB has it as scenes, assign or name the parts, complete the data of the group.' }), groupsStatus, groupsView.node);
     async function loadGroups() {
       const res = await window.SRW.runOp('films_groups');

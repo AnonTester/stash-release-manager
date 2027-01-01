@@ -47,7 +47,7 @@
     { key: 'movies', group: 'movies', icon: 'faFilm', label: 'Movies & groups', get hint() { return `Videos without a group, groups that look alike, films already in the library${window.SRW && window.SRW.whisparrOn() ? ', Whisparr tools' : ''}`; }, build: (c) => c.appendChild(buildMoviesSection()) },
     { key: 'duration-movies', group: 'movies', icon: 'faStopwatch', label: 'Duration: movie scenes', hint: 'Movie files whose length does not match the provider: shorter, longer, or the whole film', build: (c) => c.appendChild(buildDurationArea(true)) },
     { key: 'movie-upgrades', group: 'movies', icon: 'faCircleUp', label: 'Upgrade: movies', hint: 'Movie files below your quality profile: a better release is searched', build: (c) => c.appendChild(window.SRW_Films.buildPane('upgrade')) },
-    { key: 'multi-file', group: 'movies', icon: 'faLayerGroup', label: 'Multi-file groups', hint: 'Stash groups with more than three files: match their scenes to StashDB or name them', build: (c) => c.appendChild(window.SRW_Films.buildPane('groups')) },
+    { key: 'multi-file', group: 'movies', icon: 'faLayerGroup', label: 'Multi-file groups', hint: 'Stash groups with more than three files and movies in parts: match their scenes to StashDB or name them', build: (c) => c.appendChild(window.SRW_Films.buildPane('groups')) },
     { key: 'performers', group: 'clean', icon: 'faUserSlash', label: 'Performers without scenes', hint: 'Performers in Stash that have no scene: stop following or delete them', build: (c) => c.appendChild(buildPerformersArea()) },
   ];
   const OVERVIEW_AREA = { key: 'overview', icon: 'faTableCells', label: 'Overview', hint: 'Every tool of the library, with what waits in it' };

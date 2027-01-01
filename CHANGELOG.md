@@ -6,6 +6,14 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.335.0
+
+- Movies in parts: old rips that lie in Stash as DVD1 / DVD2 or part 1 / part 2 hold several scenes per file, so no single StashDB scene fits. File names and lengths tell them from movies with one file per scene; "The files of this movie are ..." in the group's tools changes it.
+- "Name the parts" (instead of "Assign scenes") sets title, order in the group and performers of each part, and the studio and date of the group where a part has none. When StashDB knows the scenes of the movie you tick which lie in which part: their performers are added, the list goes into the description. Otherwise the performers of the movie on ThePornDB are offered. A part never gets a StashDB id. Backup first, with Undo.
+- Scenes ticked as lying in a part count as owned: they are no longer put on the scene wishlist as missing.
+- Multi-file groups also lists movies in parts from two files on.
+- Rebuild the sidecar and reload the plugin.
+
 ## 0.334.1
 
 - "Load the series" of a group: movies of the same name from other studios no longer count as the series and are not part of "Add all missing"; a button shows them apart. A series that goes on under another label of the same house stays whole. When neither studio, date nor length of the group tells which series it is, all are listed and the page says so.

@@ -13,6 +13,7 @@ import film_repo
 import history
 import film_groups
 import film_import
+import film_parts
 import film_series
 import film_stashdb
 import indexer_search
@@ -708,7 +709,7 @@ _group_checks = {}  # group id -> (time, check result with what the scene wishli
 
 
 def _group(group_id):
-    g = film_groups.group_info(_get_stash_client(), group_id)
+    g = film_groups.group_info(_get_stash_client(), group_id, film_parts.modes(_db).get(str(group_id)))
     if not g:
         raise HTTPException(404, "that group does not exist (any more)")
     return g
@@ -834,10 +835,11 @@ def group_use_scenes(group_id: str):
     cached = _group_checks.get(str(group_id))
     if not cached or _time.time() - cached[0] > 3600:
         raise HTTPException(400, "run 'Check StashDB scenes' first")
+    info = _group(group_id)
+    film_parts.mark_owned(_db, info, cached[1])  # ticked as lying in a part since the check
     missing = [c for c in cached[1]["scenes"] if not c.get("owned")]
     if not missing:
         raise HTTPException(400, "every known StashDB scene is already in this group")
-    info = _group(group_id)
     row = _group_film(group_id, info)
     if row["status"] in ("grabbed", "imported"):
         raise HTTPException(400, f"this movie is already '{row['status']}'")
@@ -850,8 +852,8 @@ def group_use_scenes(group_id: str):
 
 @router.get("/groups")
 def multi_file_groups():
-    """Stash groups with MORE THAN 3 files (normally a film split into scenes). One Stash request."""
-    return {"groups": film_groups.list_groups(_get_stash_client())}
+    """Stash groups with MORE THAN 3 files (normally a film split into scenes) and movies in parts. One Stash request."""
+    return {"groups": film_groups.list_groups(_get_stash_client(), film_parts.modes(_db))}
 
 
 @router.post("/groups/{group_id}/check-stashdb")
@@ -863,7 +865,7 @@ def group_check_stashdb(group_id: str):
         raise HTTPException(503, "StashDB is not configured")
     try:
         import time as _time
-        result = _enrich(film_groups.check_stashdb(client, group))
+        result = film_parts.mark_owned(_db, group, _enrich(film_groups.check_stashdb(client, group)))
         _group_checks[str(group_id)] = (_time.time(), result)
         return result
     except Exception as e:  # noqa: BLE001
@@ -917,6 +919,94 @@ class AssignUndoBody(BaseModel):
 @router.post("/groups/assign-undo")
 def group_assign_undo(body: AssignUndoBody):
     return film_groups.assign_undo(_get_stash_client(), body.applied)
+
+
+# ---------- a movie in parts: DVD1 / DVD2 (v0.335.0, film_parts.py) ----------
+
+class PartsModeBody(BaseModel):
+    mode: str
+
+
+@router.post("/groups/{group_id}/parts-mode")
+def group_parts_mode(group_id: str, body: PartsModeBody):
+    """"One scene per file" / "In parts" for this group; until it is set, file names and lengths decide."""
+    try:
+        film_parts.set_mode(_db, group_id, body.mode)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+def _film_people(group_id, info):
+    """(ThePornDB performers of the group's movie, its title): the linked movie (no request), the movie page in the group's links, else the movie of
+    this name, number and studio. None when it is not certain which one it is."""
+    import re
+    row = film_repo.find_by_group(_db, group_id)
+    record = ((film_repo.get(_db, row["id"], with_json=True) or {}) if row else {}).get("tpdb_json")
+    if not record:
+        client = _get_provider_client("theporndb")
+        if client is None:
+            return None
+        slug = next((m.group(1) for m in (re.search(r"theporndb\.net/movies/([\w-]+)", u) for u in info["urls"]) if m), None)
+        if slug:
+            record = client._get(f"/movies/{slug}").json().get("data")
+        if not record:
+            record = film_series.own_record(film_series.lookup(client, info["name"], group=info), info)
+    return (record.get("performers") or [], record.get("title")) if record else None
+
+
+@router.get("/groups/{group_id}/parts")
+def group_parts(group_id: str):
+    """What the "Parts" tool shows: the parts with a proposed name, the StashDB scenes of the movie (one request, kept for an hour) with what lies
+    in which part, or -- when StashDB has none -- the performers of the movie on ThePornDB. Changes nothing."""
+    import time as _time
+    group = _group(group_id)
+    rows, notes, scenes = film_parts.parts(group), [], []
+    cached = _group_checks.get(str(group_id))
+    try:
+        check = cached[1] if cached and _time.time() - cached[0] < 3600 else (group_check_stashdb(group_id))
+        scenes = [{k: c.get(k) for k in ("id", "k", "title", "minutes", "performers")} for c in check["scenes"]]
+    except HTTPException as e:
+        notes.append(str(e.detail))
+    ticked = {}
+    for r in film_parts.rows_of(_db, group_id):
+        ticked.setdefault(r["scene_id"], []).append(r["stashdb_id"])
+    suggested = {} if ticked else film_parts.suggest(rows, scenes)
+    people, missing, source = [], [], None
+    if not scenes:
+        try:
+            film = _film_people(group_id, group)
+            if film:
+                people, missing = film_parts.local_people(_get_stash_client(), film[0])
+                source = film[1]
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"ThePornDB lookup failed: {e}")
+    return {"parts": [{**p, "contains": ticked.get(str(p["id"])) or suggested.get(p["id"]) or []} for p in rows], "scenes": scenes, "suggested": bool(suggested),
+            "people": people, "people_missing": missing, "people_source": source, "notes": notes}
+
+
+class PartsApplyBody(BaseModel):
+    items: list[dict]
+
+
+@router.post("/groups/{group_id}/parts-apply")
+def group_parts_apply(group_id: str, body: PartsApplyBody):
+    result = film_parts.apply(_db, _get_stash_client(), _group(group_id), body.items, _data_dir)
+    if result.get("error"):
+        raise HTTPException(400, result["error"])
+    history.event("info", "movies", f"Group {group_id}: {len(result['applied'])} part(s) of the movie named ({len(result['errors'])} failed)",
+                  details={"backup": result["backup"]})
+    return result
+
+
+class PartsUndoBody(BaseModel):
+    applied: list[dict]
+    contents: list[dict] = []
+
+
+@router.post("/groups/{group_id}/parts-undo")
+def group_parts_undo(group_id: str, body: PartsUndoBody):
+    return film_parts.undo(_db, _get_stash_client(), group_id, body.applied, body.contents)
 
 
 def _group_record(group_id):

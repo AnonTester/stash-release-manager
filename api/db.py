@@ -668,6 +668,7 @@ class Database:
         self._migrate_recycled_file(conn)
         self._migrate_group_match_ignore(conn)
         self._migrate_movie_folder_ignore(conn)
+        self._migrate_group_parts(conn)
         self._migrate_downloaded_release(conn)
         self._migrate_studio_dismiss_streak(conn)
         self._migrate_torrent_health(conn)
@@ -1162,6 +1163,16 @@ class Database:
     def _migrate_movie_folder_ignore(self, conn):
         """v0.334.0: Library > Movies & groups, "Dismiss" on a video without a group: it is no film. folder_key as in group_compare.folder_key()."""
         conn.execute("CREATE TABLE IF NOT EXISTS movie_folder_ignore (folder_key TEXT NOT NULL PRIMARY KEY)")
+
+    def _migrate_group_parts(self, conn):
+        """v0.335.0: movies in parts (film_parts.py): what the user said a group is, and which StashDB scenes lie in which part."""
+        conn.execute("CREATE TABLE IF NOT EXISTS group_parts_mode (group_id TEXT NOT NULL PRIMARY KEY, mode TEXT NOT NULL)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS group_part_scene (
+            group_id   TEXT NOT NULL,
+            scene_id   TEXT NOT NULL,
+            stashdb_id TEXT NOT NULL,
+            PRIMARY KEY (group_id, scene_id, stashdb_id)
+        )""")
 
     def _migrate_upgrade_profile(self, conn):
         """`upgrade_candidate.quality_profile_id` (v0.237.0): a quality profile for THIS candidate (set in bulk on Upgrade wanted); NULL = the

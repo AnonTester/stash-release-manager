@@ -70,6 +70,14 @@ def _own_record(records, group):
     return fits[0] if len(fits) == 1 else None
 
 
+def own_record(found, group):
+    """The record of the group's own movie in a lookup(), None when it is not certain."""
+    if not found["studio_known"]:
+        return None
+    same = [r for r in found["records"] if _number(r.get("title")) == _number(group.get("name"))]
+    return _own_record(same, group) or (same[0] if len(same) == 1 else None)
+
+
 def split_by_studio(records, group):
     """(records of the group's series, records of other studios, known?). Studios belong together when they share a parent / network or a telling
     word of their names; a series goes on under a new label ("Vouyer Media" -> "Vince Vouyer Unleashed"), so this is followed from record to record.

@@ -2712,6 +2712,12 @@ button.srw-film-pic { cursor: pointer; }
 .srw-film-part { display: flex; align-items: center; gap: 0.7rem; padding: 0.3rem 0; border-top: 1px solid rgba(128, 128, 128, 0.25); }
 .srw-film-part .srw-row-info { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
 .srw-film-part-pic { width: 120px; height: 68px; object-fit: contain; background: #000; border-radius: 3px; flex: 0 0 auto; }
+.srw-part-card { margin: 0.6rem 0; padding: 0 0.7rem 0.6rem; border: 1px solid rgba(128, 128, 128, 0.35); border-radius: 4px; }
+.srw-part-card .srw-film-part { border-top: 0; }
+.srw-part-card > .srw-input { width: 100%; margin: 0; box-sizing: border-box; }
+.srw-group-workshop .srw-toolbar > .srw-hint { margin-right: 0.5rem; }
+.srw-part-ticks { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 1rem; margin-top: 0.45rem; }
+.srw-part-tick { margin: 0; cursor: pointer; }
 @media (max-width: 700px) { .srw-film-pic { width: 90px; height: 90px; } .srw-film-head .srw-film-pic { width: 110px; height: 110px; } .srw-film-part-pic { width: 84px; height: 48px; } }
 
 /* Import failed (Queue > Failed) comparison dialog: always two columns side by side -- the two videos on the first row, the two scenes under

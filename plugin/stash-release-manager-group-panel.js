@@ -88,6 +88,61 @@
       }) }) });
   }
 
+  // A movie in parts (v0.335.0): per part its title, its performers and -- when StashDB knows the scenes of the movie -- what lies in it.
+  function buildPartsTool(info, groupId, { onApplied, onClose }) {
+    const { el, notify, confirmInline } = window.SRW;
+    const holder = el('div', {}, [el('p', { className: 'srw-hint', textContent: 'Looking up what is known about this movie…' })]);
+    const tick = (label, checked, title = '') => {
+      const box = el('input', { type: 'checkbox' });
+      box.checked = checked;
+      return { box, node: el('label', { className: 'srw-part-tick', title }, [box, ` ${label}`]) };
+    };
+    (async () => {
+      const res = await window.SRW.runOp('films_group_parts', { group_id: groupId });
+      if (res.error) { holder.replaceChildren(el('p', { className: 'srw-hint', textContent: `Error: ${res.error}` })); return; }
+      const rows = res.parts.map((p) => {
+        const title = el('input', { type: 'text', className: 'srw-input', value: p.title || p.name, title: 'The title of this part in Stash' });
+        const now = new Set(p.performers.map((x) => String(x.id)));
+        const people = [...p.performers, ...res.people.filter((x) => !now.has(String(x.id)))].map((x) => ({ id: String(x.id), ...tick(x.name, now.has(String(x.id))) }));
+        const scenes = res.scenes.map((c) => ({ c, ...tick(`Scene ${c.k}: ${(c.performers || []).join(', ') || c.title}${c.minutes ? ` (${Math.round(c.minutes)} min)` : ''}`,
+          p.contains.includes(c.id), c.title) }));
+        return { p, title, people, scenes, node: el('div', { className: 'srw-part-card' }, [
+          partRow({ id: p.id, title: p.title, file: p.file, minutes: p.minutes }), title,
+          people.length ? el('div', { className: 'srw-part-ticks' }, [el('span', { className: 'srw-hint', textContent: 'Performers:' }), ...people.map((x) => x.node)]) : null,
+          scenes.length ? el('div', { className: 'srw-part-ticks' }, [el('span', { className: 'srw-hint', textContent: 'Scenes in this part:' }), ...scenes.map((x) => x.node)]) : null,
+        ].filter(Boolean)) };
+      });
+      const hints = [
+        res.scenes.length ? `StashDB knows ${res.scenes.length} scene(s) of this movie: tick what lies in each part. Their performers are added, the scenes count as owned.${res.suggested ? ' The ticks are a guess from the lengths, please check them.' : ''}`
+          : (res.people_source ? `StashDB has no scenes of this movie. The performers come from "${res.people_source}" on ThePornDB; which of them are in which part is not known, tick them yourself.`
+            : 'StashDB has no scenes of this movie, and it is not certain which movie on ThePornDB it is. "Complete via ThePornDB" links it, then its performers are offered here.'),
+        res.people_missing.length ? `Not in Stash: ${res.people_missing.join(', ')}.` : null, ...res.notes].filter(Boolean);
+      holder.replaceChildren(
+        ...hints.map((t) => el('p', { className: 'srw-hint', textContent: t })),
+        el('div', { className: 'srw-toolbar' }, [
+          rows.some((r) => r.title.value !== r.p.name) ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Name them all "… – Part 1"', title: 'Put the proposed names in the fields; nothing is saved yet',
+            onClick: () => rows.forEach((r) => { r.title.value = r.p.name; }) }) : null,
+          res.people.length ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Tick all performers', title: 'Tick every performer in every part; nothing is saved yet',
+            onClick: () => rows.forEach((r) => r.people.forEach((x) => { x.box.checked = true; })) }) : null].filter(Boolean)),
+        ...rows.map((r) => r.node),
+        el('p', { className: 'srw-hint', textContent: 'Also set: the order in the group, and the studio and date of the group where a part has none. A part gets no StashDB id.' }),
+        el('div', { className: 'srw-toolbar' }, [
+          el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Apply', onClick: (e) => confirmInline(e.currentTarget, `Save ${rows.length} parts in Stash? A backup is written first.`, async () => {
+            const items = rows.map((r) => ({ scene_id: r.p.id, title: r.title.value.trim(), performer_ids: r.people.filter((x) => x.box.checked).map((x) => x.id),
+              scenes: r.scenes.filter((x) => x.box.checked).map((x) => ({ id: x.c.id, title: x.c.title, minutes: x.c.minutes })) }));
+            const done = await window.SRW.runOp('films_group_parts_apply', { group_id: groupId, items });
+            if (done.error) { notify('Parts', done.error, 'error'); return; }
+            if (done.errors.length) notify('Parts', `${done.errors.length} failed: ${done.errors.map((x) => `scene ${x.scene_id}: ${x.error}`).join('; ')}`, 'error');
+            if (done.applied.length) window.SRW.dismissedNotice(`${done.applied.length} part(s) saved`, `Backup: ${done.backup}`,
+              () => window.SRW.runOp('films_group_parts_undo', { group_id: groupId, applied: done.applied, contents: done.contents }), () => onApplied());
+            await onApplied();
+          }) }),
+          el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => onClose() })]),
+      );
+    })();
+    return holder;
+  }
+
   function buildMoviePanel(groupId, { inWindow = false, onChange = () => {} } = {}) {
     const { el, notify, confirmInline } = window.SRW;
     const root = el('details', { className: 'srw-settings-section srw-panel', id: 'srw-group-movie' }, [el('summary', { textContent: 'This movie' })]);
@@ -143,7 +198,7 @@
       const hasFiles = info.files > 0;
 
       // 1) StashDB scenes
-      actions.appendChild(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faList'], 'Check StashDB scenes', { className: 'srw-btn srw-btn-primary',
+      actions.appendChild(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faList'], 'Check StashDB scenes', { className: `srw-btn${info.parts ? '' : ' srw-btn-primary'}`,
         title: 'Is this movie on StashDB as scenes? One StashDB request; nothing is changed',
         onClick: async () => {
           checkSlot.innerHTML = '';
@@ -155,7 +210,8 @@
           const lines = (res.scenes || []).map((x) => el('div', { className: 'srw-manual-search-result' }, [
             el('span', { className: 'srw-release-title', textContent: `Scene ${x.k}` }), el('span', { textContent: x.title }),
             el('span', { className: 'srw-review-candidate-meta', textContent: [x.studio, x.date, x.minutes ? minutes(x.minutes) : null].filter(Boolean).join(' — ') }),
-            x.owned ? el('span', { className: 'srw-film-class srw-film-class-sure', textContent: 'in this group', title: 'A scene of this group already carries this StashDB scene' })
+            x.owned ? el('span', { className: 'srw-film-class srw-film-class-sure', textContent: x.in_part ? `in part ${x.in_part}` : 'in this group',
+              title: x.in_part ? 'You ticked that this scene lies in this part of the movie' : 'A scene of this group already carries this StashDB scene' })
               : el('span', { className: 'srw-film-class srw-film-class-unsure', textContent: 'missing' })]));
           checkSlot.append(...[
             el('p', { className: missing.length ? 'srw-search-status' : 'srw-hint',
@@ -173,7 +229,24 @@
           ].filter(Boolean));
         } }));
 
-      if ((info.scene_list || []).length) {
+      // A file per scene, or DVD1 / DVD2 with several scenes each (v0.335.0)? The names and lengths of the files tell; the user has the last word.
+      if (info.files > 1 && typeof info.parts === 'boolean') {
+        const choice = (mode, label, title) => el('button', { className: `srw-btn srw-btn-sm${info.parts === (mode === 'parts') ? ' srw-btn-primary' : ''}`, textContent: label, title,
+          onClick: async () => {
+            if (info.parts === (mode === 'parts')) return;
+            const r = await window.SRW.runOp('films_group_parts_mode', { group_id: groupId, parts_mode: mode });
+            if (r.error) { notify('Movie', r.error, 'error'); return; }
+            await load();
+          } });
+        body.append(el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-hint', textContent: 'The files of this movie are' }),
+          choice('scenes', 'single scenes', 'Every file is one scene of the movie'),
+          choice('parts', 'parts (DVD1, DVD2)', 'Every file is a part of the movie and holds several scenes')]));
+      }
+      if (info.parts) {
+        actions.appendChild(window.SRW.iconButton('button', ['faFilm', 'faTag'], 'Name the parts', { className: 'srw-btn srw-btn-primary',
+          title: 'Name the parts: title, order, studio, date and performers of each part; say which StashDB scenes lie in it, so that they are not searched again',
+          onClick: () => panelSlot.replaceChildren(buildPartsTool(info, groupId, { onApplied: () => load(), onClose: () => panelSlot.replaceChildren() })) }));
+      } else if ((info.scene_list || []).length) {
         actions.appendChild(window.SRW.iconButton('button', ['faList', 'faTag'], 'Assign scenes', { className: 'srw-btn',
           title: 'Assign scenes: say which StashDB scene each part is, or name it yourself (one StashDB request)',
           onClick: () => panelSlot.replaceChildren(window.SRW_Films.buildSceneAssign(info, { onApplied: () => load(), onClose: () => panelSlot.replaceChildren() })) }));
@@ -234,7 +307,7 @@
           onClick: () => openMetaPanel(panelSlot) }));
       }
       // 5) scene names + order from our scrapers: AdultDVDEmpire (titles, lengths) and IAFD (performers per scene, bonus scenes) (v0.124.0/v0.127.0)
-      actions.appendChild(window.SRW.iconButton('button', 'faListOl', 'Scene names & order', { className: 'srw-btn',
+      if (!info.parts) actions.appendChild(window.SRW.iconButton('button', 'faListOl', 'Scene names & order', { className: 'srw-btn',
         title: 'Scene names & order: reads the scene list of this movie from AdultDVDEmpire or IAFD (one request to that site) and lets you name this group\'s scenes and put them in order',
         onClick: () => openNamesPanel(panelSlot, '') }));
       body.append(actions, checkSlot, panelSlot);
