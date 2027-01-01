@@ -1162,6 +1162,35 @@
       if (vrBulk) vrBulk.update();
     }
     // vr frames end
+    // vr verdicts begin
+    // what the user can say about a file; the row buttons and the selection (v0.332.0) use the same three
+    const VERDICTS = [['mono', '2D', ['fa2', 'faD']], ['vr_mono', 'VR mono', ['faVrCardboard', 'fa1']], ['stereo', 'Stereo (3D)', ['fa3', 'faD']]];
+    const verdictNote = (value) => (value === 'stereo' ? 'Kept when the check runs again. A stereo file is fine; it is only an upgrade candidate when its bitrate is low.'
+      : 'Kept when the check runs again. What is 2D or VR mono shows up in Upgrade wanted at its next refresh.');
+    async function setVerdicts(picked, value, label) {
+      const ids = picked.map((x) => x.id);
+      const rows = [], failed = [];
+      let error = '';
+      for (let i = 0; i < ids.length && !error; i += 100) {
+        let r;
+        try { r = await window.SRW.runOp('vr_check_bulk_verdict', { ids: ids.slice(i, i + 100), verdict: value }); } catch (e) { r = { error: e.message || String(e) }; }
+        if (!r || r.error) { error = (r && r.error) || 'no answer'; break; }
+        rows.push(...(r.previous || [])); failed.push(...(r.failed || []));
+      }
+      const byId = new Map(findings.map((f) => [f.id, f])); // before the list is read again: the titles for the undo list
+      if (rows.length) {
+        window.SRW.dismissedNotice(`Marked as ${label}: ${rows.length} file${rows.length === 1 ? '' : 's'}`, verdictNote(value),
+          () => window.SRW.runOp('vr_check_bulk_verdict_restore', { rows }), () => loadFindings(),
+          { bar: vrBulk, items: rows.map((x) => byId.get(x.id) || { id: x.id }) });
+      }
+      if (error || failed.length) { // those rows stay in the list and selected
+        window.SRW.notify('VR check', `${ids.length - rows.length} of ${ids.length} file(s) not marked as ${label}: ${error
+          || failed.map((x) => `${(byId.get(x.id) || {}).scene_title || x.id}: ${x.error}`).join(' · ')}`, 'error');
+      }
+      await loadFindings();
+      vrBulk.update();
+    }
+    // vr verdicts end
     const quickBtn = window.SRW.iconButton('button', ['faMagnifyingGlassChart', 'faBolt'], 'Quick check', {
       className: 'srw-btn srw-btn-primary',
       title: 'Quick check: only VR files whose aspect ratio is neither ~2:1 nor ~1:1 (a few minutes)',
@@ -1277,7 +1306,11 @@
             view.reload(); if (dismissedView) dismissedView.reload();
           },
           reread: () => loadFindings(),
-          extraActions: [{ label: (n) => `Frame from file ${n}`, icon: 'faImage', title: 'Frame from file: show a frame from the middle of every selected file (two eyes side by side = VR)',
+          extraActions: [...VERDICTS.map(([value, label, glyph]) => ({
+            label: (n) => `${label} ${n}`, icon: glyph, group: 'verdict', className: glyph[1] === 'faD' ? 'srw-btn-letters' : '',
+            title: `${label}: say that every selected file is ${label}`,
+            run: (items, btn) => confirmInline(btn, `Mark the ${items.length} selected file(s) as ${label}?`, () => setVerdicts(items, value, label)),
+          })), { label: (n) => `Frame from file ${n}`, icon: 'faImage', title: 'Frame from file: show a frame from the middle of every selected file (two eyes side by side = VR)',
             accepts: noFrameYet, skippedWhy: 'it is there already for the other', run: (items) => loadFrames(items) }],
         });
         view = window.SRW.buildFilteredPagedList({
@@ -1344,7 +1377,7 @@
         thumb.title = 'Frame from the file -- click to open the scene in Stash';
       };
       // Own verdict (v0.105.0): the check can be wrong (a 360° mono file judged "2D"). Kept over re-checks of the same file.
-      const verdictBtns = [['mono', '2D', ['fa2', 'faD']], ['vr_mono', 'VR mono', ['faVrCardboard', 'fa1']], ['stereo', 'Stereo (3D)', ['fa3', 'faD']]].map(([value, label, glyph]) => window.SRW.iconButton('button', glyph, label, {
+      const verdictBtns = VERDICTS.map(([value, label, glyph]) => window.SRW.iconButton('button', glyph, label, {
         // The check's own judgement ("2D") is only a suspicion: the same button confirms it (v0.239.0). Disabled only once it is YOUR verdict.
         className: `srw-btn srw-btn-sm${glyph[1] === 'faD' ? ' srw-btn-letters' : ''}${f.verdict === value && f.verdict_manual ? ' srw-btn-primary' : ''}`,
         title: f.verdict === value && f.verdict_manual ? `Currently: ${label} (set by you)`
@@ -1356,9 +1389,7 @@
           const prev = r.previous || {};
           // The finding is decided: it leaves this list (loadFindings below), 2D / VR mono go on to Upgrade wanted.
           await loadFindings();
-          window.SRW.dismissedNotice(`Marked as ${label}: ${f.scene_title || 'file'}`,
-            value === 'stereo' ? 'Kept when the check runs again. A stereo file is fine; it is only an upgrade candidate when its bitrate is low.'
-              : 'Kept when the check runs again. The file shows up in Upgrade wanted at its next refresh.',
+          window.SRW.dismissedNotice(`Marked as ${label}: ${f.scene_title || 'file'}`, verdictNote(value),
             () => window.SRW.runOp('vr_check_restore_verdict', { finding_id: f.id, verdict: prev.verdict, manual: !!prev.verdict_manual,
               finding_status: prev.finding_status || 'pending' }),
             () => loadFindings(), { bar: vrBulk, items: [f] });

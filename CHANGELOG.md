@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.332.0
+
+- VR: 2D / mono files: 2D, VR mono and Stereo (3D) work for the selection: tick the rows (or all) and give them one verdict. One Undo takes the whole step back; a file that could not be marked is named and stays in the list. Reload the plugin; the sidecar has no change of its own.
+- Selection bar: the number on an icon button no longer sticks to the icon.
+
 ## 0.331.2
 
 - Selection bar of every list: the x (clear selection) stands right behind "N selected" instead of at the end, where it could wrap into a second row. Reload the plugin; the sidecar has no change of its own.

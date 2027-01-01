@@ -819,6 +819,8 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
     elif mode == "vr_check_restore_verdict":
         result = _post(sidecar_url, f"/maintenance/vr-check/findings/{args.get('finding_id')}/verdict-restore",
                        {"verdict": args.get("verdict"), "manual": bool(args.get("manual")), "finding_status": args.get("finding_status") or "pending"}, timeout=15)
+    elif mode in ("vr_check_bulk_verdict", "vr_check_bulk_verdict_restore"):  # the verdict buttons for the selection (v0.332.0)
+        result = _vr_bulk_verdict(sidecar_url, args, restore=mode.endswith("_restore"))
     elif mode == "compare_unidentified":
         result = _get(sidecar_url, "/maintenance/compare/unidentified" + ("?refresh=true" if args.get("refresh") else ""), timeout=120)
     elif mode == "compare_unidentified_check":
@@ -1291,6 +1293,33 @@ def _post(sidecar_url, path, data, timeout=30):
         return {"error": f"Timed out after {timeout:g} s", "timed_out": timeout}  # short (v0.297.3), not the requests text with host and port
     except requests.RequestException as e:
         return _err("Connection failed - is the sidecar running?", e)
+
+
+def _vr_bulk_verdict(sidecar_url, args, restore=False):
+    """One verdict for many VR findings, or back to what they were: the sidecar's single call for each, all in ONE operation (every operation
+    costs Stash a Python start). `previous` = the rows that were changed, as the restore takes them; `failed` = [{id, error}]."""
+    previous, failed = [], []
+    rows = (args.get("rows") or []) if restore else [{"id": i} for i in args.get("ids") or []]
+    for row in rows:
+        base = f"/maintenance/vr-check/findings/{int(row['id'])}"
+        if restore:
+            res = _post(sidecar_url, f"{base}/verdict-restore", {"verdict": row.get("verdict"), "manual": bool(row.get("manual")),
+                                                                 "finding_status": row.get("finding_status") or "pending"}, timeout=15)
+        else:
+            res = _post(sidecar_url, f"{base}/verdict", {"verdict": args.get("verdict")}, timeout=15)
+        if res.get("error"):
+            failed.append({"id": row["id"], "error": res["error"]})
+            if len(failed) >= 5 and not previous:  # the sidecar does not answer: no point in asking for the rest
+                break
+            continue
+        before = res.get("previous") or {}
+        previous.append({"id": row["id"], "verdict": before.get("verdict"), "manual": bool(before.get("verdict_manual")),
+                         "finding_status": before.get("finding_status") or "pending"})
+    if failed and not previous:
+        return {"error": failed[0]["error"]}
+    if restore:
+        return {"error": f"{len(failed)} of {len(rows)} could not be restored: {failed[0]['error']}"} if failed else {"ok": True, "restored": len(previous)}
+    return {"ok": True, "previous": previous, "failed": failed}
 
 
 def _put(sidecar_url, path, data, timeout=30):

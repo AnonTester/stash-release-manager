@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.331.2';
+  const PLUGIN_VERSION = '0.332.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -4078,15 +4078,20 @@
   // the selection holds `accepts`-able items. `extraSelect` = { label(n), pool() }: an entry of the arrow menu that selects a whole pool of rows (Missing from
   // Catalog: "Select all N that can be added"). The classic bar has no menu: it shows the buttons for the pool.
   function bulkExtraButtons(extras, items) {
+    const groups = new Map(); // `group`: buttons that belong together stay in one row when the bar wraps
     return (extras || []).map((x) => {
       const mine = items.filter((it) => (x.accepts ? x.accepts(it) : true));
       if (!mine.length) return null;
       const skipped = items.length - mine.length;
-      const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}${x.danger ? ' srw-btn-danger' : ''}`,
+      const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}${x.danger ? ' srw-btn-danger' : ''}${x.className ? ` ${x.className}` : ''}`,
         title: `${x.title || ''}${skipped ? ` (${mine.length} of ${items.length} selected; ${x.skippedWhy || 'it does not apply to the other'} ${skipped}${x.skippedEnd || ''})` : ''}` });
-      if (x.icon && btn.classList.contains('srw-btn-icon')) btn.append(document.createTextNode(` ${mine.length}`));
+      if (x.icon && btn.classList.contains('srw-btn-icon')) btn.append(el('span', { className: 'srw-bulk-n', textContent: String(mine.length) }));
       btn.addEventListener('click', () => x.run(mine, btn, items.length));
-      return btn;
+      if (!x.group) return btn;
+      if (groups.has(x.group)) { groups.get(x.group).appendChild(btn); return null; }
+      const box = el('span', { className: 'srw-bulk-group' }, [btn]);
+      groups.set(x.group, box);
+      return box;
     }).filter(Boolean);
   }
 
