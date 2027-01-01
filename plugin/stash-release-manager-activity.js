@@ -94,7 +94,7 @@
     const ref = (f) => `“${f.title || f.id}”${f.studio || f.date ? ` (${[f.studio, f.date].filter(Boolean).join(', ')})` : ''}`;
     if (found && found.duplicate_of) return { text: 'A copy of a file you already have.', tone: 'warn' };
     if (found && found.source === 'name') return { text: `The release name looks like ${ref(found)}; the file does not confirm it.`, tone: 'warn' };
-    if (found) return { text: `A different video: ${ref(found)}${found.list === 'wishlist' ? ' — on your wishlist' : found.list === 'upgrade' ? ' — on your upgrade list' : ''}.`, tone: 'bad' };
+    if (found) return { text: `A different video: ${ref(found)}${found.list === 'wishlist' ? ' — on your wishlist' : found.list === 'upgrade' ? ' — on your upgrade list' : found.in_library ? ' — already in your library' : ''}.`, tone: 'bad' };
     if (check && check.checked) {
       return { text: 'The file is not the wanted scene; no other scene is known for it.' + (check.name_fits === true ? ' Probably an unregistered encode of it.' : ''), tone: 'info' };
     }
@@ -136,12 +136,16 @@
       const wantedRows = [['Studio', document.createTextNode(r.studio_name || '—')], ['Date', document.createTextNode(r.scene_date || '—')], wantedCast ? ['Cast', document.createTextNode(wantedCast)] : null];
       const found = v.found;
       const status = el('div', { className: 'srw-key-status srw-wf-status' });
+      // the library's own file of the video that was downloaded by mistake: found by its id, or (how 'phash') because it looks the same
+      const twin = v.found_local;
+      const twinTitle = twin && (twin.how === 'id' && found ? found.title : twin.title);
+      const twinCol = twin && videoCol(`${twin.how === 'phash' ? 'Looks the same, in your library' : 'In your library'}: “${twinTitle || `scene ${twin.id}`}”`, twin, '', v.local ? 'Library (same video)' : 'Library');
       const columns = [
         v.local ? videoCol(v.is_upgrade ? 'Your file (it would be replaced)' : 'In your library', v.local, '', 'Library')
-          : v.found_local ? videoCol(`In your library: “${(v.found && v.found.title) || v.found_local.title || ''}”`, v.found_local, '', 'Library')
-          : window.SRW.compareColumn({ heading: 'Not in your library', extras: [cover(r.provider, r.scene_stashdb_id, r.image_url),
+          : twinCol || window.SRW.compareColumn({ heading: 'Not in your library', extras: [cover(r.provider, r.scene_stashdb_id, r.image_url),
             el('p', { className: 'srw-hint', textContent: `There is no file of “${r.title || ''}” yet.` })] }),
         videoCol('Downloaded file', v.downloaded, 'Stash no longer has a scene for this file.', 'Download'),
+        ...(v.local && twinCol ? [twinCol] : []),
       ];
       const under = el('div', { className: 'srw-cmp-grid' }, [
         boxCol('The scene you wanted', r.provider, r.scene_stashdb_id, r.image_url, r.title || '', wantedRows),
@@ -237,7 +241,7 @@
       options.push(option('faRotateRight', v.wanted_elsewhere ? 'Discard anyway' : 'Discard download and search again',
         `The file goes to the recycle bin (restorable in Settings), the download is blocklisted and ${v.is_upgrade ? 'the upgrade stays wanted' : `“${r.title}” goes back on the wishlist`}.`
           + (v.wanted_elsewhere ? ` Note: the file is a scene you want (“${found.title}”).` : '')
-          + (found && found.in_library ? ` Note: the file is another copy of “${found.title}”, which you have in your library already: use this when your file is the better one.` : ''),
+          + (twin ? ` Note: the file ${twin.how === 'phash' ? 'looks like' : 'is another copy of'} “${twinTitle}”, which you have in your library already: use this when your file is the better one.` : ''),
         (e) => confirmInline(e.currentTarget, `Move the file to the recycle bin, blocklist the download and ${v.is_upgrade ? 'keep the upgrade wanted' : `put “${r.title}” back on the wishlist`}?`,
           () => run('Discard download', 'releases_fix_wrong_download', { entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id, discard: v.wanted_elsewhere }, (res) => {
             if (res.wanted_elsewhere) { notify('Discard download', `Not discarded: the file is “${res.wanted_elsewhere.title || res.wanted_elsewhere.id}”, a scene you want. Use it for that scene, or discard anyway.`, 'error'); return false; }
@@ -273,9 +277,18 @@
         columns, below: [under], question: 'What do you want to do?', options, status,
       }));
     }
+    let asked = false;
     async function load() {
       try {
-        const v = await runOp('releases_wrong_file', args);
+        let v = await runOp('releases_wrong_file', args);
+        // Never looked up (an older row, or the provider did not answer at the import): asked now, without a click (v0.329.0). Once per dialog.
+        if (!v.error && !v.checked && !asked) {
+          asked = true;
+          body.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Checking which scene the file is…' }));
+          const res = await runOp('releases_identify_file', args).catch((err) => ({ error: err.message }));
+          if (res.error) notify('Check which scene it is', res.error, 'error');
+          else { if (onChanged) onChanged('changed'); v = await runOp('releases_wrong_file', args); }
+        }
         if (v.error) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: v.error })); return; }
         render(v);
       } catch (err) { body.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${err.message}` })); }

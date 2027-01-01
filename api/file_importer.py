@@ -1299,6 +1299,42 @@ def duplicate_of(stash_client, path, fp_values=None):
     return same[0] if same else None
 
 
+def _owned_scenes(stash_client, provider, provider_client, ids, own_scene):
+    """{provider scene id: library scene id} for those of `ids` the library has, other than the scene made from the download itself. {} when Stash cannot say."""
+    ids = [str(i) for i in ids if i]
+    if not ids:
+        return {}
+    try:
+        held = stash_client.stash_ids_in_library(_provider_endpoint(provider, stash_client, provider_client) or stash_client.stashdb_endpoint, ids)
+    except Exception:
+        logger.exception("looking up whether the library has the scene of a wrong file failed")
+        return {}
+    return {k: str(v) for k, v in held.items() if v and str(v) != str((own_scene or {}).get("id"))}
+
+
+def _library_version(stash_client, scene, path, found, owned):
+    """The library scene that holds the same video as the wrong download `path`, so it can be compared (v0.329.0): (scene id, how), how = "id" (the scene
+    the file's hashes belong to is in the library), "copy" (the very same file) or "phash" (a video that looks the same, whatever ids it has). (None, None)
+    when there is none."""
+    if found and owned.get(str(found.get("id"))):
+        return owned[str(found["id"])], "id"
+    if found and (found.get("duplicate_of") or {}).get("scene"):
+        return str(found["duplicate_of"]["scene"]), "copy"
+    file = next((f for f in scene.get("files") or [] if f.get("path") == path), None) or {}
+    phash = next((fp.get("value") for fp in file.get("fingerprints") or [] if (fp.get("type") or "").lower() == "phash"), None)
+    if not phash:
+        return None, None
+    try:
+        alike = stash_client.scenes_with_similar_phash(phash, scene["id"])
+    except Exception:
+        logger.exception("looking for a library video that looks like the wrong download failed")
+        return None, None
+    if not alike:
+        return None, None
+    length = file.get("duration")
+    return min(alike, key=lambda s: abs((s["duration"] or 0) - length) if length else 0)["id"], "phash"
+
+
 def identify_wrong_file(db, stash_client, provider_client, provider, stash_id, path):
     """Which scene is the wrong file at `path` really (v0.260.0, widened v0.260.16)? Looked up in three places, the first answer wins: the provider
     (scenes its hashes are registered at, other than `stash_id`; a scene we are looking for is preferred), our own known releases (same hashes), then
@@ -1310,19 +1346,25 @@ def identify_wrong_file(db, stash_client, provider_client, provider, stash_id, p
     fps = [{"hash": v, "algorithm": k.upper()} for k, v in fp_values.items() if k in ("oshash", "phash", "md5")]
     best = None
     if provider_client is not None and hasattr(provider_client, "find_scenes_by_fingerprints") and fps:
-        matches = (provider_client.find_scenes_by_fingerprints([fps]) or [[]])[0]
+        matches = [m for m in (provider_client.find_scenes_by_fingerprints([fps]) or [[]])[0] if str(m.get("id")) != str(stash_id)]
+        owned = _owned_scenes(stash_client, provider, provider_client, [m.get("id") for m in matches], scene)
         for m in matches:
-            if str(m.get("id")) == str(stash_id):
-                continue
             item = {"id": m.get("id"), "title": m.get("title") or "", "studio": ((m.get("studio") or {}).get("name") or "") or None,
                     "date": m.get("date") or m.get("release_date") or None,
                     "list": _list_of_scene(db, provider, m.get("id")), "source": "provider"}
-            if best is None or (item["list"] and not best["list"]):
+            if str(m.get("id")) in owned:
+                item["in_library"] = owned[str(m.get("id"))]
+            # hashes registered at several scenes: one we look for first, then one the library has (v0.329.0), else the provider's first
+            rank = lambda x: 2 if x["list"] else 1 if x.get("in_library") else 0
+            if best is None or rank(item) > rank(best):
                 best = item
     if best is None and fp_values:
         own = _known_release_match(db, provider, stash_id, fp_values)
         if own:
             best = {**own, "list": _list_of_scene(db, provider, own["id"]), "source": "known"}
+            held = _owned_scenes(stash_client, provider, provider_client, [own["id"]], scene).get(str(own["id"]))
+            if held:
+                best["in_library"] = held
     grabbed = _grabbed_title_of(db, provider, stash_id)
     fits, by_name = _name_verdict(db, provider, stash_id, grabbed)
     if best is None and by_name is not None and not fits:
@@ -1433,14 +1475,14 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         endpoint = _provider_endpoint(provider, stash_client, provider_client)
         other_list = _list_of_scene(db, provider, other)
         library_scene = None  # the library scene that already is `other` (a different one than the file's own)
-        if other_list != "wishlist":
-            # v0.260.18: a scene that is on no list and not in the library either (e.g. deleted by mistake) can take the file as well
-            in_library = stash_client.stash_ids_in_library(endpoint or stash_client.stashdb_endpoint, [other])
-            if other_list == "upgrade":
-                return {"error": f"{found['title']!r} is on your upgrade list, not on the wishlist: the file is not placed automatically "
-                                 "(it would replace the file you have; decide it from the upgrade list)"}
-            if in_library.get(other) not in (None, scene["id"]):
-                library_scene = str(in_library[other])
+        # v0.260.18: a scene that is on no list and not in the library either (e.g. deleted by mistake) can take the file as well
+        if other_list == "upgrade":
+            return {"error": f"{found['title']!r} is on your upgrade list, not on the wishlist: the file is not placed automatically "
+                             "(it would replace the file you have; decide it from the upgrade list)"}
+        # also for a wishlist scene (v0.329.0): the library can have it all the same, and a second scene of it is no good
+        in_library = stash_client.stash_ids_in_library(endpoint or stash_client.stashdb_endpoint, [other])
+        if str(in_library.get(other) or scene["id"]) != str(scene["id"]):
+            library_scene = str(in_library[other])
         replaced = None
         if library_scene:
             # v0.325.4: the library has that scene already, with a file of its own. The user decides what the new file is: a further file of that
@@ -1647,7 +1689,7 @@ def _clock(seconds):
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
-def _failed_verdict(found, check, local, downloaded):
+def _failed_verdict(found, check, local, downloaded, found_local=None):
     """ONE short sentence for a failed import (v0.285.0): what the downloaded file is, and its tone ('bad' = a different video, 'warn' = a copy,
     'info' = unknown / probably the same video in an encode nobody registered). `check` is the stored lookup, `found` the scene it found."""
     if found and found.get("duplicate_of"):
@@ -1655,8 +1697,9 @@ def _failed_verdict(found, check, local, downloaded):
     elif found and found.get("source") == "name":
         text, tone = f"The release name looks like {scene_ref(found)}; the file's hashes do not confirm it.", "warn"
     elif found:
-        where = {"wishlist": " -- on your wishlist", "upgrade": " -- on your upgrade list"}.get(found.get("list"), "")
-        text, tone = f"A different video: {scene_ref(found)}{where}.", "bad"
+        where = [*(["already in your library"] if found.get("in_library") else []),
+                 *({"wishlist": ["on your wishlist"], "upgrade": ["on your upgrade list"]}.get(found.get("list"), []))]
+        text, tone = f"A different video: {scene_ref(found)}{' -- ' + ' and '.join(where) if where else ''}.", "bad"
     elif check and check.get("checked"):
         text = "No other scene is known for this file."
         if check.get("name_fits") is True:
@@ -1666,6 +1709,8 @@ def _failed_verdict(found, check, local, downloaded):
         tone = "info"
     else:
         text, tone = "It is not known yet which scene this file is.", "info"
+    if found_local and found_local.get("how") == "phash":
+        text, tone = f"{text} Your library has a video that looks the same: {found_local.get('title') or 'scene ' + str(found_local['id'])!r}.", "bad" if tone == "bad" else "warn"
     mine, theirs = (local or {}).get("file") or {}, (downloaded or {}).get("file") or {}
     if mine.get("duration") and theirs.get("duration") and mine["duration"] - theirs["duration"] > 30:
         text += f" The download is {_clock(mine['duration'] - theirs['duration'])} min shorter than your file."
@@ -1716,18 +1761,25 @@ def wrong_file_view(db, stash_client, stashdb_client, provider, stash_id, get_pr
         except Exception:
             logger.exception("wrong_file_view: provider lookup of the found scene failed")
     found_list = (found or {}).get("list")
-    found_local = None  # the library scene the file really is (it is in the library already): its file, to compare with the download
-    if found and found.get("id") and not found_list:
-        try:  # v0.325.4: the scene the file really is, already in the library (another file of it)? The dialog says so before it is used
-            held = stash_client.stash_ids_in_library(_provider_endpoint(provider, stash_client, provider_client) or stash_client.stashdb_endpoint, [found["id"]]).get(found["id"])
-            if held and str(held) != str(scene["id"]):
-                found = {**found, "in_library": str(held)}
-                found_local = stash_client.scene_card(held)
+    # The library scene that holds the same video as the download: its file is shown next to it. Asked for every found scene, also one that is on a list
+    # (a scene on the upgrade list IS in the library), and by PHASH when no id leads there (v0.329.0).
+    found_local = None
+    if found:
+        found = {k: v for k, v in found.items() if k != "in_library"}  # as it is now, not as it was when the file was looked up
+    owned = _owned_scenes(stash_client, provider, provider_client, [found["id"]], scene) if found else {}
+    held, how = _library_version(stash_client, scene, row["pending_import_path"], found, owned)
+    if how == "id":
+        found["in_library"] = held
+    if held and held != str((local or {}).get("id")):
+        try:
+            found_local = stash_client.scene_card(held)
+            if found_local:
+                found_local["how"] = how
         except Exception:
-            logger.exception("wrong_file_view: library lookup of the found scene failed")
+            logger.exception("wrong_file_view: reading the library scene of the found video failed")
     return {
         "downloaded": downloaded, "local": local, "found": found, "found_local": found_local, "checked": bool(check and (check.get("checked") or check.get("id"))),
-        "verdict": _failed_verdict(found, check, local, downloaded),
+        "verdict": _failed_verdict(found, check, local, downloaded, found_local),
         "is_upgrade": bool(row.get("upgrade_of")), "release_name": row.get("grabbed_title") or "",
         # which decisions make sense (the dialog hides the others)
         "can_use_for_found": bool(found and found.get("source") != "name" and not found.get("duplicate_of") and found_list in (None, "wishlist")),

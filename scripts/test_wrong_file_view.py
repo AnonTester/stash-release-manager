@@ -73,6 +73,63 @@ check("found scene is in the library already: the dialog is told and gets that s
       and v["found_local"] and v["found_local"]["id"] == "9")
 v = fi.wrong_file_view(db, Stash(), None, "stashdb", "A")
 check("found scene is not in the library: no in_library, no library card", "in_library" not in v["found"] and v["found_local"] is None)
+# ---- v0.329.0: the library's own copy is found in every case
+class Lib(Stash):
+    """The download has a PHASH; scene 9 is the library's copy."""
+    alike = []
+    def find_scene_by_path(self, p):
+        s = super().find_scene_by_path(p)
+        if s:
+            s["files"][0].update({"duration": 600, "fingerprints": [{"type": "phash", "value": "abc"}, {"type": "oshash", "value": "o"}]})
+        return s
+    def scene_card(self, sid): return {"id": "9", "title": "Lib scene", "files": 1, "file": {"duration": 600}} if str(sid) in ("8", "9") else super().scene_card(sid)
+    def scenes_with_similar_phash(self, phash, exclude=None): return self.alike
+    def other_files_with_oshash(self, oshash, path=None): return []
+real_list = fi._list_of_scene
+make(found={"id": "B", "title": "Other", "list": "upgrade", "source": "provider"})
+s = Lib(); s.in_library = {"B": "9"}
+v = fi.wrong_file_view(db, s, None, "stashdb", "A")
+check("found scene is on the upgrade list: the library's file is shown all the same", v["found_local"] and v["found_local"]["how"] == "id" and "already in your library and on your upgrade list" in v["verdict"]["text"])
+make(found={"id": None, "checked": "2026-12-28 10:00", "name_fits": None})
+s = Lib(); s.alike = [{"id": "7", "title": "far", "duration": 1500}, {"id": "9", "title": "near", "duration": 601}]
+v = fi.wrong_file_view(db, s, None, "stashdb", "A")
+check("no scene known, but a library video looks the same: shown, the one of the same length", v["found_local"] and v["found_local"]["id"] == "9" and v["found_local"]["how"] == "phash"
+      and "looks the same: 'Lib scene'" in v["verdict"]["text"] and v["verdict"]["tone"] == "warn")
+make(upgrade_of=OLD, found={"id": "B", "title": "Other", "list": None, "source": "provider"})
+s = Lib(); s.in_library = {"B": "9"}
+v = fi.wrong_file_view(db, s, None, "stashdb", "A")
+check("upgrade: the file to replace AND the library's copy of the found scene", v["local"]["id"] == "1" and v["found_local"]["id"] == "9")
+make(found={"id": "B", "title": "Other", "list": None, "source": "provider", "in_library": "9"})
+v = fi.wrong_file_view(db, Lib(), None, "stashdb", "A")
+check("a library scene stored at the lookup that is gone since is not claimed", "in_library" not in v["found"] and v["found_local"] is None)
+class Down(Lib):
+    def stash_ids_in_library(self, endpoint, ids): raise OSError("down")
+    def scenes_with_similar_phash(self, phash, exclude=None): raise OSError("down")
+check("the library lookups failing does not break the dialog", "error" not in fi.wrong_file_view(db, Down(), None, "stashdb", "A"))
+
+class Many:
+    def find_scenes_by_fingerprints(self, fps): return [[{"id": "A", "title": "Wanted"}, {"id": "X", "title": "First"}, {"id": "B", "title": "Mine"}]]
+make()
+s = Lib(); s.in_library = {"B": "9"}
+best = fi.identify_wrong_file(db, s, Many(), "stashdb", "A", NEW)
+check("hashes of several scenes: the one the library has, not simply the first", best["id"] == "B" and best["in_library"] == "9")
+fi._list_of_scene = lambda d, p, i: "wishlist" if i == "X" else None
+check("a wanted scene still comes before it", fi.identify_wrong_file(db, s, Many(), "stashdb", "A", NEW)["id"] == "X")
+s.in_library = {"B": "2"}  # only the scene made from the download itself
+fi._list_of_scene = real_list
+check("the download's own scene is not 'in the library'", "in_library" not in fi.identify_wrong_file(db, s, Many(), "stashdb", "A", NEW))
+real_known = fi._known_release_match
+fi._known_release_match = lambda *a: {"id": "B", "title": "Mine"}
+s.in_library = {"B": "9"}
+best = fi.identify_wrong_file(db, s, None, "stashdb", "A", NEW)
+check("known from our own records: says that the library has it", best["source"] == "known" and best["in_library"] == "9")
+fi._known_release_match = real_known
+make(found={"id": "B", "title": "Other", "list": "wishlist", "source": "provider"})
+fi._list_of_scene = lambda d, p, i: "wishlist"
+s = Lib(); s.in_library = {"B": "9"}
+r = fi.place_file_for_other_scene(db, s, None, "stashdb", "A")
+check("a wishlist scene the library has too: asks what the file is instead of making a second scene", "in your library already" in r.get("error", ""))
+fi._list_of_scene = real_list
 check("no failed import: error", "error" in fi.wrong_file_view(db, Stash(), None, "stashdb", "ZZZ"))
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.329.0
+
+- Queue > Import failed: the dialog finds out by itself whether the library already has the video that was downloaded by mistake, says so, and shows that file next to the download. This now also works when the file was never looked up (it is asked when the dialog opens), when the scene is on the wishlist or upgrade list, when the download was meant as an upgrade (your file to replace and the other scene's file are both shown), and, by PHASH, when no stash-box knows the file. The row in the list says "already in your library" too.
+- When a file's hashes are registered at several scenes, one you are looking for comes first, then one you have in the library. "Use for" a wishlist scene that the library has all the same now asks whether to replace or keep both, instead of making a second scene. Rebuild the sidecar and reload the plugin.
+
 ## 0.328.0
 
 - Convert > Jobs shows live what each conversion is doing, with the progress bar of Queue > Downloading: re-encoding (percent, speed, time left), repairing, checking, and the steps in Stash afterwards. Rebuild the sidecar, reload the plugin and restart the encode worker (an older worker still works, it just does not say when it repairs or checks).

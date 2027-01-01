@@ -1019,6 +1019,16 @@ class StashClient:
             out.update({day: data[f"d{i}"]["scenes"] for i, day in enumerate(chunk)})
         return out
 
+    def scenes_with_similar_phash(self, phash, exclude_scene_id=None, distance=4):
+        """The library's scenes whose video looks (nearly) the same, by PHASH, whatever ids they carry: [{"id", "title", "duration"}] (v0.329.0)."""
+        if not phash:
+            return []
+        data = self._graphql(
+            "query($f: SceneFilterType) { findScenes(scene_filter: $f, filter: {per_page: 20}) { scenes { id title files { duration } } } }",
+            {"f": {"phash_distance": {"value": phash, "modifier": "EQUALS", "distance": distance}}})
+        return [{"id": str(s["id"]), "title": s.get("title") or "", "duration": (s["files"][0].get("duration") or 0)}
+                for s in data["findScenes"]["scenes"] if s.get("files") and str(s["id"]) != str(exclude_scene_id)]
+
     def other_files_with_oshash(self, oshash, exclude_path=None):
         """Every Stash file with this oshash except `exclude_path`: [{"scene": id, "title", "path"}] (v0.265.9: the same file already in the library --
         Stash puts a file with the same hashes into the scene that has it, so "this file belongs to scene X" can be a copy of X's own file)."""
