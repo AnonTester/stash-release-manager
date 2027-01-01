@@ -3,6 +3,8 @@ import os, re, subprocess, sys
 
 page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "plugin", "stash-release-manager-maintenance.js"), encoding="utf8").read()
 block = re.search(r"// vr frames begin\n(.*?)// vr frames end", page, re.S).group(1)
+# v0.331.1: the selection bar belongs under the filter bar; the list finds it by itself only when nothing stands between the two
+assert "bulkBar: vrBulk.node" in page and "list.appendChild(vrBulk.node)" not in page, "the selection bar is not handed to the list"
 js = r"""
 const el = () => ({ hidden: true, isConnected: true, textContent: '' });
 let now = 0, peak = 0; const asked = [];

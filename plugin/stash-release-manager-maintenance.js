@@ -1284,12 +1284,11 @@
           filters: ['search'],
           perPage: 40,
           showFilterBarFrom: 10,
-          emptyText: 'No 2D files found (among the files checked so far).',
+          emptyText: 'No 2D files found (among the files checked so far).', bulkBar: vrBulk.node, // named: the progress line stands right before the list
           fetchPage: window.SRW.localPageFetcher(() => findings, fields),
           reuseRows: true, rowSig: (f) => (vrBulk.isSelected(f) ? '1' : '0'),
           renderItems: (items) => { shown = items; const ul = el('ul', { className: 'srw-release-list' }, items.map((f) => buildRow(f))); vrBulk.update(); return ul; },
         });
-        list.appendChild(vrBulk.node);
         list.appendChild(frameStatus);
         list.appendChild(view.node);
       }
