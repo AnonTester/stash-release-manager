@@ -988,7 +988,7 @@
           const res = await window.SRW.runOp('maintenance_check_dismiss', { finding_id: f.id });
           if (res && res.error) throw new Error(res.error);
           window.SRW.dismissedNotice(`Dismissed: ${f.scene_title || 'finding'}`, '',
-            () => window.SRW.runOp('maintenance_check_restore', { finding_id: f.id, status: res.previous || 'pending' }), () => refresh());
+            () => window.SRW.runOp('check_bulk_restore', { rows: [{ id: f.id }] }), () => refresh(), { bar: bulk, items: [f] });
           await refresh();
         } catch (e) {
           window.SRW.notify('Dismiss', `Dismiss failed: ${e.message}`, 'error');
@@ -1261,8 +1261,8 @@
           const r = await window.SRW.runOp('vr_check_dismiss', { finding_id: f.id });
           if (r.error) { window.SRW.notify('VR check', r.error, 'error'); return; }
           window.SRW.dismissedNotice(`Dismissed: ${f.scene_title || 'VR finding'}`, 'Find it again under “Dismissed”.',
-            () => window.SRW.runOp('vr_check_restore', { finding_id: f.id, status: r.previous || 'pending' }),
-            () => loadFindings());
+            () => window.SRW.runOp('vr_check_bulk_restore', { rows: [{ id: f.id, status: r.previous || 'pending' }] }),
+            () => loadFindings(), { bar: vrBulk, items: [f] });
           await loadFindings();
         },
       });
@@ -1301,7 +1301,7 @@
               : 'Kept when the check runs again. The file shows up in Upgrade wanted at its next refresh.',
             () => window.SRW.runOp('vr_check_restore_verdict', { finding_id: f.id, verdict: prev.verdict, manual: !!prev.verdict_manual,
               finding_status: prev.finding_status || 'pending' }),
-            () => loadFindings());
+            () => loadFindings(), { bar: vrBulk, items: [f] });
         },
       }));
       const identifyBtn = el('button', {
@@ -1402,6 +1402,7 @@
     let direction = '';
     let threshold = 5;
     let showIgnored = false;
+    const DIRECTIONS = [['', 'file shorter or longer'], ['shorter', 'file shorter (samples, cut files)'], ['longer', 'file longer']];
     const status = el('span', { className: 'srw-key-status' });
     const summary = el('div', { className: 'srw-hint' });
     // [h:]mm:ss
@@ -1434,7 +1435,25 @@
       },
     });
     view = window.SRW.buildFilteredPagedList({
-      filters: ['search'], perPage: 30, showFilterBarFrom: 10, emptyText: inGroup ? 'No scene of a movie deviates from the provider\'s length by more than the threshold.' : 'No scene deviates from the provider\'s length by more than the threshold.',
+      filters: ['search'], perPage: 30, showFilterBarFrom: -1, bulkBar: bulkBar.node, // the bar is always there: its filters decide what is listed at all
+      extraFilters: {
+        label: 'Length',
+        nodes: (changed) => {
+          const dirSel = el('select', { title: 'Only files shorter / longer than the provider says', onChange: (e) => { direction = e.target.value; changed(); load(); } },
+            DIRECTIONS.map(([v, t]) => el('option', { value: v, textContent: t })));
+          dirSel.value = direction;
+          return [dirSel];
+        },
+        also: (changed) => [el('label', { className: 'srw-provider-filter-item', title: 'Also list the scenes you dismissed (with Restore)' }, [
+          el('input', { type: 'checkbox', checked: showIgnored, onChange: (e) => { showIgnored = e.target.checked; changed(); load(); } }), ' Show dismissed'])],
+        describe: (add) => {
+          if (direction) add(DIRECTIONS.find((d) => d[0] === direction)[1], () => { direction = ''; load(); });
+          if (showIgnored) add('Dismissed shown', () => { showIgnored = false; load(); });
+        },
+        clear: () => { if (direction || showIgnored) { direction = ''; showIgnored = false; load(); } },
+      },
+      onTotal: (n) => { if (!n) { shownFindings = []; bulkBar.update(); } },
+      emptyText: inGroup ? 'No scene of a movie deviates from the provider\'s length by more than the threshold.' : 'No scene deviates from the provider\'s length by more than the threshold.',
       fetchPage: window.SRW.localPageFetcher(() => findings, { text: (x) => `${x.scene_title} ${x.file_path}` }),
       reuseRows: true, rowKey: (x) => `scene:${x.scene_id}`, rowSig: (x) => (bulkBar.isSelected(x) ? '1' : '0'),
       renderItems: (page) => { shownFindings = page; bulkBar.update(); return el('ul', { className: 'srw-release-list' }, page.map((x) => {
@@ -1464,7 +1483,7 @@
             findings = findings.filter((f) => f.scene_id !== x.scene_id); view.reload(); updateSummary();
             if (!wasDismissed) {
               window.SRW.dismissedNotice(`Dismissed: ${x.scene_title || 'scene'}`, 'Find it again with “show dismissed”.',
-                () => window.SRW.runOp('duration_check_ignore', { scene_id: x.scene_id, restore: true }), () => load());
+                () => window.SRW.runOp('duration_check_bulk_ignore', { scene_ids: [x.scene_id], restore: true }), () => load(), { bar: bulkBar, items: [x] });
             }
           } });
         // A film file that carries the id of ONE of its scenes (v0.271.0): reset the scene and make the film's Group from a ThePornDB movie
@@ -1506,11 +1525,8 @@
         ]);
       })); },
     });
-    const dirSel = el('select', { onChange: (e) => { direction = e.target.value; load(); } },
-      [['', 'file shorter or longer'], ['shorter', 'file shorter (samples, cut files)'], ['longer', 'file longer']].map(([v, t]) => el('option', { value: v, textContent: t })));
     const thrInput = el('input', { type: 'number', min: '1', max: '90', value: String(threshold), className: 'srw-input-narrow',
       title: 'Deviation in percent', onChange: (e) => { threshold = Math.max(1, Math.min(90, Number(e.target.value) || 5)); load(); } });
-    const ignoredBox = el('input', { type: 'checkbox', onChange: (e) => { showIgnored = e.target.checked; load(); } });
     const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run check',
       title: 'Compares the length of every library file with the provider\'s length (StashDB / ThePornDB). The first run asks the providers about every scene and takes a while; later runs only ask about new ones.' });
     function updateSummary(job, total) {
@@ -1546,8 +1562,8 @@
       el('p', { className: 'srw-hint', textContent: inGroup
         ? 'Scenes that belong to a movie (a group) whose file is clearly shorter or longer than the length the provider has. They are kept apart from the library list because a movie’s scenes are cut and numbered differently from a normal scene; there is no “Re-add” here — look at the file and the movie yourself. “Run check” is the same run as the duration check in Upgrade wanted (reason: wrong length).'
         : 'Library scenes whose file is clearly shorter or longer than the length the provider has — samples, cut or broken downloads. Scenes that are part of a movie are checked under Movies > Duration: movie scenes. Scenes the provider has no length for are not checked. “Re-add” puts the scene on the upgrade list: a release of about the right length replaces the file (the old one goes to the recycle bin).' }),
-      el('div', { className: 'srw-toolbar' }, [runBtn, dirSel, el('label', {}, ['deviation over ', thrInput, ' %']), el('label', {}, [ignoredBox, ' show dismissed']), status]),
-      summary, bulkBar.node, view.node,
+      el('div', { className: 'srw-toolbar' }, [runBtn, el('label', {}, ['deviation over ', thrInput, ' %']), status]),
+      summary, view.node,
     ]);
   }
 
@@ -4065,24 +4081,46 @@
     // Several cards at once (v0.243.20, tester's hint): a checkbox per card, "select this page", "select all N matching" (the search and the hide switch
     // count), a bulk bar like the one of Upgrade wanted. Removing from the watchlist and deleting go one performer after the other.
     const selected = new Set();
-    let pageIds = [];
+    let pageRows = [];
+    let perfView = null;
     const shownPerformers = () => {
-      const q = ((perfView.state && perfView.state.search) || '').trim().toLowerCase();
+      const q = ((perfView && perfView.state.search) || '').trim().toLowerCase();
       return performers.filter((p) => !(hideWatchlist && p.on_watchlist) && (!q || p.name.toLowerCase().includes(q)));
     };
     const wkWord = watchSource === 'tag' ? 'watchlist' : 'favorites';
     const perfStatus = el('span', { className: 'srw-key-status' });
+    // The shared selection bar (v0.330.0). Deleting cannot be taken back, so nothing here is remembered for "Undo".
+    const bulk = window.SRW.buildBulkDismissBar({
+      noDismiss: true, noun: 'performers', keyOf: (p) => p.id, pick: (p) => p,
+      selection: { has: (k) => selected.has(k), add: (k) => selected.add(k), delete: (k) => selected.delete(k), clear: () => selected.clear(),
+        items: () => performers.filter((p) => selected.has(p.id)), get size() { return selected.size; } },
+      getPage: () => pageRows, getTotal: () => shownPerformers().length, loadAll: async () => shownPerformers(),
+      onDone: () => {}, redraw: () => perfView.reload(),
+      extraActions: [
+        { label: (n) => `${wk.removeLabel} (${n})`, title: `${wk.removeLabel}: they stay in Stash`, accepts: (p) => p.on_watchlist, skippedWhy: 'not on it:',
+          run: (list, btn) => confirmInline(btn, `${wk.removeLabel} for ${list.length} performer(s)? They stay in Stash.`, async () => {
+            const r = await runForSelected(list, 'movies_performer_unwatch', (p) => { p.on_watchlist = false; selected.delete(p.id); });
+            window.SRW.notify('Performers', `${r.ok} taken off the ${wkWord}${r.errors.length ? `, ${r.errors.length} failed (${r.errors[0]})` : ''}.`, r.errors.length ? 'info' : 'success');
+            perfView.reload(); updateSummary();
+          }) },
+        { label: (n) => `Delete (${n})`, danger: true, title: 'Delete the selected performers from Stash (only possible while a performer has no scene)',
+          run: (list, btn) => confirmInline(btn, `Delete ${list.length} performer(s) from Stash${list.some((p) => p.on_watchlist) ? ' (and so from the watchlist)' : ''}? This cannot be undone.`, async () => {
+            const gone = new Set();
+            const r = await runForSelected(list, 'movies_performer_delete', (p) => { gone.add(p.id); selected.delete(p.id); });
+            performers = performers.filter((x) => !gone.has(x.id));
+            window.SRW.notify('Performers', `${r.ok} deleted${r.errors.length ? `, ${r.errors.length} failed (${r.errors[0]})` : ''}.`, r.errors.length ? 'info' : 'success');
+            perfView.reload(); updateSummary();
+          }, { danger: true }) },
+      ],
+    });
     // One card per performer (v0.238.3, like the Search page's): the picture, the name linking to Stash, a heart badge + accent frame for the ones on the
     // watchlist (a watchlist performer may well have no scene yet), and the actions: take it off the watchlist, or delete it from Stash.
     function buildCard(p) {
       const note = el('span', { className: 'srw-key-status' });
       const card = el('div', { className: `srw-search-card srw-perf-card${p.on_watchlist ? ' srw-perf-card-watched' : ''}${selected.has(p.id) ? ' srw-perf-card-selected' : ''}` });
-      const pick = el('input', { type: 'checkbox', className: 'srw-card-check', title: 'Select this performer', checked: selected.has(p.id) });
-      pick.addEventListener('change', () => {
-        if (pick.checked) selected.add(p.id); else selected.delete(p.id);
-        card.classList.toggle('srw-perf-card-selected', pick.checked);
-        syncSelection();
-      });
+      const pick = bulk.checkbox(p);
+      pick.classList.add('srw-card-check');
+      pick.addEventListener('change', () => card.classList.toggle('srw-perf-card-selected', pick.checked));
       card.appendChild(pick);
       const img = p.image_path
         ? el('img', { className: 'srw-search-card-image', src: window.SRW.stashUrl(p.image_path), loading: 'lazy', alt: p.name })
@@ -4105,7 +4143,7 @@
               const res = await window.SRW.runOp('movies_performer_unwatch', { performer_id: p.id });
               if (res.error) { note.textContent = ` error: ${res.error}`; b.disabled = false; return; }
               p.on_watchlist = false;
-              perfView.reload(); updateSummary();
+              perfView.reload(); updateSummary(); bulk.update();
             } catch (err) { note.textContent = ` error: ${err.message}`; b.disabled = false; }
           },
         }));
@@ -4120,43 +4158,31 @@
             if (res.error) { note.textContent = ` error: ${res.error}`; return; }
             performers = performers.filter((x) => x.id !== p.id);
             selected.delete(p.id);
-            perfView.reload(); updateSummary(); syncSelection();
+            perfView.reload(); updateSummary();
           }, { danger: true }),
       }));
       card.appendChild(el('div', { className: 'srw-search-card-actions' }, [...actions, note]));
       return card;
     }
-    const perfView = window.SRW.buildFilteredPagedList({
-      filters: ['search'], perPage: 48, emptyText: 'No performers without scenes.',
+    perfView = window.SRW.buildFilteredPagedList({
+      filters: ['search'], perPage: 48, showFilterBarFrom: -1, emptyText: 'No performers without scenes.', bulkBar: bulk.node,
+      extraFilters: {
+        label: 'Hide',
+        nodes: (changed) => [el('label', { className: 'srw-provider-filter-item', title: 'They are meant to have no scene yet' }, [
+          el('input', { type: 'checkbox', checked: hideWatchlist, onChange: (e) => {
+            hideWatchlist = e.target.checked;
+            if (hideWatchlist) performers.filter((p) => p.on_watchlist).forEach((p) => selected.delete(p.id)); // what is not shown is not deleted with the rest
+            changed();
+          } }), ` the ones on the ${wkWord}`])],
+        describe: (add) => { if (hideWatchlist) add(`Without the ${wkWord}`, () => { hideWatchlist = false; }); },
+        clear: () => { hideWatchlist = false; },
+      },
+      onTotal: (n) => { if (!n) { pageRows = []; bulk.update(); } },
       fetchPage: window.SRW.localPageFetcher(() => performers.filter((p) => !(hideWatchlist && p.on_watchlist)), { text: (x) => x.name }),
       reuseRows: true, rowSig: (x) => (selected.has(x.id) ? '1' : '0'),
-      renderItems: (page) => { pageIds = page.map((p) => p.id); setTimeout(syncSelection, 0); return el('div', { className: 'srw-search-grid' }, page.map(buildCard)); },
+      renderItems: (page) => { pageRows = page; setTimeout(() => bulk.update(), 0); return el('div', { className: 'srw-search-grid' }, page.map(buildCard)); },
     });
     const summary = el('p', { className: 'srw-hint' });
-    // ---- the bulk bar ----
-    const selCount = el('span', { className: 'srw-bulk-count' });
-    const bulk = el('div', { className: 'srw-bulk-bar', hidden: true });
-    const pageBox = el('input', { type: 'checkbox', title: 'Select / unselect everything on this page' });
-    pageBox.addEventListener('change', () => { pageIds.forEach((id) => (pageBox.checked ? selected.add(id) : selected.delete(id))); syncSelection(); perfView.reload(); });
-    const allLink = el('a', { href: '#', className: 'srw-bulk-all', onClick: (e) => { e.preventDefault(); shownPerformers().forEach((p) => selected.add(p.id)); syncSelection(); perfView.reload(); } });
-    const unwatchAllBtn = el('button', { type: 'button', className: 'srw-btn', textContent: wk.removeLabel,
-      title: `${wk.removeLabel} for the selected performers that are on it (they stay in Stash)` });
-    const deleteAllBtn = el('button', { type: 'button', className: 'srw-btn srw-btn-danger', textContent: 'Delete',
-      title: 'Delete the selected performers from Stash (only possible while a performer has no scene)' });
-    const clearBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Clear selection', onClick: () => { selected.clear(); syncSelection(); perfView.reload(); } });
-    bulk.append(el('span', { className: 'srw-bulk-head' }, [selCount, allLink]), el('span', { className: 'srw-bulk-actions' }, [unwatchAllBtn, deleteAllBtn, clearBtn]));
-    const selectedPerformers = () => performers.filter((p) => selected.has(p.id));
-    function syncSelection() {
-      const matching = shownPerformers();
-      selCount.textContent = `${selected.size} selected`;
-      allLink.textContent = selected.size < matching.length ? `Select all ${matching.length} matching` : '';
-      bulk.hidden = selected.size === 0;
-      pageBox.checked = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
-      const onList = selectedPerformers().filter((p) => p.on_watchlist).length;
-      unwatchAllBtn.disabled = !onList;
-      unwatchAllBtn.textContent = onList ? `${wk.removeLabel} (${onList})` : wk.removeLabel;
-      deleteAllBtn.textContent = `Delete (${selected.size})`;
-    }
     // One request per performer, one after the other; a failing one stays selected and is counted.
     async function runForSelected(list, op, done) {
       let ok = 0; const errors = [];
@@ -4170,26 +4196,6 @@
       perfStatus.textContent = '';
       return { ok, errors };
     }
-    unwatchAllBtn.addEventListener('click', (e) => {
-      const list = selectedPerformers().filter((p) => p.on_watchlist);
-      if (!list.length) return;
-      window.SRW.confirmInline(e.currentTarget, `${wk.removeLabel} for ${list.length} performer(s)? They stay in Stash.`, async () => {
-        const r = await runForSelected(list, 'movies_performer_unwatch', (p) => { p.on_watchlist = false; selected.delete(p.id); });
-        window.SRW.notify('Performers', `${r.ok} taken off the ${wkWord}${r.errors.length ? `, ${r.errors.length} failed (${r.errors[0]})` : ''}.`, r.errors.length ? 'info' : 'success');
-        perfView.reload(); updateSummary(); syncSelection();
-      });
-    });
-    deleteAllBtn.addEventListener('click', (e) => {
-      const list = selectedPerformers();
-      if (!list.length) return;
-      window.SRW.confirmInline(e.currentTarget, `Delete ${list.length} performer(s) from Stash${list.some((p) => p.on_watchlist) ? ' (and so from the watchlist)' : ''}? This cannot be undone.`, async () => {
-        const gone = new Set();
-        const r = await runForSelected(list, 'movies_performer_delete', (p) => { gone.add(p.id); selected.delete(p.id); });
-        performers = performers.filter((x) => !gone.has(x.id));
-        window.SRW.notify('Performers', `${r.ok} deleted${r.errors.length ? `, ${r.errors.length} failed (${r.errors[0]})` : ''}.`, r.errors.length ? 'info' : 'success');
-        perfView.reload(); updateSummary(); syncSelection();
-      }, { danger: true });
-    });
     function updateSummary() {
       summary.textContent = `${performers.length} performer(s) without scenes, ${performers.filter((p) => p.on_watchlist).length} of them on the ${wkWord} (marked with ${watchSource === 'tag' ? 'an eye' : 'a heart'}).`;
     }
@@ -4199,19 +4205,16 @@
       performers = r.performers || [];
       [...selected].forEach((id) => { if (!performers.some((p) => p.id === id)) selected.delete(id); });
       perfView.reset();
-      updateSummary(); syncSelection();
+      updateSummary();
       return '';
     }
     const loader = autoLoader(perfStatus, loadPerformers);
-    const hideBox = el('input', { type: 'checkbox', checked: false, onChange: (e) => { hideWatchlist = e.target.checked; perfView.reset(); syncSelection(); } });
     const perfPane = el('div', {}, [
       el('div', { className: 'srw-toolbar' }, [
         window.SRW.iconButton('button', 'faRotate', 'Reload', { className: 'srw-btn', title: 'Reload: ask again, the list shown is a kept one', onClick: () => loader(true) }),
-        el('label', {}, [pageBox, ' select this page']),
-        el('label', {}, [hideBox, ` hide the ones on the ${wkWord} (they are meant to have no scene yet)`]), perfStatus,
+        perfStatus,
       ]),
       summary,
-      bulk,
       perfView.node,
     ]);
     loader(); // loads itself when the page opens
@@ -4350,7 +4353,7 @@
               if (!p.candidates.length) { pairs = pairs.filter((x) => x !== p); pairView.reload(); } else drawCandidates();
               window.SRW.dismissedNotice(`Not this: ${c.group.name}`, `Not suggested again for "${p.title}".`,
                 () => window.SRW.runOp('movies_compare_groups_ignore', { folder_key: p.key, group_id: c.group.id, undo: true }),
-                () => { p.candidates.splice(at, 0, c); if (!pairs.includes(p)) pairs.push(p); pairView.reload(); drawCandidates(); });
+                () => { p.candidates.splice(at, 0, c); if (!pairs.includes(p)) pairs.push(p); pairView.reload(); drawCandidates(); }, { bar: pairsBar, items: [p] });
             },
           });
           const notes = [`${Math.round(c.score * 100)} % alike`, c.note, c.year_note, c.group.date ? `group date ${c.group.date}` : 'group has no date'].filter(Boolean).join(' · ');
@@ -5159,8 +5162,8 @@
           onClick: (e) => confirmInline(e.currentTarget, `Convert "${c.scene_title || c.file_path.split('/').pop()}" (${modeLabel.toLowerCase()})? The scene stays and the old file goes to the recycle bin.`,
             async () => { const r = await window.SRW.runOp('convert_queue', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load(); notify('Convert', queuedNote(r.queued), 'success'); }) }));
         actions.push(el('button', { type: 'button', className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'Keep the file as it is',
-          onClick: async () => { await window.SRW.runOp('convert_dismiss', { ids: [c.id] }); await load();
-            window.SRW.dismissedNotice(`Dismissed: ${c.scene_title || 'file'}`, 'The file is kept as it is.', () => window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }), () => load()); } }));
+          onClick: async () => { const r = await window.SRW.runOp('convert_dismiss', { ids: [c.id] }); if (r.error) { notify('Convert', r.error, 'error'); return; } await load();
+            window.SRW.dismissedNotice(`Dismissed: ${c.scene_title || 'file'}`, 'The file is kept as it is.', () => window.SRW.runOp('convert_dismiss', { ids: [c.id], restore: true }), () => load(), { bar: bulk, items: [c] }); } }));
       } else if (c.status === 'queued' || c.status === 'running') {
         actions.push(window.SRW.iconButton('button', 'faStop', 'Cancel', { className: 'srw-btn', title: c.status === 'running' ? 'Cancel: stop this conversion' : 'Cancel: take it out of the queue',
           onClick: async () => { await window.SRW.runOp('convert_cancel', { ids: [c.id] }); load(); } }));
@@ -5212,6 +5215,8 @@
 
   function buildUpgradeSection() {
     const { el, confirmInline, notify } = window.SRW;
+    let candidates = [];
+    let view = null;
     const status = el('span', { className: 'srw-key-status' });
     const list = el('div');
     // ---- filters: why (reason), where it stands (state), without id ----
@@ -5243,12 +5248,10 @@
     const unidentifiedKey = 'srw:upgrade-include-unidentified';
     let includeUnidentified = false;
     try { includeUnidentified = window.localStorage.getItem(unidentifiedKey) === '1'; } catch (e) { /* storage blocked */ }
-    const unidentifiedBox = el('input', { type: 'checkbox', onChange: (e) => {
-      includeUnidentified = e.target.checked;
-      try { window.localStorage.setItem(unidentifiedKey, includeUnidentified ? '1' : '0'); } catch (err) { /* storage blocked */ }
-      refreshCounts(); if (view) view.reset();
-    } });
-    unidentifiedBox.checked = includeUnidentified;
+    const setUnidentified = (on) => {
+      includeUnidentified = on;
+      try { window.localStorage.setItem(unidentifiedKey, on ? '1' : '0'); } catch (err) { /* storage blocked */ }
+    };
     const hiddenLine = el('span', { className: 'srw-hint' });
     // "Open" is everything still undecided -- the "To check" ones (found by a check, waiting for a look) are part of it (v0.241.1); "To check" narrows it.
     const matchesState = (c, want) => want === 'all' || stateOf(c) === want || (want === 'open' && stateOf(c) === 'check');
@@ -5301,80 +5304,75 @@
         return asc ? d : -d;
       });
     };
-    // ---- selection and bulk actions ----
+    // ---- selection and bulk actions (the shared selection bar since v0.330.0) ----
     const selected = new Set();
-    const selCount = el('span', { className: 'srw-bulk-count' });
-    const bulk = el('div', { className: 'srw-bulk-bar', hidden: true });
-    const pageBox = el('input', { type: 'checkbox', title: 'Select / unselect everything on this page' });
-    let pageIds = [];
-    pageBox.addEventListener('change', () => { pageIds.forEach((id) => (pageBox.checked ? selected.add(id) : selected.delete(id))); syncSelection(); view.reload(); });
-    const allLink = el('a', { href: '#', className: 'srw-bulk-all', onClick: (e) => { e.preventDefault(); sorted().forEach((c) => selected.add(c.id)); syncSelection(); view.reload(); } });
+    let pageRows = [];
     const profileSelect = el('select', { title: 'Quality profile for the selected candidates (non-VR files; VR upgrades follow the VR rules)' });
-    function syncSelection() {
-      selCount.textContent = `${selected.size} selected`;
-      const matching = sorted();
-      allLink.textContent = selected.size < matching.length ? `Select all ${matching.length} matching` : '';
-      bulk.hidden = selected.size === 0;
-      pageBox.checked = pageIds.length > 0 && pageIds.every((id) => selected.has(id));
-      searchAllBtn.disabled = selected.size > BULK_SEARCH_MAX;
-      searchAllBtn.title = selected.size > BULK_SEARCH_MAX ? `At most ${BULK_SEARCH_MAX} searches at a time (each asks the indexers)` : 'Search the selected candidates now, one after the other';
-    }
     const BULK_SEARCH_MAX = 10;
-    const selectedCands = () => candidates.filter((c) => selected.has(c.id));
-    async function runBulk(action, extra = {}) {
-      const ids = [...selected];
-      const r = await window.SRW.runOp('upgrades_bulk', { ids, action, ...extra });
+    async function runBulk(action, cands, extra = {}) {
+      const r = await window.SRW.runOp('upgrades_bulk', { ids: cands.map((c) => c.id), action, ...extra });
       if (r.error) { notify('Upgrade wanted', r.error, 'error'); return null; }
       return r;
     }
-    const bulkBtn = (label, title, onClick, className = 'srw-btn') => el('button', { type: 'button', className, textContent: label, title, onClick });
-    const dismissAllBtn = bulkBtn('Dismiss', 'Keep the current files, do not search upgrades for the selected candidates', (e) => confirmInline(e.currentTarget,
-      `Dismiss ${selected.size} candidate(s)? Their current files are kept.`, async () => {
-        const ids = [...selected];
-        const r = await runBulk('dismiss');
-        if (!r) return;
-        selected.clear(); await load();
-        window.SRW.dismissedNotice(`Dismissed: ${r.changed} candidate(s)`, 'The current files are kept, no upgrade search.',
-          () => window.SRW.runOp('upgrades_bulk', { ids, action: 'restore', statuses: r.previous }), () => load());
-      }), 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss');
-    const approveAllBtn = bulkBtn('Queue for search', 'Release the selected candidates that wait "To check" for the automatic upgrade search', async () => {
-      const r = await runBulk('approve');
-      if (!r) return;
-      notify('Upgrade wanted', `${r.changed} candidate(s) queued for the upgrade search.`, 'success'); selected.clear(); load();
-    });
-    const restoreAllBtn = bulkBtn('Restore', 'Put the selected dismissed candidates back on the list', async () => {
-      const r = await runBulk('restore');
-      if (!r) return;
-      notify('Upgrade wanted', `${r.restored} candidate(s) restored.`, 'success'); selected.clear(); load();
-    });
-    const wishlistAllBtn = bulkBtn('To wishlist', 'Put the selected candidates on the normal wishlist: its search takes only a release that is better than the current file (never a worse one, no last-resort fallback) and the old file is replaced after a verified import',
-      (e) => confirmInline(e.currentTarget, `Put ${selected.size} candidate(s) on the wishlist? Its search replaces a file only with a better release.`, async () => {
-        const ids = [...selected];
-        const r = await runBulk('wishlist');
-        if (!r) return;
-        const failed = Object.keys(r.errors || {}).length;
-        selected.clear(); await load();
-        window.SRW.dismissedNotice(`On the wishlist: ${r.changed} candidate(s)`, failed ? `${failed} could not be moved (${Object.values(r.errors)[0]}).` : 'See Queue > Wanted > Only upgrades.',
-          () => window.SRW.runOp('upgrades_bulk', { ids: Object.keys(r.previous).map(Number), action: 'unwishlist', previous: r.previous }), () => load());
-      }));
-    const searchAllBtn = bulkBtn('Search now', '', (e) => confirmInline(e.currentTarget,
-      `Search upgrades for ${selected.size} candidate(s) now? Each is a request to your indexers; a better file is downloaded and replaces the current one after the verified import.`, async () => {
-        window.SRW.setBusy(status, `searching ${selected.size}…`);
-        const r = await runBulk('search');
-        status.textContent = '';
-        if (!r) return;
-        notify('Upgrade search', `${r.grabbed} of ${r.results.length} grabbed; ${r.results.filter((x) => x.error).length} failed.`, r.grabbed ? 'success' : 'info');
-        selected.clear(); load();
-      }), 'srw-btn srw-btn-primary');
-    const applyProfileBtn = bulkBtn('Apply', 'Set this quality profile on the selected candidates', async () => {
-      const r = await runBulk('profile', { profile_id: Number(profileSelect.value) || null });
+    const isOpen = (c) => c.status === 'wanted' || c.status === 'review' || c.status === 'check';
+    const searchable = (c) => isOpen(c) && Boolean(c.provider_scene_id);
+    const applyProfileBtn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Set', title: 'Use this quality profile for the selected candidates', onClick: async () => {
+      const r = await runBulk('profile', candidates.filter((c) => selected.has(c.id)), { profile_id: Number(profileSelect.value) || null });
       if (!r) return;
       notify('Upgrade wanted', `Quality profile set on ${r.changed} candidate(s).`, 'success'); load();
+    } });
+    const profileBox = el('span', { className: 'srw-bulk-profile' }, [el('span', { textContent: 'Quality profile' }), profileSelect, applyProfileBtn]);
+    const bulk = window.SRW.buildBulkDismissBar({
+      selection: { has: (k) => selected.has(k), add: (k) => selected.add(k), delete: (k) => selected.delete(k), clear: () => selected.clear(),
+        items: () => candidates.filter((c) => selected.has(c.id)), get size() { return selected.size; } },
+      keyOf: (c) => c.id, pick: (c) => c, noun: 'candidates',
+      getPage: () => pageRows, getTotal: () => sorted().length, loadAll: async () => sorted(),
+      redraw: () => view.reload(), onDone: () => load(),
+      dismissAccepts: (c) => isOpen(c) || c.status === 'grabbed',
+      dismissChunk: async (chunk) => {
+        const r = await window.SRW.runOp('upgrades_bulk', { ids: chunk.map((c) => c.id), action: 'dismiss' });
+        return r.error ? r : { previous: Object.entries(r.previous || {}).map(([id, status]) => ({ id: Number(id), status })) };
+      },
+      undo: (rows) => window.SRW.runOp('upgrades_bulk', { ids: rows.map((x) => x.id), action: 'restore', statuses: Object.fromEntries(rows.map((x) => [x.id, x.status])) }),
+      extraNodes: () => [profileBox],
+      extraActions: [
+        { label: (n) => `Search now ${n}`, icon: 'faMagnifyingGlass', primary: true, title: `Search now: look for an upgrade, one candidate after the other (at most ${BULK_SEARCH_MAX} at a time, each asks the indexers)`, accepts: searchable,
+          run: (rows, btn) => {
+            if (rows.length > BULK_SEARCH_MAX) { notify('Upgrade search', `At most ${BULK_SEARCH_MAX} searches at a time (each asks the indexers); ${rows.length} are selected.`, 'info'); return; }
+            confirmInline(btn, `Search upgrades for ${rows.length} candidate(s) now? Each is a request to your indexers; a better file is downloaded and replaces the current one after the verified import.`, async () => {
+              window.SRW.setBusy(status, `searching ${rows.length}…`);
+              const r = await runBulk('search', rows);
+              status.textContent = '';
+              if (!r) return;
+              notify('Upgrade search', `${r.grabbed} of ${r.results.length} grabbed; ${r.results.filter((x) => x.error).length} failed.`, r.grabbed ? 'success' : 'info');
+              selected.clear(); load();
+            });
+          } },
+        { label: (n) => `To wishlist ${n}`, icon: 'faHeart', title: 'To wishlist: the normal wishlist search takes only a release that is better than the current file (never a worse one, no last-resort fallback); the old file is replaced after a verified import', accepts: searchable,
+          run: (rows, btn) => confirmInline(btn, `Put ${rows.length} candidate(s) on the wishlist? Its search replaces a file only with a better release.`, async () => {
+            const r = await runBulk('wishlist', rows);
+            if (!r) return;
+            const failed = Object.keys(r.errors || {}).length;
+            const ids = Object.keys(r.previous).map(Number);
+            selected.clear(); await load();
+            if (!ids.length) { notify('To wishlist', `${failed} could not be moved (${Object.values(r.errors)[0]}).`, 'error'); return; }
+            window.SRW.dismissedNotice(`On the wishlist: ${r.changed} candidate(s)`, failed ? `${failed} could not be moved (${Object.values(r.errors)[0]}).` : 'See Queue > Wanted > Only upgrades.',
+              () => window.SRW.runOp('upgrades_bulk', { ids, action: 'unwishlist', previous: r.previous }), () => load(), { bar: bulk, items: rows.filter((c) => ids.includes(c.id)) });
+          }) },
+        { label: (n) => `Queue for search ${n}`, icon: ['faMagnifyingGlass', 'faClock'], title: 'Queue for search: release the candidates that wait “To check” for the automatic upgrade search', accepts: (c) => c.status === 'check',
+          run: async (rows) => {
+            const r = await runBulk('approve', rows);
+            if (!r) return;
+            notify('Upgrade wanted', `${r.changed} candidate(s) queued for the upgrade search.`, 'success'); selected.clear(); load();
+          } },
+        { label: (n) => `Restore ${n}`, icon: 'faRotateLeft', title: 'Restore: put the dismissed candidates back on the list', accepts: (c) => c.status === 'dismissed',
+          run: async (rows) => {
+            const r = await runBulk('restore', rows);
+            if (!r) return;
+            notify('Upgrade wanted', `${r.restored} candidate(s) restored.`, 'success'); selected.clear(); load();
+          } },
+      ],
     });
-    const clearBtn = bulkBtn('Clear selection', '', () => { selected.clear(); syncSelection(); view.reload(); });
-    bulk.append(el('span', { className: 'srw-bulk-head' }, [selCount, allLink]),
-      el('span', { className: 'srw-bulk-actions' }, [searchAllBtn, wishlistAllBtn, approveAllBtn, dismissAllBtn, restoreAllBtn,
-        el('span', { className: 'srw-bulk-profile' }, [el('span', { textContent: 'Quality profile' }), profileSelect, applyProfileBtn]), clearBtn]));
     // ---- the rest of the toolbar ----
     const autoLine = el('span', { className: 'srw-hint' });
     const refreshBtn = el('button', {
@@ -5423,7 +5421,6 @@
     const durThreshold = el('input', { type: 'number', min: '1', max: '90', value: '5', className: 'srw-input-narrow', title: 'Deviation in percent from which a file counts as "wrong length"' });
     const durDirSelect = el('select', { title: 'Only files shorter / longer than the provider says' },
       [['', 'shorter or longer'], ['shorter', 'file shorter'], ['longer', 'file longer']].map(([v, t]) => el('option', { value: v, textContent: t })));
-    durDirSelect.addEventListener('change', () => { durDirection = durDirSelect.value; refreshCounts(); if (view) view.reset(); });
     let durPolling = false;
     let durSeenFinish; // the run that was already over when the page opened is not loaded again
     async function pollDuration() {
@@ -5471,9 +5468,33 @@
     });
     // The check itself is in the toolbar always; the threshold and shorter / longer only mean something for the reason "wrong length".
     const durBox = el('div', { className: 'srw-toolbar', hidden: true }, [
-      el('label', {}, ['wrong length: deviation over ', durThreshold, ' %']), durDirSelect,
+      el('label', {}, ['wrong length: deviation over ', durThreshold, ' %']),
     ]);
-    reasonSelect.addEventListener('change', () => { durBox.hidden = reasonSelect.value !== 'duration'; refreshCounts(); if (view) view.reset(); });
+    // The reason decides what belongs to "wrong length": the threshold above, shorter / longer in the filter bar.
+    const showDuration = () => { durBox.hidden = durDirSelect.hidden = reasonSelect.value !== 'duration'; refreshCounts(); };
+    // The choices of the filter bar (v0.330.0; before, a second row of drop-downs above it)
+    let noIdBox = null;
+    const upgradeFilters = {
+      label: 'Reason / status / sort',
+      nodes: () => [reasonSelect, durDirSelect, stateSelect, sortSelect, sortDir],
+      also: (changed) => {
+        noIdBox = el('input', { type: 'checkbox', checked: includeUnidentified, onChange: () => { setUnidentified(noIdBox.checked); refreshCounts(); changed(); } });
+        return [el('label', { className: 'srw-provider-filter-item', title: 'Without an id the scene cannot be searched yet; identify it first (Library > Unidentified scenes)' },
+          [noIdBox, ' Scenes without StashDB / ThePornDB id'])];
+      },
+      describe: (add) => {
+        const word = (list, v) => list.find((x) => x[0] === v)[1];
+        if (reasonSelect.value) add(word(REASON_OPTIONS, reasonSelect.value), () => { reasonSelect.value = ''; showDuration(); });
+        if (reasonSelect.value === 'duration' && durDirection) add(`file ${durDirection}`, () => { durDirection = durDirSelect.value = ''; refreshCounts(); });
+        if (stateSelect.value !== 'open') add(word(STATE_OPTIONS, stateSelect.value), () => { stateSelect.value = 'open'; refreshCounts(); });
+        if (includeUnidentified) add('Without an id too', () => { setUnidentified(false); refreshCounts(); });
+      },
+      clear: () => { reasonSelect.value = ''; durDirection = durDirSelect.value = ''; stateSelect.value = 'open'; setUnidentified(false); showDuration(); },
+    };
+    showDuration();
+    reasonSelect.addEventListener('change', () => { showDuration(); if (view) view.setFilter({}); });
+    stateSelect.addEventListener('change', () => { refreshCounts(); if (view) view.setFilter({}); });
+    durDirSelect.addEventListener('change', () => { durDirection = durDirSelect.value; refreshCounts(); if (view) view.setFilter({}); });
     const libraryCheckBtn = el('button', {
       type: 'button', className: 'srw-btn', textContent: 'Check the whole library…',
       title: 'Look at every scene of your library once: wrong length, 2D / mono / low-bitrate VR files, files below the quality profile cutoff',
@@ -5496,22 +5517,17 @@
           + 'verified import the old file goes to the recycle bin.',
       }),
       el('div', { className: 'srw-toolbar srw-upgrade-toolbar' }, [
-        refreshBtn, libraryCheckBtn, durRunBtn, reasonSelect, stateSelect, sortSelect, sortDir,
-        el('label', { title: 'Without an id the scene cannot be searched yet; identify it first (Library > Unidentified scenes)' },
-          [unidentifiedBox, ' include scenes without StashDB / ThePornDB id']), status,
+        refreshBtn, libraryCheckBtn, durRunBtn, status,
       ]),
       durBox,
       el('p', { className: 'srw-hint' }, [durStatus]),
       el('p', { className: 'srw-hint' }, [checkLine]),
       el('p', { className: 'srw-hint' }, [hiddenLine]),
       el('p', { className: 'srw-hint' }, [autoLine, ' ', el('a', { href: '/plugins/stash-release-manager/settings#jobs', textContent: 'Change in Settings > Schedules' })]),
-      bulk,
       list,
     ]);
 
     pollDuration(); // shows the threshold and the last check; a run that is still going is picked up again
-    let candidates = [];
-    let view = null;
     let dryRunButton = false;
     let profiles = [];
     let activeProfileId = '';
@@ -5536,32 +5552,30 @@
         view = window.SRW.buildFilteredPagedList({
           filters: ['search'],
           perPage: 30,
-          showFilterBarFrom: 10,
+          showFilterBarFrom: -1, // always there: its filters decide what is listed at all
+          bulkBar: bulk.node,
+          extraFilters: upgradeFilters,
+          onTotal: (n) => { if (!n) { pageRows = []; bulk.update(); } },
           emptyText: 'No upgrade candidates here (try another state, or click "Find candidates").',
           fetchPage: window.SRW.localPageFetcher(() => sorted(), { text: (c) => `${c.scene_title} ${c.file_path} ${c.studio_name || ''}` }),
           // what else decides how a row looks: ticked or not, the dry-run button, the profile names
           reuseRows: true, rowSig: (c) => `${selected.has(c.id) ? 1 : 0}|${dryRunButton ? 1 : 0}|${profiles.map((x) => `${x.id}${x.name}`).join(',')}`,
-          renderItems: (items) => { pageIds = items.map((c) => c.id); syncSelection(); return el('ul', { className: 'srw-release-list srw-upgrade-list' }, [
-            el('li', { className: 'srw-upgrade-selectall' }, [el('label', {}, [pageBox, ' select this page'])]), ...items.map(buildRow)]); },
+          renderItems: (items) => { pageRows = items; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map(buildRow)); },
         });
         list.appendChild(view.node);
-        reasonSelect.addEventListener('change', () => { refreshCounts(); view.reset(); });
-        stateSelect.addEventListener('change', () => { refreshCounts(); view.reset(); });
       }
       view.reload();
-      syncSelection();
     }
 
     // One row changed (search, wishlist, dismiss, restore, a grab): ask for that candidate only and redraw the list from memory, instead of
     // fetching all of them again (the whole list is ~2 MB).
     async function refreshOne(id) {
       const r = await window.SRW.runOp('upgrades_get', { id });
-      if (!r || r.error || !r.candidate) { if (!(r && r.not_found)) await load(); else { candidates = candidates.filter((c) => c.id !== id); selected.delete(id); refreshCounts(); if (view) view.reload(); syncSelection(); } return; }
+      if (!r || r.error || !r.candidate) { if (!(r && r.not_found)) await load(); else { candidates = candidates.filter((c) => c.id !== id); selected.delete(id); refreshCounts(); if (view) view.reload(); } return; }
       const at = candidates.findIndex((c) => c.id === id);
       if (at >= 0) candidates[at] = r.candidate; else candidates.push(r.candidate);
       refreshCounts();
       if (view) view.reload();
-      syncSelection();
     }
 
     function fmtGb(bytes) { return bytes ? `${(bytes / 1e9).toFixed(1)} GB` : '?'; }
@@ -5600,9 +5614,7 @@
         wishlist: 'on the wishlist -- the wishlist search takes care of it',
       }[c.status] || c.status;
       const actions = [];
-      const cb = el('input', { type: 'checkbox', title: 'Select' });
-      cb.checked = selected.has(c.id);
-      cb.addEventListener('change', () => { if (cb.checked) selected.add(c.id); else selected.delete(c.id); syncSelection(); });
+      const cb = bulk.checkbox(c);
       if (c.status === 'wanted' || c.status === 'review' || c.status === 'check') {
         const grabBtn = window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search now', {
           title: 'Search now: look for an upgrade and download it; after the verified import the current file goes to the recycle bin',
@@ -5624,7 +5636,7 @@
             if (r.errors && r.errors[String(c.id)]) { notify('To wishlist', r.errors[String(c.id)], 'error'); return; }
             await refreshOne(c.id);
             window.SRW.dismissedNotice(`On the wishlist: ${c.scene_title || 'upgrade'}`, 'See Queue > Wanted > Only upgrades.',
-              () => window.SRW.runOp('upgrades_bulk', { ids: [c.id], action: 'unwishlist', previous: r.previous }), () => refreshOne(c.id));
+              () => window.SRW.runOp('upgrades_bulk', { ids: [c.id], action: 'unwishlist', previous: r.previous }), () => refreshOne(c.id), { bar: bulk, items: [c] });
           }),
         });
         // An entry you added yourself ("re-added by you") was never a suggestion: it is removed, not dismissed. Same action behind both.
@@ -5637,7 +5649,7 @@
             if (res && res.error) { notify(dropWord, `${dropWord} failed: ${res.error}`, 'error'); return; }
             await refreshOne(c.id);
             window.SRW.dismissedNotice(`${c.reason === 'readd' ? 'Removed' : 'Dismissed'}: ${c.scene_title || 'upgrade'}`, 'The current file is kept, no upgrade search.',
-              () => window.SRW.runOp('upgrades_restore', { id: c.id, status: res.previous || 'wanted' }), () => refreshOne(c.id));
+              () => window.SRW.runOp('upgrades_bulk', { ids: [c.id], action: 'restore', statuses: { [c.id]: res.previous || 'wanted' } }), () => refreshOne(c.id), { bar: bulk, items: [c] });
           },
         });
         // Own query: type a search, pick a result, Grab -- in a modal. The grab is recorded as an upgrade of THIS file.
@@ -6312,6 +6324,16 @@
       describe: (add) => { if (includeUndated) add('Undated included', () => { includeUndated = false; }); },
       clear: () => { includeUndated = false; },
     };
+    // Takes back a status change: only the scenes that still have the status it gave them (a later decision stays).
+    const undoReview = (previous, given) => async () => {
+      const now = await window.SRW.runOp('compare_review_list', {}, { fresh: true });
+      if (now.error) return now;
+      const statusNow = new Map((now.scenes || []).map((x) => [String(x.id), x.status]));
+      const rows = previous.filter((p) => statusNow.get(String(p.scene_id)) === given);
+      if (!rows.length) return { restored: 0 };
+      const r = await window.SRW.runOp('compare_review_bulk_status', { rows });
+      return r.error ? r : { restored: (r.previous || []).length };
+    };
     // One status for the whole selection; the notice takes it back.
     const STATUS_WORDS = { open: 'Open', later: 'Later', nosource: 'No source yet', dismissed: 'Dismissed' };
     const bulkStatus = (status, label, question, danger = false) => ({
@@ -6324,7 +6346,7 @@
         if (r.error) { reviewStatus.textContent = ''; window.SRW.notify('Review', r.error, 'error'); return; }
         const previous = r.previous || [];
         window.SRW.dismissedNotice(`${STATUS_WORDS[status]}: ${previous.length} scene(s)`, 'They stay tagged in Stash.',
-          () => window.SRW.runOp('compare_review_bulk_status', { rows: previous }), () => loadReview());
+          undoReview(previous, status), () => loadReview(), { bar: reviewBar, items });
         reviewBar.forget(items);
         loadReview();
       }, { danger }),
@@ -6412,7 +6434,7 @@
             const before = x.status;
             if (!await setReviewStatus(x.id, 'dismissed')) return;
             window.SRW.dismissedNotice(`Dismissed: ${x.title || `scene #${x.id}`}`, 'It is under “Dismissed”; nothing on the scene changed.',
-              () => window.SRW.runOp('compare_review_status', { scene_id: x.id, status: before }), () => loadReview());
+              undoReview([{ scene_id: x.id, status: before }], 'dismissed'), () => loadReview(), { bar: reviewBar, items: [x] });
             loadReview();
           } });
       return window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [

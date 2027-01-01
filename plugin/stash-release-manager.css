@@ -1530,7 +1530,9 @@ a.srw-ext-title::after { content: ' ↗'; font-size: 0.8em; font-weight: 400; op
   display: none;
 }
 
-.srw-bulk-dismiss-note {
+.srw-bulk-dismiss-note { /* Calendar: "Dismiss N shown" */
+  order: 9;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -2565,8 +2567,19 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 .srw-list-toolbar > :first-child { justify-self: start; }
 .srw-list-toolbar > :nth-child(2) { grid-column: 2; }
 .srw-list-toolbar .srw-bulk-dismiss { justify-content: flex-start; }
+/* No page selector: the selection bar may use its room */
+@media (min-width: 801px) { .srw-list-toolbar-nopager { grid-template-columns: 1fr auto auto; } }
+/* The undo of a list (v0.330.0): right end of the row, so it never mixes with the selection on the left */
+.srw-list-toolbar > .srw-undo-slot { grid-column: 3; justify-self: end; }
+.srw-undo-slot { display: inline-flex; align-items: center; gap: 0.5rem; max-width: 100%; min-width: 0; }
+.srw-undo-slot[hidden] { display: none; }
+.srw-undo-last { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 22rem; opacity: 0.85; }
+.srw-undo-slot .srw-btn { flex: none; }
+.srw-undo-step { display: grid; grid-template-columns: 3.5rem 1fr auto; gap: 0.3rem 0.8rem; align-items: start; padding: 0.5rem 0; border-top: 1px solid rgba(128, 128, 128, 0.35); }
+.srw-undo-what { min-width: 0; overflow-wrap: anywhere; }
+.srw-undo-time { opacity: 0.7; }
 .srw-list-toolbar .srw-pager { margin: 0; }
-@media (max-width: 800px) { .srw-list-toolbar { grid-template-columns: 1fr; } .srw-list-toolbar > :nth-child(2) { grid-column: 1; justify-self: center; } }
+@media (max-width: 800px) { .srw-list-toolbar { grid-template-columns: 1fr; } .srw-list-toolbar > :nth-child(2) { grid-column: 1; justify-self: center; } .srw-list-toolbar > .srw-undo-slot { grid-column: 1; } }
 
 /* A chip that only tells (the sources while all are on): not highlighted like an active filter */
 .srw-fb-chip.srw-fb-chip-quiet { border-color: rgba(128, 128, 128, 0.55); opacity: 0.85; }

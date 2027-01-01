@@ -1010,13 +1010,13 @@
         || !window.SRW.providersAllOn(listProviderFilter));
       // The selection bar left and the page selector in the middle, one row under the filter bar (the same as every other list).
       if (!response.rows.length) {
-        newListWrap.appendChild(el('div', { className: 'srw-list-toolbar' }, [bulkBar.node, el('span')]));
+        newListWrap.appendChild(window.SRW.listToolbar(bulkBar.node, null));
         newListWrap.appendChild(el('p', {
           textContent: filterActive ? 'No releases match the current filter.' : 'No new releases.',
         }));
         return;
       }
-      newListWrap.appendChild(el('div', { className: 'srw-list-toolbar' }, [bulkBar.node, totalPages > 1 ? buildServerPager(page, totalPages, response.total, loadPage, perPage) : el('span')]));
+      newListWrap.appendChild(window.SRW.listToolbar(bulkBar.node, totalPages > 1 ? buildServerPager(page, totalPages, response.total, loadPage, perPage) : null));
       newListWrap.appendChild(buildNewReleasesByDate(response.rows, container, (r) => bulkBar.checkbox(r)));
       if (totalPages > 1) newListWrap.appendChild(buildServerPager(page, totalPages, response.total, loadPage, perPage));
       // Fire-and-forget Whisparr/library badge pass, capped to the newest
@@ -1130,9 +1130,10 @@
       items.push(el('button', {
         className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss',
         textContent: 'Dismiss',
-        onClick: async () => {
+        onClick: async (e) => {
+          const undoBar = window.SRW.barOf(e.currentTarget);
           const res = await window.SRW.dismissRelease(r);
-          window.SRW.releaseDismissedNotice(r, res, () => renderReleaseList(container));
+          window.SRW.releaseDismissedNotice(r, res, () => renderReleaseList(container), undoBar);
           await renderReleaseList(container);
         },
       }));
@@ -1318,7 +1319,7 @@
         view.patchItems((rows) => rows.filter((x) => !gone.has(`${x.provider}\u0000${x.scene_stashdb_id}`)));
         sectionsChanged();
       },
-      noun: 'scenes',
+      noun: 'scenes', undoKey: `releases:${status}`,
       redraw: () => view.redraw(),
     }) : null;
     view = window.SRW.buildFilteredPagedList({
@@ -1406,11 +1407,12 @@
         li.push(el('button', {
           className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
           onClick: async (e) => {
+            const undoBar = window.SRW.barOf(e.currentTarget);
             const unmark = window.SRW.markRowBusy(e.currentTarget, 'Dismissing…');
             const res = await window.SRW.dismissRelease(r);
             unmark();
             // a failed dismiss keeps the row; a good one takes it out of the shown page without a request
-            const ok = window.SRW.releaseDismissedNotice(r, res, () => sectionRowChanged(container, status, r, null));
+            const ok = window.SRW.releaseDismissedNotice(r, res, () => sectionRowChanged(container, status, r, null), undoBar);
             if (ok) sectionRowChanged(container, status, r, { remove: true });
           },
         }));

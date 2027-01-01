@@ -594,6 +594,7 @@
   }
 
   async function dismissRelease(release, onDone, from) {
+    const undoBar = window.SRW.barOf(from);
     const unmark = window.SRW.markRowBusy(from, 'Dismissing…');
     try {
       // Scene-scoped, not entity-scoped (see routers/releases.py's
@@ -604,7 +605,7 @@
         provider: release.provider, scene_stashdb_id: release.scene_stashdb_id,
       });
       // A failed dismiss says so and the row STAYS; a successful one takes the row out of the shown page (no request, see refreshPanel).
-      const ok = window.SRW.releaseDismissedNotice(release, res, () => onDone(release, null));
+      const ok = window.SRW.releaseDismissedNotice(release, res, () => onDone(release, null), undoBar);
       if (ok) await onDone(release, { remove: true });
     } catch (e) {
       window.SRW.notify('Dismiss', `Dismiss failed: ${e.message}`, 'error');

@@ -165,11 +165,12 @@
           seedHref ? el('a', { className: `srw-linkchip srw-linkchip-${seedGroup ? 'local' : 'ext'}`, href: seedHref, target: '_blank', rel: 'noopener noreferrer', title: seedTitle, textContent: where }) : null]);
       };
       const setStatus = async (to, label) => {
+        const bar = window.SRW.barOf(li);
         const res = await window.SRW.runOp('films_set_status', { id: f.id, status: to });
         if (res.error) { notify('Movie', res.error, 'error'); return; }
         if (to === 'dismissed') {
           window.SRW.dismissedNotice(`Dismissed: ${f.title}`, '',
-            () => window.SRW.runOp('films_set_status', { id: f.id, status: res.previous }), () => load());
+            window.SRW.undoFilmDismiss(f.id, res.previous), () => load(), { bar, items: [f] });
           patchFilm([f], 'dismissed');
           return;
         }
@@ -442,7 +443,7 @@
         const matching = () => films.filter((f) => viewKey(f) === key && passesFilter(f, S));
         bulk = window.SRW.buildBulkDismissBar({
           getPage: () => shown, getTotal: () => matching().length, filterActive: () => filterIsActive(S), loadAll: async () => matching(),
-          keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }), noun: 'movies',
+          keyOf: (f) => String(f.id), pick: (f) => ({ id: f.id }), noun: 'movies', undoKey: `movies:${key}`,
           dismissChunk: async (chunk) => {
             const ids = chunk.map((x) => x.id);
             const res = await window.SRW.runOp('films_bulk_status', { ids, status: 'dismissed', from_status: 'suggested' });
@@ -1085,7 +1086,7 @@
       setState(movie, status);
       if (status === 'dismissed') {
         window.SRW.dismissedNotice(`Dismissed: ${movie.title}`, '',
-          () => window.SRW.runOp('films_set_status', { id: movie.film_id, status: res.previous }), () => setState(movie, res.previous));
+          window.SRW.undoFilmDismiss(movie.film_id, res.previous), () => setState(movie, res.previous), { bar: bulk, items: [movie] });
       } else if (andSearch) await search(movie);
       else notify('Movie', `On the wishlist: ${movie.title}`, 'success');
     };

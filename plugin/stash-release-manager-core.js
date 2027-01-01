@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.329.0';
+  const PLUGIN_VERSION = '0.330.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2042,7 +2042,8 @@
   // reverses the dismiss and returns the usual runOp result ({error} on failure); `onChange` re-renders the page after the undo.
   const UNDO_MS = 12000;
 
-  function dismissedNotice(title, message, undo, onChange) {
+  // `where` (v0.330.0) = { bar: barOf(button), items: [the row's item] }: the step is also remembered by that list and can be taken back there later.
+  function dismissedNotice(title, message, undo, onChange, where = null) {
     let host = document.getElementById('srw-notifications');
     if (!host) {
       host = el('div', { id: 'srw-notifications', className: 'srw-notifications' });
@@ -2056,9 +2057,12 @@
       message ? el('div', { className: 'srw-notification-message', textContent: message }) : null,
       el('div', { className: 'srw-notification-actions' }, [undoBtn]),
     ]);
+    const bar = where && where.bar;
+    const step = bar ? bar.record({ text: title, items: where.items || [], undo, card }) : null;
     undoBtn.addEventListener('click', async () => {
       clearTimeout(timer);
       undoBtn.disabled = true;
+      if (step) { card.remove(); await bar.takeBack(step, onChange); return; }
       let result = null;
       try { result = await undo(); } catch (e) { result = { error: e.message }; }
       card.remove();
@@ -2087,6 +2091,10 @@
   // Dismiss (and, for a movie that came from an empty Stash group, "Dismiss & delete group") for a wanted/suggested movie -- one function for the
   // Movies page and Queue > Stuck (v0.214.1). The group delete asks first (a look into the group now); a group that holds files after all gets a
   // stronger question. Only the group goes, never scenes or files; Undo brings the movie back, not the group. `onChanged()` redraws the list.
+  // Undo of a movie's Dismiss: only a movie that is still dismissed goes back.
+  const undoFilmDismiss = (id, previous) => () => (['suggested', 'wanted'].includes(previous)
+    ? runOp('films_bulk_status', { ids: [id], status: previous, from_status: 'dismissed' }) : runOp('films_set_status', { id, status: previous }));
+
   function buildFilmDismissButtons(f, onChanged) {
     const out = [];
     if (!['suggested', 'wanted'].includes(f.status)) return out;
@@ -2094,10 +2102,12 @@
     out.push(el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
       title: 'Not wanted after all: off the wishlist (with Undo)',
       onClick: async (e) => {
-        e.currentTarget.disabled = true;
+        const btn = e.currentTarget; // null after the await
+        const bar = barOf(btn);
+        btn.disabled = true;
         const res = await runOp('films_set_status', { id: f.id, status: 'dismissed' });
-        if (res.error) { notify('Movie', res.error, 'error'); e.currentTarget.disabled = false; return; }
-        dismissedNotice(`Dismissed: ${f.title}`, '', () => runOp('films_set_status', { id: f.id, status: res.previous }), () => { if (onChanged) onChanged(); });
+        if (res.error) { notify('Movie', res.error, 'error'); btn.disabled = false; return; }
+        dismissedNotice(`Dismissed: ${f.title}`, '', undoFilmDismiss(f.id, res.previous), () => { if (onChanged) onChanged(); }, { bar, items: [f] });
         await done();
       } }));
     if (f.source === 'empty-group' && f.stash_group_id) {
@@ -2133,6 +2143,7 @@
       title: 'Not wanted after all: off the wishlist, no more searching (with Undo)',
       onClick: async (e) => {
         const btn = e.currentTarget;
+        const bar = barOf(btn);
         btn.disabled = true;
         const unmark = markRowBusy(btn, 'Dismissing…');
         const res = await dismissRelease(release);
@@ -2140,14 +2151,14 @@
         if (res && res.error) { notify('Dismiss', `Dismiss failed: ${res.error}`, 'error'); btn.disabled = false; return; }
         // onChanged(release, { remove: true }) after the dismiss, onChanged(release, null) after its Undo: a list that keeps its rows takes the row out /
         // puts it back itself; one that ignores the arguments redraws as before.
-        releaseDismissedNotice(release, res, () => { if (onChanged) onChanged(release, null); });
+        releaseDismissedNotice(release, res, () => { if (onChanged) onChanged(release, null); }, bar);
         if (onChanged) await onChanged(release, { remove: true });
       },
     });
   }
 
   // The Undo card for a release dismiss. `result` is the dismiss op's answer ({previous: rows as they were, or {error}}).
-  function releaseDismissedNotice(release, result, onChange) {
+  function releaseDismissedNotice(release, result, onChange, bar = null) {
     if (result && result.error) { notify('Dismiss', `Dismiss failed: ${result.error}`, 'error'); return false; }
     const rows = (result && result.previous) || [];
     const name = String(release.title || release.scene_stashdb_id || '');
@@ -2155,7 +2166,7 @@
       () => (rows.length
         ? runOp('releases_restore', { rows })
         : runOp('releases_undismiss', { provider: release.provider, scene_stashdb_id: release.scene_stashdb_id })),
-      onChange);
+      onChange, { bar, items: [release] });
     if (result && result.suggest_hide) suggestHideNotice(result.suggest_hide, onChange);
     return true;
   }
@@ -3775,6 +3786,130 @@
   // both ask first. ONE Undo puts every row back to the status it had (the sidecar answers with the old rows). Returns { node, update() }: call update()
   // whenever the list was drawn.
   // Other kinds of rows (the movies list) bring their own `keyOf` / `pick` / `dismissChunk(items) -> {previous} | {error}` / `undo(rows)`.
+  // ==================== Undo of a list (v0.330.0) ====================
+  //
+  // Every list with the selection bar remembers its last steps (a bulk Dismiss, a single Dismiss, "To wishlist" ...) until the page is loaded again. The
+  // newest one stands at the right end of the bar's row with "Undo (n)", which opens all of them: each is taken back on its own, in any order.
+  // undo log begin
+  const UNDO_STEPS_MAX = 20;
+  // steps: newest first, { text, keys: [row keys], undo() -> {error?, restored?|changed?}, ... }
+  function addUndoStep(steps, step) {
+    steps.unshift(step);
+    if (steps.length > UNDO_STEPS_MAX) steps.length = UNDO_STEPS_MAX;
+    return step;
+  }
+  // A newer step that touched one of the same rows: it has to be taken back first, or the older one would overwrite what it did.
+  function newerStepOnSameRows(steps, step) {
+    const keys = new Set(step.keys);
+    return steps.slice(0, Math.max(0, steps.indexOf(step))).find((s) => s.keys.some((k) => keys.has(k))) || null;
+  }
+  // {error} | {gone: true} (taken back already) | {nothing: true} (the rows were changed since: nothing was touched) | {ok: true}
+  async function runUndoStep(steps, step) {
+    if (step.busy || !steps.includes(step)) return { gone: true };
+    step.busy = true;
+    let res = null;
+    try { res = await step.undo(); } catch (e) { res = { error: e.message }; }
+    step.busy = false;
+    if (res && res.error) return { error: res.error };
+    const at = steps.indexOf(step);
+    if (at >= 0) steps.splice(at, 1);
+    const n = res ? (res.restored !== undefined ? res.restored : res.changed) : undefined;
+    return n === 0 ? { nothing: true } : { ok: true };
+  }
+  // undo log end
+
+  const undoLogs = new Map(); // key of a list -> { steps, draw() }: kept when the list is built again (another tab, back to the page)
+  const undoTitleOf = (x) => String(x.title || x.scene_title || x.name || (x.file_path || x.path || '').split('/').pop() || '');
+
+  function reportUndo(text, res) {
+    if (res.error) notify('Undo', `Undo failed: ${res.error}`, 'error');
+    else if (res.nothing) notify('Undo', `Nothing to take back, it was changed since: ${text}`, 'info');
+    else if (res.ok) notify('Undo', `Taken back: ${text}`, 'success');
+  }
+
+  // The undo part of one selection bar. `reread()` reads the list again after a step was taken back. -> { node, record(), seen(), draw() }
+  function buildUndoSlot({ key, keyOf, reread }) {
+    if (!undoLogs.has(key)) undoLogs.set(key, { steps: [], draw: () => {} });
+    const log = undoLogs.get(key);
+    const node = el('div', { className: 'srw-undo-slot' });
+    const titles = new Map(); // row key -> title, of every row the bar saw (a selection only keeps the ids)
+    const seen = (item) => { const t = undoTitleOf(item); if (t) titles.set(keyOf(item), t); };
+    function draw() {
+      const last = log.steps[0];
+      node.hidden = !last;
+      node.replaceChildren(...(last ? [
+        el('span', { className: 'srw-undo-last', textContent: last.text, title: last.text }),
+        el('button', { type: 'button', className: 'srw-btn srw-btn-sm', textContent: `Undo (${log.steps.length})`, title: 'The last changes of this list: take back any of them', onClick: open }),
+      ] : []));
+    }
+    function record({ text, keys = [], names = null, undo, card = null }) {
+      const step = addUndoStep(log.steps, { text, keys, undo, card, at: new Date(), names: names || keys.map((k) => titles.get(k)).filter(Boolean) });
+      log.draw();
+      return step;
+    }
+    // Takes one step back (the card at the corner and the dialog both come here); `after` = what reads the list again.
+    async function takeBack(step, after) {
+      const res = await runUndoStep(log.steps, step);
+      reportUndo(step.text, res);
+      if (!res.error && step.card) step.card.remove();
+      log.draw();
+      if ((res.ok || res.nothing) && after) await after();
+      return res;
+    }
+    function open() {
+      const list = el('div', { className: 'srw-undo-steps' });
+      const modal = openModal('Last changes of this list', el('div', {}, [
+        el('p', { className: 'srw-hint', textContent: `Newest first, at most ${UNDO_STEPS_MAX}, until you load the page again. An entry that was changed in the meantime is left as it is.` }), list]), { size: 'modal-lg' });
+      const SHORT = 5;
+      const nameList = (names) => {
+        const box = el('div', { className: 'srw-hint srw-undo-names' });
+        const fill = (all) => {
+          const shown = all ? names : names.slice(0, SHORT);
+          box.replaceChildren(document.createTextNode(shown.join(' · ')));
+          if (shown.length < names.length) box.append(' ', el('button', { type: 'button', className: 'srw-btn srw-btn-sm', textContent: `+ ${names.length - shown.length} more`, onClick: () => fill(true) }));
+        };
+        fill(false);
+        return box;
+      };
+      function fillSteps() {
+        list.replaceChildren(...log.steps.map((step) => {
+          const newer = newerStepOnSameRows(log.steps, step);
+          const btn = el('button', { type: 'button', className: 'srw-btn', textContent: 'Undo' });
+          btn.disabled = Boolean(newer);
+          if (newer) btn.title = 'A newer step changed the same entry: take that one back first';
+          btn.addEventListener('click', async () => {
+            list.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+            await takeBack(step, reread);
+            if (log.steps.length) fillSteps(); else modal.close();
+          });
+          return el('div', { className: 'srw-undo-step' }, [
+            el('span', { className: 'srw-undo-time', textContent: step.at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }),
+            el('div', { className: 'srw-undo-what' }, [el('div', { textContent: step.text }),
+              step.names.length && !(step.names.length === 1 && step.text.includes(step.names[0])) ? nameList(step.names) : null,
+              newer ? el('div', { className: 'srw-hint', textContent: `First take back: ${newer.text}` }) : null]),
+            btn,
+          ]);
+        }));
+      }
+      fillSteps();
+    }
+    log.draw = draw;
+    draw();
+    return { node, record, seen, draw, takeBack };
+  }
+
+  // The selection bar of the list a clicked element stands in (its row under the filter bar), or null. Ask BEFORE the request: the row may be gone after it.
+  function barOf(node) {
+    for (let n = node; n && n.querySelector; n = n.parentElement) {
+      const bar = n.querySelector(':scope > .srw-list-toolbar > .srw-bulk-dismiss');
+      if (bar) return bar.srwBar || null;
+    }
+    return null;
+  }
+  // The bar's row: the bar left, the page selector in the middle, the undo right.
+  const listToolbar = (barNode, pager) => el('div', { className: `srw-list-toolbar${pager ? '' : ' srw-list-toolbar-nopager'}` }, [barNode || el('span'), pager || el('span'), (barNode && barNode.srwUndo) || null]);
+  const undoWords = (n, noun) => `${n} ${n === 1 ? noun.replace(/s$/, '') : noun}`;
+
   function buildBulkDismissBarClassic({
     getPage, getTotal, loadAll, filterActive, onDone, noun = 'releases',
     keyOf = (r) => `${r.provider}\u0000${r.scene_stashdb_id}`,
@@ -3784,10 +3919,9 @@
     // A tick box in front of every row (v0.250.4): filter, tick what you want (or "select this page" / "Select all N matching") and take single rows OUT
     // again; "Dismiss n selected" then takes exactly those. `redraw()` draws the list again (a list in the browser: no request) so the boxes show the
     // selection; `selection` = another store of the selected keys (the Fingerprint check's own selection), default: one kept here.
-    redraw = () => {}, selection = null, selectUi = true,
+    redraw = () => {}, selection = null, selectUi = true, undoKey = null,
   }) {
     const node = el('div', { className: 'srw-bulk-dismiss' });
-    let last = null; // { rows, count } -- the Undo
     const chosen = new Map(); // key -> bare item
     const sel = selection || {
       has: (k) => chosen.has(k), add: (k, item) => chosen.set(k, item), delete: (k) => chosen.delete(k), clear: () => chosen.clear(),
@@ -3797,7 +3931,10 @@
       const seen = new Set();
       return list.filter((r) => { const k = keyOf(r); if (seen.has(k)) return false; seen.add(k); return true; });
     };
-    const bare = (list) => unique(list).map(pick);
+    const bare = (list) => unique(list).map((x) => { undoSlot.seen(x); return pick(x); });
+    const undoSlot = buildUndoSlot({ key: undoKey || `${window.location.pathname}|${noun}`, keyOf, reread: async () => { await onDone([], true); update(); } });
+    node.srwUndo = undoSlot.node;
+    const recordStep = ({ items = [], ...step }) => { items.forEach(undoSlot.seen); return undoSlot.record({ ...step, keys: items.map(keyOf) }); };
     async function dismiss(scenes, all) {
       const rows = [];
       for (let i = 0; i < scenes.length; i += 300) {
@@ -3805,13 +3942,17 @@
         if (res.error) { notify('Bulk dismiss', `Bulk dismiss failed: ${res.error}`, 'error'); break; }
         rows.push(...(res.previous || []));
       }
-      if (rows.length) last = { rows, count: new Set(rows.map(keyOf)).size };
+      if (rows.length) {
+        const keys = [...new Set(rows.map(keyOf))];
+        undoSlot.record({ text: `Dismissed ${undoWords(keys.length, noun)}`, keys, undo: () => undo(rows) });
+      }
       scenes.forEach((x) => sel.delete(keyOf(x))); // what was dismissed is no longer selected
       await onDone(scenes, all);
       update();
     }
     // The tick box of one row; the caller puts it first in the row.
     function checkbox(item) {
+      undoSlot.seen(item);
       const key = keyOf(item);
       const cb = el('input', { type: 'checkbox', className: 'srw-row-select', title: 'Select this row for the buttons above the list' });
       cb.checked = sel.has(key);
@@ -3820,20 +3961,6 @@
     }
     function update() {
       node.innerHTML = '';
-      if (last) {
-        node.appendChild(el('span', { className: 'srw-bulk-dismiss-note' }, [
-          el('span', { textContent: `Dismissed ${last.count}.` }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Undo', onClick: async (e) => {
-            const btn = e.currentTarget; btn.disabled = true;
-            const res = await undo(last.rows);
-            if (res.error) { notify('Undo', `Undo failed: ${res.error}`, 'error'); btn.disabled = false; return; }
-            last = null;
-            await onDone([], true);
-            update();
-          } }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: '×', title: 'Hide', onClick: () => { last = null; update(); } }),
-        ]));
-      }
       const page = bare(getPage());
       const total = getTotal();
       if (selectUi && page.length) {
@@ -3876,7 +4003,8 @@
       }
     }
     update();
-    return { node, update, checkbox, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
+    node.srwBar = { record: recordStep, takeBack: undoSlot.takeBack };
+    return { node, update, checkbox, ...node.srwBar, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
   }
 
   // ---- the selection bar, menu style (v0.253.18) ----
@@ -3884,7 +4012,7 @@
   // "Dismiss n selected", "Clear selection ...), also with nothing selected. Now, as in a mail list:
   //   nothing selected:  [tick box] [arrow]          the tick box selects / unselects the page, the arrow opens: Select this page / Select all N matching / Clear
   //   something selected: [tick box] [arrow] n selected . Select all N | Dismiss n | x
-  // ("Select all N" appears in the counter while the whole page is selected and more match). Dismiss asks first and has ONE Undo, as before. Same
+  // ("Select all N" appears in the counter while the whole page is selected and more match). Dismiss asks first; the Undo stands at the right end of the row. Same
   // options, same results as buildBulkDismissBarClassic(); the way back is `localStorage.setItem('srw:bulk-bar', 'classic')` (then reload) -- or revert
   // the commit of this version. Lists that bring their own selection (selectUi: false) keep the classic bar.
   // The Whisparr logo (a 48x48 picture of the one Whisparr itself serves, in the plugin's icon blue; it was the Calendar's button until v0.41.5, which
@@ -3934,7 +4062,7 @@
       const mine = items.filter((it) => (x.accepts ? x.accepts(it) : true));
       if (!mine.length) return null;
       const skipped = items.length - mine.length;
-      const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}`,
+      const btn = iconButton('button', x.icon, x.label(mine.length), { className: `srw-btn${x.primary ? ' srw-btn-primary' : ''}${x.danger ? ' srw-btn-danger' : ''}`,
         title: `${x.title || ''}${skipped ? ` (${mine.length} of ${items.length} selected; ${x.skippedWhy || 'it does not apply to the other'} ${skipped}${x.skippedEnd || ''})` : ''}` });
       if (x.icon && btn.classList.contains('srw-btn-icon')) btn.append(document.createTextNode(` ${mine.length}`));
       btn.addEventListener('click', () => x.run(mine, btn, items.length));
@@ -4000,9 +4128,9 @@
     dismissChunk = (chunk) => runOp('releases_bulk_dismiss', { scenes: chunk }),
     undo = (rows) => runOp('releases_restore', { rows }),
     redraw = () => {}, selection = null, extraActions = null, extraSelect = null, noDismiss = false, dismissAccepts = () => true,
+    undoKey = null, extraNodes = null,
   }) {
     const node = el('div', { className: 'srw-bulk-dismiss srw-bulk-menu-bar' });
-    let last = null; // { rows, count } -- the Undo
     const chosen = new Map();
     const sel = selection || {
       has: (k) => chosen.has(k), add: (k, item) => chosen.set(k, item), delete: (k) => chosen.delete(k), clear: () => chosen.clear(),
@@ -4012,7 +4140,10 @@
       const seen = new Set();
       return list.filter((r) => { const k = keyOf(r); if (seen.has(k)) return false; seen.add(k); return true; });
     };
-    const bare = (list) => unique(list).map(pick);
+    const bare = (list) => unique(list).map((x) => { undoSlot.seen(x); return pick(x); });
+    const undoSlot = buildUndoSlot({ key: undoKey || `${window.location.pathname}|${noun}`, keyOf, reread: async () => { await onDone([], true); update(); } });
+    node.srwUndo = undoSlot.node;
+    const recordStep = ({ items = [], ...step }) => { items.forEach(undoSlot.seen); return undoSlot.record({ ...step, keys: items.map(keyOf) }); };
     async function dismiss(scenes) {
       const rows = [];
       for (let i = 0; i < scenes.length; i += 300) {
@@ -4020,7 +4151,10 @@
         if (res.error) { notify('Bulk dismiss', `Bulk dismiss failed: ${res.error}`, 'error'); break; }
         rows.push(...(res.previous || []));
       }
-      if (rows.length) last = { rows, count: new Set(rows.map(keyOf)).size };
+      if (rows.length) {
+        const keys = [...new Set(rows.map(keyOf))];
+        undoSlot.record({ text: `Dismissed ${undoWords(keys.length, noun)}`, keys, undo: () => undo(rows) });
+      }
       scenes.forEach((x) => sel.delete(keyOf(x)));
       // `all` = more than the page was dismissed: the caller reads its list again
       await onDone(scenes, scenes.length > bare(getPage()).length);
@@ -4028,6 +4162,7 @@
     }
     const boxes = new Set();
     function checkbox(item) { // the tick box of one row; the caller puts it first in the row
+      undoSlot.seen(item);
       const key = keyOf(item);
       const cb = el('input', { type: 'checkbox', className: 'srw-row-select', title: 'Select this row' });
       cb.checked = sel.has(key);
@@ -4052,20 +4187,6 @@
     function update() {
       syncBoxes();
       node.innerHTML = '';
-      if (last) {
-        node.appendChild(el('span', { className: 'srw-bulk-dismiss-note' }, [
-          el('span', { textContent: `Dismissed ${last.count}.` }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Undo', onClick: async (e) => {
-            const btn = e.currentTarget; btn.disabled = true;
-            const res = await undo(last.rows);
-            if (res.error) { notify('Undo', `Undo failed: ${res.error}`, 'error'); btn.disabled = false; return; }
-            last = null;
-            await onDone([], true);
-            update();
-          } }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: '×', title: 'Hide', onClick: () => { last = null; update(); } }),
-        ]));
-      }
       const page = bare(getPage());
       const total = getTotal();
       const n = sel.size;
@@ -4114,13 +4235,15 @@
         const btn = !fit.length ? null : el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: `Dismiss ${fit.length}` });
         if (btn) btn.addEventListener('click', () => confirmInline(btn, `Dismiss the ${fit.length} selected ${noun}?`, () => dismiss(fit.map(pick)), { danger: true }));
         extraBtns.forEach((b) => node.appendChild(b));
+        if (extraNodes) extraNodes(sel.items()).forEach((x) => node.appendChild(x));
         if (btn) node.appendChild(btn);
         node.appendChild(iconButton('button', 'faXmark', 'Clear selection', { className: 'srw-btn srw-btn-sm', title: 'Clear the selection', onClick: clearAll }));
       }
     }
     update();
     // forget(items): take rows the caller has handled out of the selection
-    return { node, update, checkbox, forget: (items) => { items.forEach((x) => sel.delete(keyOf(x))); update(); }, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
+    node.srwBar = { record: recordStep, takeBack: undoSlot.takeBack };
+    return { node, update, checkbox, ...node.srwBar, forget: (items) => { items.forEach((x) => sel.delete(keyOf(x))); update(); }, isSelected: (item) => sel.has(keyOf(item)) }; // isSelected: for a list's rowSig (reuseRows)
   }
 
   // reconcile begin
@@ -4240,12 +4363,12 @@
       const before = node.previousElementSibling;
       if (!bulkNode && before && before.classList.contains('srw-bulk-dismiss')) bulkNode = before;
       if (!result.items.length) {
-        if (bulkNode) listArea.appendChild(el('div', { className: 'srw-list-toolbar' }, [bulkNode, el('span')]));
+        if (bulkNode) listArea.appendChild(listToolbar(bulkNode, null));
         listArea.appendChild(el('p', { className: 'srw-hint', textContent: active ? filteredEmptyText : emptyText }));
         return true;
       }
       const topPager = totalPages > 1 ? buildPagerControls(page, totalPages, result.total, load, perPage) : null;
-      const toolbar = (bulkNode || topPager) ? el('div', { className: 'srw-list-toolbar' }, [bulkNode || el('span'), topPager || el('span')]) : null;
+      const toolbar = (bulkNode || topPager) ? listToolbar(bulkNode, topPager) : null;
       const root = renderItems(result.items);
       const bottomPager = totalPages > 1 ? buildPagerControls(page, totalPages, result.total, load, perPage) : null;
       const entries = reuseRows ? entriesOf(root, result.items) : null;
@@ -4562,7 +4685,7 @@
     watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
-    buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
+    buildFilteredPagedList, barOf, listToolbar, undoFilmDismiss, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
     describeProgress, applyProgress, formatSeconds, formatWaited, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,

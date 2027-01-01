@@ -953,12 +953,13 @@
         }
         li.push(el('button', {
           className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
-          onClick: async () => {
+          onClick: async (e) => {
+            const undoBar = window.SRW.barOf(e.currentTarget);
             const result = await window.SRW.runOp('releases_dismiss', {
               provider: r.provider, scene_stashdb_id: r.scene_stashdb_id,
             });
             if (result && result.error) { actStatus.textContent = ` error: ${result.error}`; return; }
-            window.SRW.releaseDismissedNotice(r, result, () => { if (onChanged) onChanged(); }); // Undo: the page is read again
+            window.SRW.releaseDismissedNotice(r, result, () => { if (onChanged) onChanged(); }, undoBar); // Undo: the page is read again
             rowGone(r);
           },
         }));
@@ -1024,7 +1025,7 @@
         if (all && !scenes.length) { if (onChanged) await onChanged(); return; } // an Undo: the page is read again
         removeRows(scenes);
       },
-      noun: 'scenes',
+      noun: 'scenes', undoKey: `queue:${label}`,
       redraw: () => view.reload(), // the list is in the browser: no request
     });
     const hasDismiss = Boolean(showSearchActions);

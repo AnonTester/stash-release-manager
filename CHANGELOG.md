@@ -6,6 +6,12 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.0
+
+- Every list with tick boxes: the last change and its Undo stand at the right end of the row, apart from the selection on the left. "Undo (n)" opens the last 20 changes of that list (bulk and single ones); each can be taken back on its own until the page is loaded again. An entry that was changed in the meantime is left alone.
+- Library: what narrows or sorts a list is in its filter bar now, with chips: Upgrade wanted (reason, status, sorting, scenes without an id, shorter / longer), Duration: movie scenes, Performers without scenes. Buttons that start something stay above it.
+- Upgrade wanted and Performers without scenes use the same selection bar as the other lists. Performers: hiding the watched ones also unticks them, so they are not deleted with the rest. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.329.0
 
 - Queue > Import failed: the dialog finds out by itself whether the library already has the video that was downloaded by mistake, says so, and shows that file next to the download. This now also works when the file was never looked up (it is asked when the dialog opens), when the scene is on the wishlist or upgrade list, when the download was meant as an upgrade (your file to replace and the other scene's file are both shown), and, by PHASH, when no stash-box knows the file. The row in the list says "already in your library" too.
