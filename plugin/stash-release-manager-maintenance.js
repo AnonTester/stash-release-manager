@@ -1118,14 +1118,14 @@
     let dismissed = [];
     let vrBulk = null; // "Dismiss N on this page" / "all N matching" of the findings list (v0.250.1)
     const counts = el('span', { hidden: true }); // text changes -> the tab labels follow (buildPaneTabs `watch`)
-    const quickBtn = el('button', {
-      className: 'srw-btn srw-btn-primary', textContent: 'Quick check',
-      title: 'Only VR files whose aspect ratio is neither ~2:1 nor ~1:1 (a few minutes)',
+    const quickBtn = window.SRW.iconButton('button', ['faMagnifyingGlassChart', 'faBolt'], 'Quick check', {
+      className: 'srw-btn srw-btn-primary',
+      title: 'Quick check: only VR files whose aspect ratio is neither ~2:1 nor ~1:1 (a few minutes)',
       onClick: () => start('quick'),
     });
-    const fullBtn = el('button', {
-      className: 'srw-btn', textContent: 'Full check',
-      title: 'Every VR-tagged file (~1.7 s each, already checked files are skipped)',
+    const fullBtn = window.SRW.iconButton('button', ['faMagnifyingGlassChart', 'faList'], 'Full check', {
+      className: 'srw-btn',
+      title: 'Full check: every VR-tagged file (~1.7 s each, already checked files are skipped)',
       onClick: () => start('full'),
     });
     const section = el('details', { className: 'srw-settings-section srw-panel srw-vr-check' }, [
@@ -1277,15 +1277,17 @@
       });
       // Stash's screenshot is often the scene's cover, not a frame of this
       // file -- this grabs a real frame from the middle of the file.
-      const frameBtn = el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Frame from file',
-        title: 'Show a frame from the middle of this file (two eyes side by side = VR)',
+      const frameBtn = window.SRW.iconButton('button', 'faImage', 'Frame from file', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Frame from file: show a frame from the middle of this file (two eyes side by side = VR)',
         onClick: async () => {
+          const glyph = [...frameBtn.childNodes];
           frameBtn.disabled = true;
-          window.SRW.setBusy(frameBtn, 'Loading…');
-          const r = await window.SRW.runOp('vr_check_frame', { finding_id: f.id });
+          window.SRW.busyIcon(frameBtn);
+          let r;
+          try { r = await window.SRW.runOp('vr_check_frame', { finding_id: f.id }); } catch (e) { r = { error: e.message || String(e) }; }
           frameBtn.disabled = false;
-          frameBtn.textContent = 'Frame from file';
+          frameBtn.replaceChildren(...glyph);
           if (r.error) { window.SRW.notify('Frame from file', r.error, 'error'); return; }
           thumb.querySelector('img').src = r.data_url;
           thumb.querySelector('img').classList.add('srw-vr-thumb-frame');
@@ -1293,9 +1295,9 @@
         },
       });
       // Own verdict (v0.105.0): the check can be wrong (a 360° mono file judged "2D"). Kept over re-checks of the same file.
-      const verdictBtns = [['mono', '2D'], ['vr_mono', 'VR mono'], ['stereo', 'Stereo (3D)']].map(([value, label]) => el('button', {
+      const verdictBtns = [['mono', '2D', ['fa2', 'faD']], ['vr_mono', 'VR mono', ['faVrCardboard', 'fa1']], ['stereo', 'Stereo (3D)', ['fa3', 'faD']]].map(([value, label, glyph]) => window.SRW.iconButton('button', glyph, label, {
         // The check's own judgement ("2D") is only a suspicion: the same button confirms it (v0.239.0). Disabled only once it is YOUR verdict.
-        className: `srw-btn srw-btn-sm${f.verdict === value && f.verdict_manual ? ' srw-btn-primary' : ''}`, textContent: label,
+        className: `srw-btn srw-btn-sm${glyph[1] === 'faD' ? ' srw-btn-letters' : ''}${f.verdict === value && f.verdict_manual ? ' srw-btn-primary' : ''}`,
         title: f.verdict === value && f.verdict_manual ? `Currently: ${label} (set by you)`
           : (f.verdict === value ? `The check judged this file ${label}: click to confirm` : `This file is: ${label}`),
         ...(f.verdict === value && f.verdict_manual ? { disabled: true } : {}),
@@ -1313,9 +1315,9 @@
             () => loadFindings(), { bar: vrBulk, items: [f] });
         },
       }));
-      const identifyBtn = el('button', {
-        className: 'srw-btn srw-btn-sm', textContent: 'Review: Identify',
-        title: 'The file is not the scene it is filed under: send this scene to Review: Identify',
+      const identifyBtn = window.SRW.iconButton('button', ['faTag', 'faPlus'], 'Send to Review: Identify', {
+        className: 'srw-btn srw-btn-sm',
+        title: 'Send to Review: Identify: the file is not the scene it is filed under',
         onClick: async () => {
           const r = await window.SRW.runOp('compare_review_add', { scene_id: f.scene_id });
           if (r.error) { window.SRW.notify('Review: Identify', r.error, 'error'); return; }
