@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.330.0';
+  const PLUGIN_VERSION = '0.330.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -186,9 +186,10 @@
           variables: {
             plugin_id: PLUGIN_ID,
             args: {
-              mode, sidecar_url: settings.sidecarUrl,
+              sidecar_url: settings.sidecarUrl,
               stash_url_suggested: window.location.origin,
               ...args,
+              mode, // last: an argument of that name must never replace the operation (v0.330.1)
               ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
             },
           },

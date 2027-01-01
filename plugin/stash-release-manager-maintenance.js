@@ -1158,9 +1158,12 @@
 
     async function start(mode) {
       quickBtn.disabled = true; fullBtn.disabled = true;
-      const result = await window.SRW.runOp('vr_check_run', { mode });
-      if (result.error) { status.textContent = ` error: ${result.error}`; }
-      poll();
+      status.textContent = ' starting…';
+      let error = '';
+      // `check`, not `mode`: that name is the operation itself (v0.330.1)
+      try { error = ((await window.SRW.runOp('vr_check_run', { check: mode })) || {}).error || ''; } catch (e) { error = e.message || String(e); }
+      await poll();
+      if (error) status.textContent = ` The ${mode} check did not start: ${error}`; // after poll(), which writes the last run there
     }
 
     async function poll() {

@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.1
+
+- VR: 2D / mono files: Quick check and Full check did nothing when clicked; they start again and show their progress. If a check cannot start, the reason stays on the page. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.0
 
 - Every list with tick boxes: the last change and its Undo stand at the right end of the row, apart from the selection on the left. "Undo (n)" opens the last 20 changes of that list (bulk and single ones); each can be taken back on its own until the page is loaded again. An entry that was changed in the meantime is left alone.

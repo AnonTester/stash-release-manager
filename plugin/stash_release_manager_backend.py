@@ -507,7 +507,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         # generous timeout class as releases_fix_mismatch above.
         result = _post(sidecar_url, f"/maintenance/library-check/findings/{args.get('finding_id')}/apply", {}, timeout=60)
     elif mode == "vr_check_run":
-        qs = f"?mode={args.get('mode', 'quick')}" + ("&force=true" if args.get("force") else "")
+        qs = f"?mode={args.get('check') or 'quick'}" + ("&force=true" if args.get("force") else "")
         result = _post(sidecar_url, f"/maintenance/vr-check/run{qs}", {}, timeout=30)
     elif mode == "upgrades_duration_sync":
         result = _post(sidecar_url, "/maintenance/upgrades/duration/sync",
