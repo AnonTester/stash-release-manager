@@ -428,12 +428,19 @@ def _repair_steps(info, mode):
     return [None] + (["audio"] if info.get("acodec") else []) + (["video"] if mode == "remux" else [])
 
 
-def convert(src, dst, mode, progress=None, timeout_hours=12, info=None, accept_gaps=False):
+# What convert() is doing, for the page (on_step): the first try, the sound encoded anew, sound and picture encoded anew, reading how much of the
+# original's sound is there, the check of the result. Only the first three report a percentage.
+CONVERT_STEPS = ("encode", "audio", "video", "source", "check")
+
+
+def convert(src, dst, mode, progress=None, timeout_hours=12, info=None, accept_gaps=False, on_step=None):
     """Converts `src` to `dst` (see build_convert_command). Returns {"ok": True, "seconds", "info", "out", "repaired"} or {"ok": False, "error"}; never
     raises and removes a half-written or failed dst. Software only (x264): an old low-resolution file does not need a GPU.
     A result that fails on damage (v0.323.0; mostly a few broken MP3 frames copied along) is made again: sound encoded anew, then the picture too.
     The check stays the same, and a repair is refused when the source's sound cannot be read in full. "repaired": None, 'audio' or 'video'.
-    `accept_gaps` (v0.324.0): the user takes the file although parts of its sound cannot be read; those parts are silent."""
+    `accept_gaps` (v0.324.0): the user takes the file although parts of its sound cannot be read; those parts are silent.
+    `on_step(name)`: called at the start of each of CONVERT_STEPS."""
+    on_step = on_step or (lambda name: None)
     info = info or probe(src)
     if not info or not info.get("width") or not info.get("height"):
         return {"ok": False, "error": "the file cannot be read by ffprobe"}
@@ -451,6 +458,7 @@ def convert(src, dst, mode, progress=None, timeout_hours=12, info=None, accept_g
     for repair, own_file in tries:
         if repair and info.get("acodec") and not accept_gaps and not looked:
             looked = True
+            on_step("source")
             missing = sound_problem(src, info)
             if missing:
                 res = f"not repaired: {missing} ({res[:200]})"
@@ -459,9 +467,11 @@ def convert(src, dst, mode, progress=None, timeout_hours=12, info=None, accept_g
             apart = apart or _sound_apart(src, dst)
             if not apart:
                 continue
+        on_step(repair or "encode")
         with _encode_lock:
             res = _run(build_convert_command(src, dst, info, mode, repair, apart if own_file else None), info, progress, timeout_hours)
         if res is None:
+            on_step("check")
             res = verify_convert(dst, info)
         if res is None and repair and info.get("acodec") and not accept_gaps:
             res = sound_problem(dst, info)

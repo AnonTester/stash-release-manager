@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.327.1';
+  const PLUGIN_VERSION = '0.328.0';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -3314,6 +3314,7 @@
 
   function describeProgress(p) {
     if (!p) return null;
+    if (p.text) return { pct: p.pct || 0, warn: p.warn, text: p.text }; // said by the page itself (Convert > Jobs)
     switch (p.phase) {
       case 'waiting_import':
         // The import has already looked for the file and not found it: that is why it still waits (a wrong folder pair of the download client).
@@ -4562,7 +4563,7 @@
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
     buildFilteredPagedList, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
-    describeProgress, applyProgress, attachLive, buildLiveHint,
+    describeProgress, applyProgress, formatSeconds, formatWaited, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,
     buildStashLink, createScopeStateRegistry, buildSideNav, setActivityCount, activityBadge, buildScenePlayer, buildSceneFrames, compareColumn, compareBox, compareOption, compareView, compareDialog, takeOver, stopVideos, acknowledgeUrl, buildPaneTabs, sectionTabLabel, arrangeReleaseRow, moreButton, providerBadge, setRowAction, rowMeta, addOpenSceneLink, resolveSceneLinks,

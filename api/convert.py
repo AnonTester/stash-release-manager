@@ -14,6 +14,7 @@ import re
 import threading
 import time
 
+import events
 import history
 import quality_detect
 import transcode
@@ -141,11 +142,24 @@ def refresh(db, stash_client):
 _phase = {}
 
 
+def _changed():
+    """Tells open Convert pages that a row's status changed: they read the list again (v0.328.0)."""
+    events.publish("convert", changed=True)
+
+
+def _phase_view(row_id):
+    """The step as the page gets it: {"step", "percent", "step_seconds"} (a duration, so a clock that differs between NAS and browser does not matter)."""
+    p = _phase.get(row_id)
+    return {"step": p["step"], "percent": p["percent"], "step_seconds": int(time.time() - p["step_since"])} if p else None
+
+
 def set_phase(row_id, step, percent=None):
     old = _phase.get(row_id)
     now = time.time()
     _phase[row_id] = {"step": step, "percent": percent, "since": old["since"] if old else now,
                       "step_since": old["step_since"] if old and old["step"] == step else now}
+    if not old or (old["step"], old["percent"]) != (step, percent):
+        events.publish("convert", id=row_id, phase=_phase_view(row_id))
 
 
 def clear_phase(row_id):
@@ -224,10 +238,8 @@ def rows(db):
     for r in out:
         if r["status"] == "failed":
             r["error_kind"] = error_kind(r.get("error"))
-        if r["status"] in ("verifying", "replacing") and r["id"] in _phase:
-            p = dict(_phase[r["id"]])
-            p["step_seconds"] = int(time.time() - p["step_since"])  # told as a duration, so a clock that differs between NAS and browser does not matter
-            r["phase"] = p
+        if r["status"] in ("running", "verifying", "replacing") and r["id"] in _phase:
+            r["phase"] = _phase_view(r["id"])  # running: the worker's step (transcode.convert's on_step), see progress()
     return out
 
 
@@ -330,14 +342,23 @@ def _take_row(db, worker, auto):
             return None
         conn.execute("UPDATE convert_candidate SET status = 'running', worker = ?, beat_at = ?, started_at = datetime('now'), percentage = 0 WHERE id = ?",
                      (worker, now, row["id"]))
+    clear_phase(row["id"])  # what an earlier try left
+    _changed()
     return row
 
 
-def progress(db, job_id, worker, percentage, speed_x, seconds_left):
-    """False when the worker no longer holds the job (cancelled, expired): it stops."""
+def progress(db, job_id, worker, percentage, speed_x, seconds_left, step=None):
+    """False when the worker no longer holds the job (cancelled, expired): it stops. `step`: what it is doing (transcode.CONVERT_STEPS); an encode
+    worker from before v0.328.0 does not say it. Open Convert pages get the numbers at once."""
+    row_id = int(job_id)
     with db.connect() as conn:
-        return conn.execute("UPDATE convert_candidate SET beat_at = ?, percentage = ?, speed_x = ?, seconds_left = ? WHERE id = ? AND status = 'running' AND worker = ?",
-                            (time.time(), percentage, speed_x, seconds_left, int(job_id), worker)).rowcount == 1
+        held = conn.execute("UPDATE convert_candidate SET beat_at = ?, percentage = ?, speed_x = ?, seconds_left = ? WHERE id = ? AND status = 'running' AND worker = ?",
+                            (time.time(), percentage, speed_x, seconds_left, row_id, worker)).rowcount == 1
+    if held:
+        if step in transcode.CONVERT_STEPS:
+            set_phase(row_id, step)
+        events.publish("convert", id=row_id, worker=worker, percentage=percentage, speed_x=speed_x, seconds_left=seconds_left, phase=_phase_view(row_id))
+    return held
 
 
 def worker_done(db, job_id, worker, ok, error, finish, repaired=None):
@@ -349,9 +370,13 @@ def worker_done(db, job_id, worker, ok, error, finish, repaired=None):
         if not ok:
             conn.execute("UPDATE convert_candidate SET status = 'failed', error = ?, finished_at = datetime('now'), worker = NULL WHERE id = ?",
                          (f"{worker}: {error or 'the conversion failed'}"[:500], row["id"]))
-            return None
-        repaired = repaired if repaired in ("audio", "video") else None
-        conn.execute("UPDATE convert_candidate SET status = 'verifying', percentage = 100, repaired = ? WHERE id = ?", (repaired, row["id"]))
+        else:
+            repaired = repaired if repaired in ("audio", "video") else None
+            conn.execute("UPDATE convert_candidate SET status = 'verifying', percentage = 100, repaired = ? WHERE id = ?", (repaired, row["id"]))
+    clear_phase(row["id"])  # the worker's last step
+    _changed()
+    if not ok:
+        return None
     threading.Thread(target=finish, args=(dict(row, repaired=repaired),), daemon=True, name=f"convert-finish-{row['id']}").start()
     return None
 
@@ -371,14 +396,18 @@ def run_local(db, to_local, finish, encode=None, probe=None, stash_client=None):
     if job is None:
         return False
     src, dst = job["source"], job["dest"]
-    last = [0.0]
+    last, step = [0.0], [None]
 
     def on_progress(percentage, speed_x, seconds_left):
         if time.time() - last[0] < 2:
             return
         last[0] = time.time()
-        if not progress(db, job["job_id"], LOCAL_WORKER, percentage, speed_x, seconds_left):
+        if not progress(db, job["job_id"], LOCAL_WORKER, percentage, speed_x, seconds_left, step[0]):
             raise transcode.StopEncode()  # cancelled in the UI
+
+    def on_step(name):  # (a cancel is noticed by the next on_progress)
+        step[0] = name
+        progress(db, job["job_id"], LOCAL_WORKER, 0, None, None, name)
 
     try:
         if not os.path.exists(src):
@@ -388,7 +417,8 @@ def run_local(db, to_local, finish, encode=None, probe=None, stash_client=None):
             if info and job.get("accept_duration"):  # a cut-off source, see accept_length()
                 info["duration"] = float(job["accept_duration"])
             gaps = {"accept_gaps": True} if job.get("accept_gaps") else {}
-            res = (encode or transcode.convert)(src, dst, job["mode"], progress=on_progress, info=info, **gaps)
+            steps = {} if encode else {"on_step": on_step}
+            res = (encode or transcode.convert)(src, dst, job["mode"], progress=on_progress, info=info, **gaps, **steps)
     except Exception as e:  # noqa: BLE001 -- never leave a half-written file or a row stuck on 'running'
         logger.exception("convert: converting %s failed", src)
         transcode._remove(dst)
@@ -411,11 +441,14 @@ def _fail(db, row_id, error):
     clear_phase(row_id)
     with db.connect() as conn:
         conn.execute("UPDATE convert_candidate SET status = 'failed', error = ?, finished_at = datetime('now'), worker = NULL WHERE id = ?", (error[:500], row_id))
+    _changed()
 
 
 def _set(db, row_id, **fields):
     with db.connect() as conn:
         conn.execute(f"UPDATE convert_candidate SET {', '.join(k + ' = ?' for k in fields)} WHERE id = ?", (*fields.values(), row_id))
+    if "status" in fields:
+        _changed()
 
 
 def finish(db, stash_client, to_local, recycle, row, probe=transcode.probe):

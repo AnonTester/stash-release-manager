@@ -42,7 +42,7 @@ a = add(src)
 convert.queue(db, [a])
 transcode = convert.transcode
 transcode.probe = lambda p: {"width": 640, "height": 352, "duration": 10.0}
-def good(s, d, mode, progress=None, info=None):
+def good(s, d, mode, progress=None, info=None, **_k):
     progress(50, 2.0, 5); open(d, "w").write("y"); return {"ok": True}
 transcode.convert = good
 
@@ -61,7 +61,7 @@ encode_queue.clear()
 
 b = add(os.path.join(TMP, "b.avi")); open(os.path.join(TMP, "b.avi"), "w").write("x")
 convert.queue(db, [b])
-def cancelled(s, d, mode, progress=None, info=None):
+def cancelled(s, d, mode, progress=None, info=None, **_k):
     open(d, "w").write("half")
     convert.cancel(db, [b])
     try:

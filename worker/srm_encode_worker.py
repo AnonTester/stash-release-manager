@@ -100,19 +100,26 @@ def run_convert_job(base, name, job, maps, status):
         call(base, "/encode-worker/done", {**key, "ok": False, "error": f"{job['source']} is not visible on this machine (set the folder under Settings > Search & Quality > Video encoder, or --map)"})
         return
     print(f"[{time.strftime('%H:%M:%S')}] converting ({job['mode']}) {os.path.basename(src)}", flush=True)
-    last = [0.0]
+    last, step = [0.0], [None]
     status.set(state="encoding", file=os.path.basename(src), percent=0, speed_x=None, seconds_left=None, started_at=time.time(), error=None,
                method=f"convert ({job['mode']})")
+
+    def on_step(name):  # told at once: a check reports no percentage (a cancel is noticed by the next progress report)
+        step[0] = name
+        try:
+            call(base, "/encode-worker/progress", {**key, "percentage": 0, "speed_x": None, "seconds_left": None, "step": name})
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
 
     def progress(pct, speed, left):
         if status.stopping:
             raise transcode.StopEncode()
         status.set(percent=pct, speed_x=speed, seconds_left=left)
-        if time.time() - last[0] < 5:
+        if time.time() - last[0] < 2:  # the page shows it live
             return
         last[0] = time.time()
         try:
-            reply = call(base, "/encode-worker/progress", {**key, "percentage": pct, "speed_x": speed, "seconds_left": left})
+            reply = call(base, "/encode-worker/progress", {**key, "percentage": pct, "speed_x": speed, "seconds_left": left, "step": step[0]})
         except (urllib.error.URLError, OSError, ValueError):
             return
         if not reply.get("ok"):
@@ -123,7 +130,7 @@ def run_convert_job(base, name, job, maps, status):
         info = transcode.probe(src)
         if info and job.get("accept_duration"):  # a cut-off source: its header promises more than the file holds, the user accepted the real length
             info["duration"] = float(job["accept_duration"])
-        res = transcode.convert(src, dst, job["mode"], progress=progress, info=info, accept_gaps=bool(job.get("accept_gaps")))
+        res = transcode.convert(src, dst, job["mode"], progress=progress, info=info, accept_gaps=bool(job.get("accept_gaps")), on_step=on_step)
     except Exception as e:  # never leave a half-written file behind
         res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
         transcode._remove(dst)

@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.328.0
+
+- Convert > Jobs shows live what each conversion is doing, with the progress bar of Queue > Downloading: re-encoding (percent, speed, time left), repairing, checking, and the steps in Stash afterwards. Rebuild the sidecar, reload the plugin and restart the encode worker (an older worker still works, it just does not say when it repairs or checks).
+
 ## 0.327.1
 
 - Convert: a file that was renamed or moved after the list was made is found again (before: "is not visible on this machine"). "Find candidates" brings such entries up to date and drops failed ones whose file has been replaced.

@@ -74,7 +74,7 @@ def publish(event_type, **data):
     """Queue an event for every connected browser. No-op without viewers."""
     if not _subscribers:
         return
-    _call_in_loop(_dispatch, json.dumps({"type": event_type, **data}), event_type != "progress")
+    _call_in_loop(_dispatch, json.dumps({"type": event_type, **data}), event_type not in ("progress", "convert"))  # Convert reports every 2 s and is no part of the download map
 
 
 def wake():

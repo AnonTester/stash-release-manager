@@ -55,7 +55,7 @@ def next_job(worker: str = "worker", auto: int = 0):
 def progress(body: dict):
     if body.get("kind") == "convert":
         encode_queue.mark_worker_seen(body.get("worker"))
-        return {"ok": convert.progress(_db, body.get("job_id"), body.get("worker"), body.get("percentage") or 0, body.get("speed_x"), body.get("seconds_left"))}
+        return {"ok": convert.progress(_db, body.get("job_id"), body.get("worker"), body.get("percentage") or 0, body.get("speed_x"), body.get("seconds_left"), body.get("step"))}
     provider, stash_id, worker = body.get("provider"), body.get("stash_id"), body.get("worker")
     encode_queue.mark_worker_seen(worker)
     if not encode_queue.heartbeat(provider, stash_id, worker):

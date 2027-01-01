@@ -4841,7 +4841,6 @@
     let history = { done: [], dismissed: [] };
     let counts = { done: 0, dismissed: 0 };
     let view = null;
-    let timer = null;
 
     const stateSelect = el('select', { title: 'Which files to show' }, STATES.map(([k, t]) => el('option', { value: k, textContent: t })));
     const modeSelect = el('select', { title: 'Re-encode: old video codec. Repack: good H.264 in an old container.' }, [
@@ -4978,6 +4977,7 @@
       }
       section.hidden = false;
       rows = r.rows || [];
+      rows.forEach(stampPhase);
       onSidecar = r.target === 'nas';
       counts = { done: r.done, dismissed: r.dismissed };
       if (stateSelect.value === 'done' || stateSelect.value === 'dismissed') await loadHistory(stateSelect.value);
@@ -5028,10 +5028,66 @@
       view.reload();
       syncBulk();
       showJobs();
-      // Progress: asked again every few seconds while something is queued or running (and only while this page is on screen).
-      const busy = rows.some((c) => ACTIVE.includes(c.status));
-      if (busy && !timer) timer = setInterval(() => { if (!section.isConnected) { clearInterval(timer); timer = null; return; } load(); }, 5000);
-      if (!busy && timer) { clearInterval(timer); timer = null; }
+      goLive();
+    }
+
+    // Live (v0.328.0), the way Queue > Downloading is: the sidecar pushes every step and percentage, the bars move in place; a changed status reads the
+    // list again. Without the live connection the list is asked every few seconds while something is queued or running.
+    let live = false;
+    let changeTimer = null;
+    function goLive() {
+      if (live || !section.isConnected) return;
+      live = true;
+      window.SRW.attachLive(section, {
+        pollMs: 5000,
+        poll: () => { if (rows.some((c) => ACTIVE.includes(c.status))) load(); },
+        onResync: () => load(),
+        onEvent: (msg) => {
+          if (msg.type !== 'convert') return;
+          if (msg.changed) { clearTimeout(changeTimer); changeTimer = setTimeout(() => { if (section.isConnected) load(); }, 500); return; }
+          const c = rows.find((x) => x.id === msg.id);
+          if (!c) return;
+          if (msg.worker) Object.assign(c, { worker: msg.worker, percentage: msg.percentage, speed_x: msg.speed_x, seconds_left: msg.seconds_left });
+          c.phase = msg.phase || c.phase;
+          stampPhase(c);
+          updateBar(c);
+        },
+      });
+      // a check reports nothing while it runs: its "running 3 min" is counted here
+      const tick = setInterval(() => { if (!section.isConnected) { clearInterval(tick); return; } rows.filter((c) => c.phase).forEach(updateBar); }, 15000);
+    }
+    const stampPhase = (c) => { if (c.phase) c.phase.since = Date.now() / 1000 - (c.phase.step_seconds || 0); };
+
+    // What a job is doing, for the bar of its row (the one Queue > Downloading uses): { phase (its colour), pct, text, warn }.
+    const bars = new Map(); // row id -> the bar's elements
+    const WORKER_STEP = { encode: null, audio: 'Repairing: encoding the sound anew', video: 'Repairing: encoding sound and picture anew',
+      source: 'Reading how much of the sound is there', check: 'Checking the result' };
+    function jobProgress(c) {
+      if (c.status === 'queued') return null;
+      const p = c.phase || {};
+      const ran = p.since && Date.now() / 1000 - p.since >= 90 ? `, running ${window.SRW.formatWaited(p.since)}` : '';
+      if (c.status !== 'running') {
+        const what = p.step ? p.step.charAt(0).toUpperCase() + p.step.slice(1) : c.status === 'verifying' ? 'Checking the converted file' : 'Putting the converted file into the scene';
+        const pct = p.percent != null && p.percent < 100 ? p.percent : null;
+        return { phase: 'verifying', pct: pct == null ? 100 : pct, text: `${what}${pct == null ? '' : ` — ${pct}%`}${ran}` };
+      }
+      const who = c.worker === 'sidecar' ? 'this sidecar' : c.worker || 'worker';
+      if (p.step === 'source' || p.step === 'check') return { phase: 'verifying', pct: 100, text: `${WORKER_STEP[p.step]} (${who})${ran}` };
+      const pct = Math.round(c.percentage || 0);
+      return { phase: 'encoding', pct, text: `${WORKER_STEP[p.step] || (c.mode === 'remux' ? 'Repacking' : 'Re-encoding')} (${who}) — ${pct}%${c.speed_x ? `, ${Math.round(c.speed_x)}x` : ''}`
+        + `${c.seconds_left != null ? `, ${window.SRW.formatSeconds(Math.round(c.seconds_left))} left` : ''}` };
+    }
+    function updateBar(c) {
+      const b = bars.get(c.id);
+      if (b) window.SRW.applyProgress(b, jobProgress(c));
+    }
+    function buildBar(c) {
+      const fill = el('div', { className: 'srw-download-progress-fill' });
+      const text = el('span', { className: 'srw-download-progress-text' });
+      const wrap = el('span', { className: 'srw-download-progress' }, [el('div', { className: 'srw-download-progress-track' }, [fill]), text]);
+      bars.set(c.id, { fill, text, wrap });
+      updateBar(c);
+      return el('div', { className: 'srw-rr-progress' }, [wrap]);
     }
 
     // ---- the tab "Jobs": what runs, what is being checked, and the queue in its order ----
@@ -5066,7 +5122,7 @@
           filters: ['search'], perPage: 30, bulkBar: jobBulk.node, emptyText: 'Nothing is queued or running.',
           onTotal: (n) => { if (!n) jobPage = []; syncJobBulk(); },
           fetchPage: window.SRW.localPageFetcher(() => jobs(), { text: (c) => `${c.scene_title} ${c.file_path}` }),
-          reuseRows: true, rowSig: (c) => JSON.stringify([c.status, c.percentage, c.seconds_left, c.phase, jobSelected.has(c.id)]),
+          reuseRows: true, rowSig: (c) => JSON.stringify([c.status === 'replacing' ? 'verifying' : c.status, jobSelected.has(c.id)]), // the numbers move in the bar, the row stays
           renderItems: (items) => { jobPage = items; setTimeout(syncJobBulk, 0);
             return el('ul', { className: 'srw-release-list srw-upgrade-list' }, items.map((c) => buildRow(c, jobBulk))); },
         });
@@ -5074,23 +5130,17 @@
       }
       jobView.reload();
       syncJobBulk();
+      for (const id of [...bars.keys()]) if (!all.some((c) => c.id === id)) bars.delete(id);
+      all.forEach(updateBar);
     }
 
-    // The step a finished conversion is in on the sidecar: its name, how far (Stash's scan reports a percentage) and how long this step runs.
-    function phaseText(c, fallback) {
-      const p = c.phase;
-      if (!p) return `${fallback}…`;
-      const mins = Math.floor((p.step_seconds || 0) / 60);
-      return `${p.step}${p.percent != null && p.percent < 100 ? ` -- ${p.percent} %` : ''}${mins >= 1 ? `, running ${mins} min` : '…'}`;
-    }
     function buildRow(c, bar) {
       const [modeLabel, modeTitle] = MODE_TEXT[c.mode] || [c.mode, ''];
       const cb = ['done', 'verifying', 'replacing'].includes(c.status) ? null : bar.checkbox(c);
       const facts = [`${c.container}/${c.video_codec}/${c.audio_codec || 'no sound'}`, c.width && c.height ? `${c.width}x${c.height}` : null, fmtGb(c.size), fmtMin(c.duration),
         c.bit_rate ? `${(c.bit_rate / 1e6).toFixed(1)} Mbit/s` : null].filter(Boolean);
       const note = {
-        wanted: '', failed: c.error || 'failed', queued: onSidecar ? 'waiting for the encoder' : 'waiting for an encode worker', verifying: phaseText(c, 'checking the converted file'), replacing: phaseText(c, 'putting the converted file into the scene'),
-        running: `${c.worker === 'sidecar' ? 'this sidecar' : c.worker || 'worker'}: ${c.percentage || 0} %${c.speed_x ? ` (${c.speed_x}x)` : ''}${c.seconds_left ? `, about ${Math.max(1, Math.round(c.seconds_left / 60))} min left` : ''}`,
+        wanted: '', failed: c.error || 'failed', queued: onSidecar ? 'waiting for the encoder' : 'waiting for an encode worker', verifying: '', replacing: '', running: '', // the bar says it
         done: `converted: ${fmtGb(c.size)} -> ${fmtGb(c.size_after)}; the old file is in the recycle bin`, dismissed: 'dismissed -- the file is kept as it is',
       }[c.status] ?? c.status;
       const actions = [];
@@ -5120,7 +5170,7 @@
       // The same row as the other Library lists (v0.325.4): tick box in a column of its own, thumbnail, text, buttons on the right.
       const sceneHref = `/scenes/${c.scene_id}`;
       return el('li', { className: 'srw-release-item srw-upgrade-row' }, [
-        cb || el('span'), // converted or being finished: nothing to tick; the column stays
+        cb || el('input', { type: 'checkbox', className: 'srw-row-select', disabled: true, tabIndex: -1, style: 'visibility: hidden' }), // converted or being finished: nothing to tick; the column keeps its width
         el('a', { className: 'srw-vr-thumb-link', href: sceneHref, target: '_blank', rel: 'noopener noreferrer' },
           [el('img', { className: 'srw-vr-thumb', src: `/scene/${c.scene_id}/screenshot`, loading: 'lazy', alt: '' })]),
         el('div', { className: 'srw-upgrade-info' }, [
@@ -5133,6 +5183,7 @@
               title: 'The original was damaged: it was encoded anew until the result passed the check. A click or a glitch may remain at the damaged places.' }) : null,
             c.status === 'done' && c.accept_gaps ? el('span', { className: 'srw-chip', textContent: 'sound has gaps', title: 'Parts of the sound could not be read in the original; they are silent.' }) : null].filter(Boolean))]),
           note ? el('div', { className: c.status === 'failed' ? 'srw-review-warning' : 'srw-hint', textContent: note }) : null,
+          ['running', 'verifying', 'replacing'].includes(c.status) ? buildBar(c) : null,
           el('div', { className: 'srw-maintenance-file-path', textContent: c.file_path }),
         ].filter(Boolean)),
         el('div', { className: 'srw-upgrade-actions' }, [window.SRW.buildStashLink('scene', c.scene_id, 'Play in Stash'), ...actions]),
