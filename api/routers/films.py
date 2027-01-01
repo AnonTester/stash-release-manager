@@ -766,12 +766,13 @@ def group_series(group_id: str):
     if client is None:
         raise HTTPException(503, "ThePornDB is not configured")
     try:
-        found = film_series.lookup(client, info["name"])
+        found = film_series.lookup(client, info["name"], group=info)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"ThePornDB lookup failed: {e}")
-    _group_series[str(group_id)] = (_time.time(), {r["id"]: r for r in found["records"]})
-    items = film_series.describe(_db, found["records"], _local_groups())
-    return {"series": found["text"], "items": items, "more": found["more"]}
+    _group_series[str(group_id)] = (_time.time(), {r["id"]: r for r in found["records"] + found["others"]})
+    local = _local_groups()
+    return {"series": found["text"], "studio": info["studio"], "studio_known": found["studio_known"], "more": found["more"],
+            "items": film_series.describe(_db, found["records"], local), "others": film_series.describe(_db, found["others"], local)}
 
 
 class SeriesAddBody(BaseModel):
@@ -786,7 +787,7 @@ def group_series_add(group_id: str, body: SeriesAddBody):
     if not cached or _time.time() - cached[0] > 3600:
         raise HTTPException(400, "load the series first")
     added, existing = [], 0
-    empty = {film_stashdb.series_key(g["name"]): g for g in _local_groups() if g["files"] == 0}  # an empty Stash group is used at the import
+    empty = film_series.groups_by_key([g for g in _local_groups() if g["files"] == 0])  # an empty Stash group is used at the import
     for tid in body.tpdb_ids:
         rec = cached[1].get(tid)
         if not rec:
@@ -796,7 +797,7 @@ def group_series_add(group_id: str, body: SeriesAddBody):
             _kick_whisparr([film_id])
         if created:
             added.append(film_id)
-            group = empty.get(film_stashdb.series_key(rec.get("title")))
+            group = film_series.local_group(empty, rec)
             if group:
                 film_repo.update(_db, film_id, stash_group_id=str(group["id"]))
         else:

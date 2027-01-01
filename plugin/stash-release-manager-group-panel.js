@@ -391,34 +391,43 @@
       await loadSeries();
     }
 
+    const movieList = (rows) => el('ul', { className: 'srw-release-list' }, rows.map((i) => {
+      const [label, cls] = STATE[i.state] || [i.state, ''];
+      return el('li', { className: 'srw-release-item srw-film-row' }, [
+        i.image_url ? el('img', { className: 'srw-film-thumb srw-film-thumb-sm', src: window.SRW.imageSrc(i.image_url), loading: 'lazy', alt: '' }) : null,
+        el('div', { className: 'srw-row-info' }, [
+          el('div', {}, [el('span', { className: 'srw-release-title', textContent: i.title }),
+            el('span', { className: `srw-film-class ${cls}`, textContent: label })]),
+          el('div', { className: 'srw-hint' }, [
+            el('span', { textContent: [i.year, i.site, i.minutes ? `${Math.round(i.minutes)} min` : null,
+              i.folded ? `+${i.folded} thinner ThePornDB entr${i.folded === 1 ? 'y' : 'ies'} of this number hidden` : null].filter(Boolean).join(' — ') }),
+            i.url ? el('a', { href: i.url, target: '_blank', rel: 'noopener noreferrer', textContent: '  ThePornDB ↗' }) : null,
+            i.group_id ? el('a', { href: `/groups/${i.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: '  Group in Stash →' }) : null].filter(Boolean)),
+        ]),
+        el('div', { className: 'srw-row-actions' }, [
+          i.state === 'available' || i.state === 'empty-group' ? el('button', { className: 'srw-btn', textContent: 'Add to wishlist',
+            onClick: () => addIds([i.tpdb_id]) }) : null].filter(Boolean)),
+      ].filter(Boolean));
+    }));
+
     function render(res) {
       listSlot.innerHTML = '';
       items = res.items || [];
+      const others = res.others || [];
+      const otherList = el('div', { hidden: true }, [movieList(others)]);
       const addable = items.filter((i) => i.state === 'available' || i.state === 'empty-group');
       listSlot.append(...[
         el('p', { className: 'srw-hint', textContent: `${items.length} movie(s) of "${res.series}" on ThePornDB: ${items.filter((i) => i.state === 'library').length} in your library, `
           + `${items.filter((i) => i.state === 'wishlist').length} on the wishlist, ${addable.length} not yet.${res.more ? ' (There may be more -- the lookup is limited to 50.)' : ''}` }),
+        res.studio_known === false && new Set(items.map((i) => i.site)).size > 1 ? el('p', { className: 'srw-hint', textContent: 'These come from several studios, and neither the studio nor the date or length of the group says which series it is. '
+          + 'Look at the studio before you add one.' }) : null,
         addable.length ? el('button', { className: 'srw-btn srw-btn-primary', textContent: `Add all missing (${addable.length})`,
           title: 'Put every movie that is not in the library and not on the wishlist on the Movies wishlist',
           onClick: (e) => confirmInline(e.currentTarget, `Put ${addable.length} movie(s) of this series on the Movies wishlist?`, () => addIds(addable.map((i) => i.tpdb_id))) }) : null,
-        el('ul', { className: 'srw-release-list' }, items.map((i) => {
-          const [label, cls] = STATE[i.state] || [i.state, ''];
-          return el('li', { className: 'srw-release-item srw-film-row' }, [
-            i.image_url ? el('img', { className: 'srw-film-thumb srw-film-thumb-sm', src: window.SRW.imageSrc(i.image_url), loading: 'lazy', alt: '' }) : null,
-            el('div', { className: 'srw-row-info' }, [
-              el('div', {}, [el('span', { className: 'srw-release-title', textContent: i.title }),
-                el('span', { className: `srw-film-class ${cls}`, textContent: label })]),
-              el('div', { className: 'srw-hint' }, [
-                el('span', { textContent: [i.year, i.site, i.minutes ? `${Math.round(i.minutes)} min` : null,
-                  i.folded ? `+${i.folded} thinner ThePornDB entr${i.folded === 1 ? 'y' : 'ies'} of this number hidden` : null].filter(Boolean).join(' — ') }),
-                i.url ? el('a', { href: i.url, target: '_blank', rel: 'noopener noreferrer', textContent: '  ThePornDB ↗' }) : null,
-                i.group_id ? el('a', { href: `/groups/${i.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: '  Group in Stash →' }) : null].filter(Boolean)),
-            ]),
-            el('div', { className: 'srw-row-actions' }, [
-              i.state === 'available' || i.state === 'empty-group' ? el('button', { className: 'srw-btn', textContent: 'Add to wishlist',
-                onClick: () => addIds([i.tpdb_id]) }) : null].filter(Boolean)),
-          ].filter(Boolean));
-        })),
+        movieList(items),
+        others.length ? el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-hint', textContent: `${others.length} movie(s) with the same name come from other studios: another series, not counted above.` }),
+          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Show them', onClick: (e) => { otherList.hidden = !otherList.hidden; e.currentTarget.textContent = otherList.hidden ? 'Show them' : 'Hide them'; } })]) : null,
+        others.length ? otherList : null,
       ].filter(Boolean));
     }
 

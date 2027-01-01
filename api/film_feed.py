@@ -27,9 +27,10 @@ NOTE = "New movie of a watched studio"
 
 
 def stash_groups(stash_client):
-    """[{id, name, files}] of every Stash group (one local GraphQL query)."""
-    rows = stash_client._graphql("{ findGroups(filter: {per_page: -1}) { groups { id name scenes { files { id } } } } }", {})["findGroups"]["groups"]
-    return [{"id": g["id"], "name": g["name"], "files": sum(len(s["files"]) for s in g["scenes"])} for g in rows]
+    """[{id, name, files, studio, date}] of every Stash group (one local GraphQL query)."""
+    rows = stash_client._graphql("{ findGroups(filter: {per_page: -1}) { groups { id name date studio { name } scenes { files { id } } } } }", {})["findGroups"]["groups"]
+    return [{"id": g["id"], "name": g["name"], "files": sum(len(s["files"]) for s in g["scenes"]),
+             "date": g.get("date"), "studio": (g.get("studio") or {}).get("name")} for g in rows]
 
 
 def _known(db, rec, title, year):
