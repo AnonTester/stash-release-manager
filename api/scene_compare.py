@@ -759,7 +759,7 @@ class SceneCompare:
                     out[sid] = {"ok": True, "already": True}
                 elif not sc.get("groups") and _in_folders(sc.get("files"), self._movie_roots()):
                     # the Organized hook would take it for a single scene and move it out of the movie folder
-                    out[sid] = {"error": "lies in a movie folder but has no group -- put it into its group first"}
+                    out[sid] = {"error": "lies in a movie folder but has no group -- put it into its group first, or use \"Single scene\" under Movies & groups"}
                 else:
                     stash._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }", {"i": {"id": sid, "organized": True}})
                     history.add("info", "history", "compare", "Scene marked Organized (Maintenance > Not organized)", scene_id=sid, scene_title=sc["title"])

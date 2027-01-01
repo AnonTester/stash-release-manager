@@ -805,9 +805,30 @@ def import_finish(body: dict):
 
 @router.get("/movies/no-group")
 def movies_no_group(refresh: bool = False):
-    folders, at = kept_lists.get(_db, "movies_no_group3", lambda: _movies().videos_without_group(), refresh)
+    folders, at = kept_lists.get(_db, "movies_no_group4", lambda: _movies().videos_without_group(), refresh)
     listed, dismissed = group_compare.split_dismissed(_db, folders)
     return {"folders": listed, "dismissed": dismissed, "kept_at": at}
+
+
+@router.post("/movies/single-scene/preview")
+def movies_single_scene_preview(body: dict):
+    """"Single scene" on "Videos without a group": where the files would go, or why not (up to 50 per call). Changes nothing."""
+    return _importer().single_scene_plans((body.get("scene_ids") or [])[:50])
+
+
+@router.post("/movies/single-scene")
+def movies_single_scene(body: dict):
+    """Moves up to 20 of them into their studio's folder and marks them Organized; they leave the lists."""
+    result = _importer().single_scenes((body.get("scene_ids") or [])[:20])
+    if result.get("error"):
+        return result
+    done = set(result["done"])
+    if done:
+        left = lambda rows: [x for x in ({**f, "videos": [v for v in f["videos"] if str(v["scene_id"]) not in done]} for f in rows) if x["videos"]]  # noqa: E731
+        kept_lists.update(_db, "movies_no_group4", left)
+        kept_lists.update(_db, scene_compare.UNORGANIZED_LIST, lambda rows: [r for r in rows if str(r["id"]) not in done])
+        _slow_counts["at"] = 0.0
+    return result
 
 
 @router.post("/movies/no-group/dismiss")
@@ -916,7 +937,7 @@ def movies_compare_groups(refresh: bool = False):
     """Film folders without a group next to the empty groups they may belong to (suggestions only, group_compare.py). The two lists it is made
     from are the kept ones of Movies & groups (v0.241.7); the pairing itself is quick and always uses the current "Not this" choices."""
     m = _movies()
-    folders, at1 = kept_lists.get(_db, "movies_no_group3", lambda: m.videos_without_group(), refresh)
+    folders, at1 = kept_lists.get(_db, "movies_no_group4", lambda: m.videos_without_group(), refresh)
     groups, at2 = kept_lists.get(_db, "movies_groups_empty2", lambda: m.groups_without_files(), refresh)
     folders = group_compare.split_dismissed(_db, folders)[0]
     return {**group_compare.build(_db, folders, groups), "kept_at": min(at1, at2)}
@@ -994,7 +1015,7 @@ def slow_counts():
         ("unidentified", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s.get("has"))),
         # Movies & groups: the videos in the movie folders that are in no group yet (v0.241.8), from the kept list of that page. (Compare groups is
         # a tab of that page since v0.242.0; its number is in the tab.)
-        ("movies", lambda: len(group_compare.split_dismissed(_db, kept_lists.get(_db, "movies_no_group3", lambda: _movies().videos_without_group())[0])[0])),
+        ("movies", lambda: len(group_compare.split_dismissed(_db, kept_lists.get(_db, "movies_no_group4", lambda: _movies().videos_without_group())[0])[0])),
         # Not organized (v0.248.0; since v0.299.0 without the untitled scenes that have no id -- those are on Unidentified scenes only)
         ("untitled", lambda: len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
     ):

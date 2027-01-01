@@ -4046,7 +4046,7 @@
           window.SRW.buildStashLink('scene', x.id, 'Play in Stash'),
           (() => {
             const mark = window.SRW.iconButton('button', 'faSquareCheck', 'Mark organized', { className: 'srw-btn srw-btn-sm srw-btn-primary',
-              title: noGroup(x) ? 'This file lies in a movie folder but has no group: put it into its group first (else it would be moved among the single scenes)'
+              title: noGroup(x) ? 'This file lies in a movie folder but has no group: put it into its group first, or use "Single scene" under Movies & groups when it is no movie'
                 : 'Mark organized: shows first what happens to the file (rename / move); nothing changes until you confirm there',
               onClick: (e) => preview([x], e.currentTarget, rowStatus) });
             if (noGroup(x)) mark.disabled = true;
@@ -4800,9 +4800,59 @@
       redrawNoGroup();
     };
     const setNotFilm = (keys, undo = false) => window.SRW.runOp('movies_no_group_dismiss', { keys, undo });
+    // "Single scene" (v0.336.0): one video of a movie folder that is no movie; it goes to its studio's folder like any scene. First where to, then one confirmation.
+    const isSingle = (x) => x.videos.length === 1;
+    const canSingle = (x) => isSingle(x) && Boolean(x.videos[0].has_id);
+    async function singleScene(rows) {
+      const status = el('p', { className: 'srw-hint' });
+      const body = el('div', {}, [status]);
+      const modal = window.SRW.openModal(rows.length === 1 ? `Single scene: ${rows[0].title}` : `Single scene: ${rows.length} files`, body, { size: 'modal-xl' });
+      const idOf = (x) => String(x.videos[0].scene_id);
+      const plans = {};
+      let blocked = null;
+      try {
+        for (let i = 0; i < rows.length; i += 50) {
+          window.SRW.setBusy(status, `Checking the fingerprints ${Math.min(i + 50, rows.length)} / ${rows.length}…`);
+          const r = await window.SRW.runOp('movies_single_scene_preview', { scene_ids: rows.slice(i, i + 50).map(idOf) });
+          if (r.error) { status.textContent = `Error: ${r.error}`; return; }
+          Object.assign(plans, r.results);
+          blocked = blocked || r.blocked;
+        }
+      } catch (e) { status.textContent = `Error: ${e.message}`; return; }
+      const plan = (x) => plans[idOf(x)] || { note: 'no answer' };
+      const ready = rows.filter((x) => plan(x).new);
+      status.textContent = [ready.length ? `${ready.length} file(s) are verified by fingerprint: renamed, moved to the folder of their studio and marked Organized. No group is made.` : 'Nothing can be moved.',
+        ready.length < rows.length ? `${rows.length - ready.length} stay where they are.` : null, blocked ? `Held back: ${blocked}` : null].filter(Boolean).join(' ');
+      const line = (x) => el('div', { className: 'srw-part-card' }, [
+        window.SRW_GroupPanel.partRow({ id: x.videos[0].scene_id, title: x.videos[0].title || x.title, file: x.videos[0].file, minutes: x.videos[0].minutes }),
+        ...(plan(x).new ? [el('div', { className: 'srw-maintenance-file-path', textContent: `Now: ${plan(x).old}` }), el('div', { className: 'srw-maintenance-file-path', textContent: `After: ${plan(x).new}` })]
+          : [el('div', { textContent: `Stays: ${plan(x).note}` })])]);
+      const go = el('button', { className: 'srw-btn srw-btn-primary', textContent: `Move ${ready.length} and mark organized`, onClick: async () => {
+        go.disabled = true;
+        const done = []; const failed = {};
+        for (let i = 0; i < ready.length; i += 20) {
+          window.SRW.setBusy(status, `Moving ${Math.min(i + 20, ready.length)} / ${ready.length}…`);
+          let r;
+          try { r = await window.SRW.runOp('movies_single_scene', { scene_ids: ready.slice(i, i + 20).map(idOf) }); } catch (e) { r = { error: e.message }; }
+          if (r.error) { failed.all = r.error; break; }
+          done.push(...r.done); Object.assign(failed, r.failed);
+        }
+        const moved = ready.filter((x) => done.includes(idOf(x)));
+        noGroupBulk.forget(moved);
+        moved.forEach((x) => grouped(x.key, [idOf(x)]));
+        const why = Object.entries(failed).map(([id, text]) => `${(ready.find((x) => idOf(x) === id) || { title: '' }).title} ${text}`.trim());
+        if (done.length) window.SRW.notify('Single scene', `${done.length} file(s) moved to their studio and marked Organized.`, 'success');
+        if (why.length) { status.textContent = why.join(' · '); return; }
+        modal.close();
+      } });
+      body.append(...rows.map(line), el('div', { className: 'srw-toolbar' }, [ready.length && !blocked ? go : null,
+        el('button', { className: 'srw-btn', textContent: ready.length && !blocked ? 'Cancel' : 'Close', onClick: () => modal.close() })].filter(Boolean)));
+    }
     const noGroupBulk = localBulkBar({
+      extraActions: [{ label: (n) => `Single scene ${n}`, icon: ['faVideo', 'faFolderOpen'], accepts: canSingle, skippedWhy: 'several videos or no provider id:',
+        title: 'Single scene: these are no movies; shows first where the files would go', run: (items) => singleScene(items) }],
       getRows: () => folders, getView: () => noGroupView, fields: noGroupFields, shown: () => shownFolders, noun: 'entries',
-      keyOf: (x) => String(x.key), pick: (x) => ({ key: x.key }),
+      keyOf: (x) => String(x.key), pick: (x) => x,
       dismissChunk: (chunk) => setNotFilm(chunk.map((x) => x.key)), undo: (rows) => setNotFilm(rows.map((x) => x.key), true),
       onRemoved: (items) => moveFolders(items.map((x) => x.key), true), reread: () => loadNoGroup(),
     });
@@ -4817,7 +4867,10 @@
         box: noGroupBulk.checkbox(x), group: x.existing_group, sceneId: (x.videos[0] || {}).scene_id, title: x.title, pills: x.flags, facts: folderFacts(x),
         more: [folderPath(x), (x.groups || []).length ? el('div', { className: 'srw-hint', textContent: `May belong to: ${x.groups.map((g) => g.name).join(' · ')}` }) : null].filter(Boolean),
         open: () => openFilmWindow(x, { groups: x.groups || [], onDone: (r, ids) => grouped(x.key, ids) }),
-        buttons: [el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'No film: do not list this entry again (Undo, or Restore under "Dismissed")',
+        buttons: [isSingle(x) ? window.SRW.iconButton('button', ['faVideo', 'faFolderOpen'], 'Single scene', { className: 'srw-btn', ...(canSingle(x) ? {} : { disabled: true }),
+          title: canSingle(x) ? 'Single scene: this is no movie and needs no group; shows first where the file would go (the folder of its studio)'
+            : 'Single scene: this video has no provider id yet, identify it first (Library > Unidentified scenes)', onClick: () => singleScene([x]) }) : null,
+        el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'No film: do not list this entry again (Undo, or Restore under "Dismissed")',
           onClick: async () => {
             const r = await setNotFilm([x.key]);
             if (r.error) { window.SRW.notify('Dismiss', r.error, 'error'); return; }
@@ -4852,7 +4905,7 @@
     const noGroupOpen = el('div', {}, [noGroupView.node]);
     const noGroupGone = el('div', {}, [notFilmView.node]);
     const noGroupPane = el('div', {}, [
-      el('p', { className: 'srw-hint', textContent: 'Videos in the movie folders that are not in a group yet. "Film tools" shows the videos of an entry and makes its group: from ThePornDB, from a page, from the title, or an existing one. Dismiss = it is no film.' }),
+      el('p', { className: 'srw-hint', textContent: 'Videos in the movie folders that are not in a group yet. "Film tools" shows the videos of an entry and makes its group: from ThePornDB, from a page, from the title, or an existing one. "Single scene" = it is one scene and no movie: the file goes to the folder of its studio. Dismiss = do not list it, the file stays.' }),
       el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', 'faRotate', 'Reload', { title: 'Reload: read the movie folders from Stash again (the list is kept until then)', onClick: () => { forceNoGroup = true; noGroupLoader(true); } }), noGroupStatus]),
       window.SRW.buildPaneTabs([
         { key: 'open', label: () => `Open (${folders.length})`, pane: noGroupOpen, watch: noGroupCounts },

@@ -6,6 +6,12 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.336.0
+
+- Videos without a group: "Single scene" for a video that is one scene and no movie, also for a selection. It shows where the file would go first; then the file is renamed, moved to the folder of its studio and marked Organized, without a group. The provider's fingerprints must match, otherwise the file stays and the reason is shown. A video without a provider id has to be identified first.
+- Marking such a scene Organized in Stash still moves nothing out of a movie folder (that protects the scenes of movies); the History entry now names the button.
+- Rebuild the sidecar and reload the plugin.
+
 ## 0.335.0
 
 - Movies in parts: old rips that lie in Stash as DVD1 / DVD2 or part 1 / part 2 hold several scenes per file, so no single StashDB scene fits. File names and lengths tell them from movies with one file per scene; "The files of this movie are ..." in the group's tools changes it.

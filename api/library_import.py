@@ -100,6 +100,7 @@ class Importer(Organizer):
     def __init__(self, *args, recycle=None, **kwargs):
         super().__init__(*args, **kwargs)
         self._recycle = recycle
+        self._single_from = ()  # the movie folders while single_scenes() takes files out of them: an emptied folder goes too
 
     # ---------- sources / scope ----------
 
@@ -201,7 +202,7 @@ class Importer(Organizer):
         return next((r for r in self.roots() if path.startswith(r + "/")), None)
 
     def _cleanup_roots(self):
-        return [self.to_local(r) for r in self.roots()]
+        return [self.to_local(r) for r in [*self.roots(), *self._single_from]]
 
     def recycle(self, local_path):
         if self._recycle is None:
@@ -1190,7 +1191,8 @@ class Importer(Organizer):
         if not path.startswith(self._root() + "/") or "/_UNMATCHED/" in path:
             return self._hook_note(scene, "is outside the library or parked in _UNMATCHED -- not moved", mode)
         if not scene.get("groups") and self._in_movie_roots(path):  # it would be taken for a single scene and leave the movie folder
-            return self._hook_note(scene, "lies in a movie folder but has no group -- not moved", mode)
+            return self._hook_note(scene, "lies in a movie folder but has no group -- not moved (a single scene and no movie? \"Single scene\" under Library > "
+                                          "Movies & groups > Videos without a group moves it)", mode)
         root = next((r for r in self.roots() if path.startswith(r + "/")), path.rsplit("/", 1)[0])
         plan = self._analyse_scenes(root, [scene], identify=False)
         item = plan["items"][0]
@@ -1225,6 +1227,74 @@ class Importer(Organizer):
             self._hook_note(scene, "was not moved: " + busy["error"], mode)
             return busy
         return self._apply_items(f"Organized ({root})", [item])
+
+    # ---------- "Single scene" on Library > Movies & groups > Videos without a group (v0.336.0) ----------
+
+    def _single_plan(self, scene_ids):
+        """({scene id: planned item}, {scene id: why not}, {scene id: scene}). A video of a movie folder that is one scene and no movie: planned like a
+        scene marked Organized anywhere else -- the provider's fingerprints must match, name and folder come from the scene templates."""
+        good, notes, scenes = {}, {}, {}
+        for sid in dict.fromkeys(str(i) for i in scene_ids):
+            s = self._scene_by_id(sid)
+            if s is None:
+                notes[sid] = "Stash has no scene with this id any more"
+                continue
+            scenes[sid] = s
+            path = s["files"][0]["path"] if s["files"] else ""
+            if len(s["files"]) != 1:
+                notes[sid] = f"has {len(s['files'])} files"
+            elif s.get("groups"):
+                notes[sid] = "is in a group: a scene of a movie"
+            elif not path.startswith(self._root() + "/") or not self._in_movie_roots(path):
+                notes[sid] = "does not lie in a movie folder (any more)"
+            elif not s.get("stash_ids"):
+                notes[sid] = "has no provider id: identify it first"
+        todo = [s for sid, s in scenes.items() if sid not in notes]
+        for item in (self._analyse_scenes(self._root(), todo, identify=False)["items"] if todo else []):
+            sid = str(item["scene_id"])
+            if item["kind"] == "ready" and item["new_path"] and item["new_path"] != item["path"]:
+                good[sid] = item
+            else:
+                notes[sid] = item["how"] or "cannot be placed"
+        return good, notes, scenes
+
+    def single_scene_plans(self, scene_ids):
+        """{scene id: {old, new, note}}, paths relative to the library, and `blocked` (another renamer is on). Changes nothing."""
+        self.link_studios = False
+        good, notes, scenes = self._single_plan(scene_ids)
+        rel = lambda p: p[len(self._root()):].lstrip("/")  # noqa: E731
+        out = {sid: {"old": rel(s["files"][0]["path"]) if s["files"] else "", "new": rel(good[sid]["new_path"]) if sid in good else None,
+                     "note": notes.get(sid)} for sid, s in scenes.items()}
+        out.update({sid: {"old": "", "new": None, "note": note} for sid, note in notes.items() if sid not in out})
+        conflict = self.renamer_guard(False) if good else None
+        return {"results": out, "blocked": conflict["error"] if conflict else None}
+
+    def single_scenes(self, scene_ids):
+        """Moves these videos out of the movie folders into their studio's folder and marks them Organized. Planned again here (the page may be old);
+        what cannot be verified stays. {"done": [scene id], "failed": {scene id: why}} or {"error"}. Moved first, marked afterwards: the Organized
+        hook finds the file in its place."""
+        stop = self.queue_guard(False) or self.renamer_guard(False)
+        if stop:
+            return stop
+        self.link_studios = True
+        good, notes, scenes = self._single_plan(scene_ids)
+        done = []
+        if good:
+            self._single_from = self.movie_roots()
+            try:
+                result = self._apply_items("the movie folders (single scene)", list(good.values()))
+            finally:
+                self._single_from = ()
+            notes.update({str(f["scene_id"]): f.get("reason") or "not moved" for f in result["failed"]})
+            for item in result["done"]:
+                sid = str(item["scene_id"])
+                done.append(sid)
+                try:
+                    if not scenes[sid].get("organized"):
+                        self.stash._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }", {"i": {"id": sid, "organized": True}})
+                except Exception as e:  # noqa: BLE001
+                    notes[sid] = f"moved, but not marked Organized: {e}"
+        return {"done": done, "failed": notes}
 
     def organized_plan(self, scene_id):
         """What marking this scene Organized would do (v0.249.0), for the preview of "Mark organized": {"old", "new", "note", "blocked", "hook"}.

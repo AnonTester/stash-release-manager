@@ -29,7 +29,7 @@ _PART_RE = re.compile(r"(?i)(cd|disc|disk|part|pt)[\s._\-]?(\d+|[a-d])\b")
 
 _NO_GROUP_QUERY = """
 query { findScenes(filter: {per_page: -1}, scene_filter: {groups: {modifier: IS_NULL}}) {
-  scenes { id title date files { id path duration width height } } } }
+  scenes { id title date stash_ids { stash_id } files { id path duration width height } } } }
 """
 _PERFORMERS_QUERY = """
 query { findPerformers(filter: {per_page: -1}, performer_filter: {scene_count: {value: 0, modifier: EQUALS}}) {
@@ -114,7 +114,7 @@ class Movies:
                     continue
                 key, is_film_dir = self._film_key(f["path"], root)
                 folders[key].append({"scene_id": s["id"], "title": s["title"], "file": os.path.basename(f["path"]),
-                                     "minutes": round((f["duration"] or 0) / 60, 1)})
+                                     "minutes": round((f["duration"] or 0) / 60, 1), "has_id": bool(s.get("stash_ids"))})
                 meta[key] = (root, is_film_dir)
         rows = []
         for key, vids in folders.items():

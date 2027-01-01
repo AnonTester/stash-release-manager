@@ -770,6 +770,10 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, "/maintenance/import/finish", {"root": args.get("root"), "confirm": True}, timeout=600)
     elif mode == "movies_no_group":
         result = _get(sidecar_url, "/maintenance/movies/no-group" + ("?refresh=true" if args.get("refresh") else ""), timeout=300)
+    elif mode == "movies_single_scene_preview":
+        result = _post(sidecar_url, "/maintenance/movies/single-scene/preview", {"scene_ids": args.get("scene_ids") or []}, timeout=180)
+    elif mode == "movies_single_scene":
+        result = _post(sidecar_url, "/maintenance/movies/single-scene", {"scene_ids": args.get("scene_ids") or []}, timeout=600)
     elif mode == "movies_no_group_dismiss":
         result = _post(sidecar_url, "/maintenance/movies/no-group/dismiss", {"keys": args.get("keys") or [], "undo": bool(args.get("undo"))}, timeout=60)
     elif mode == "movies_tpdb_search":
