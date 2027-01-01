@@ -264,6 +264,8 @@ class Movies:
             total = total * 60 + int(p)
         return total or None
 
+    _NO_FILM = "The scraper {} found no movie there: the site does not have this page any more, or it is not the page of a movie. Try another source"
+
     def scrape_group_input(self, url):
         """GroupCreateInput from the page: Stash's group scraper does the reading (studio / tags only when they exist locally)."""
         scraper = self.scraper_for_url(url)
@@ -279,11 +281,13 @@ class Movies:
                     "tags { stored_id name } front_image back_image } }", {"u": url})["scrapeGroupURL"]
                 break
             except RuntimeError as e:
+                if "index out of range" in str(e):  # Stash itself trips over a scraper that found nothing (v0.32.0), e.g. a shop that sends a removed film to its start page
+                    raise ValueError(self._NO_FILM.format(scraper))
                 if "http error" not in str(e).lower() or attempt == 2:
                     raise ValueError(f"The scraper {scraper} failed: {str(e).replace('Stash GraphQL error: ', '')[:200]} (the site refused the request; try again in a moment)")
                 time.sleep(1.5)
         if not data or not (data.get("name") or "").strip():
-            raise ValueError(f"The scraper {scraper} found nothing on that page")
+            raise ValueError(self._NO_FILM.format(scraper))
         inp = {"name": data["name"].strip(), "urls": data.get("urls") or [url]}
         for key in ("aliases", "date", "director", "synopsis", "front_image", "back_image"):
             if data.get(key):

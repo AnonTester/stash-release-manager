@@ -27,4 +27,25 @@ card = '''<div class="product-card" id="card5091475"><div class="boxcover-contai
  </div><div class="item-info p-t-1">'''
 found = Movies._ADE_CARD.findall(card)
 check("card found", len(found) == 1 and found[0][0] == "5091475")
+
+
+def scrape(answer):
+    """The error text of a scrape whose Stash request gives `answer` (an exception is raised)."""
+    def ask(query, variables):
+        calls.append(1)
+        if isinstance(answer, Exception):
+            raise answer
+        return {"scrapeGroupURL": answer}
+    calls = []
+    m.stash = type("Stash", (), {"_graphql": staticmethod(ask)})()
+    try:
+        m.scrape_group_input("https://www.adultdvdempire.com/1/x.html"); return "", len(calls)
+    except ValueError as e:
+        return str(e), len(calls)
+
+
+crash, tries = scrape(RuntimeError("Stash GraphQL error: [{'message': 'Internal system error. Error <runtime error: index out of range [0] with length 0>'}]"))
+check("a page without a movie (Stash trips over it): plain words, asked once", "no movie there" in crash and "index out of range" not in crash and tries == 1)
+check("an empty answer says the same", scrape(None)[0] == crash and scrape({"name": None})[0] == crash)
+check("another error keeps its own text", "boom" in scrape(RuntimeError("boom"))[0])
 print("\nALL OK" if all(res) else "\nFAILED"); sys.exit(0 if all(res) else 1)
