@@ -4326,7 +4326,7 @@
   // "Add to that group" puts the video(s) in that group, "Not this" hides the pair; nothing happens without a click.
   // Compare groups is a tab of Movies & groups (v0.242.0; it was its own page, and its list of empty groups was the tab "Groups without files").
   // The tab loads when it is shown; `root.srwCount` = the open suggestions + namesakes for the tab label.
-  function buildCompareGroupsArea() {
+  function buildCompareGroupsArea({ onGrouped = () => {} } = {}) {
     const { el, confirmInline } = window.SRW;
     let pairs = [];
     let unmatched = [];
@@ -4389,83 +4389,55 @@
             window.SRW.dismissedNotice(`Dismissed: ${n.group.name}`, 'Not the same film as its namesake(s).',
               () => window.SRW.runOp('movies_group_namesakes_dismiss', { group_id: n.group.id, namesake_ids: ids, undo: true }), () => load());
           } });
-        return window.SRW.arrangeReleaseRow(el('li', { className: 'srw-release-item' }, [
-          el('a', { className: 'srw-release-title', href: `/groups/${n.group.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: n.group.name }),
-          el('span', { className: 'srw-release-date', textContent: `${n.group.date || 'no date'} · ${n.group.scenes ? `${n.group.scenes} scene(s) without a file` : 'no scene'}` }),
-          el('div', { className: 'srw-hint' }, ['namesake with files: ', ...n.namesakes.flatMap((x, i) => [i ? ', ' : '',
+        return filmRow({ group: [n.group, ...n.namesakes].find((x) => x.cover) || null, title: n.group.name, href: `/groups/${n.group.id}`,
+          facts: `${n.group.date || 'no date'} · ${n.group.scenes ? `${n.group.scenes} scene(s) without a file` : 'no scene'}`,
+          more: [el('div', { className: 'srw-hint' }, ['namesake with files: ', ...n.namesakes.flatMap((x, i) => [i ? ', ' : '',
             el('a', { href: `/groups/${x.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `${x.name}${x.date ? ` (${x.date.slice(0, 4)})` : ''}` }),
-            ` — ${x.with_files} file scene(s)${x.exact ? '' : `, similar ${Math.round(x.score * 100)} %`}`])]),
-          delBtn, dismissBtn, rowStatus,
-        ]), {});
+            ` — ${x.with_files} file scene(s)${x.exact ? '' : `, similar ${Math.round(x.score * 100)} %`}`])]), rowStatus],
+          buttons: [delBtn, dismissBtn] });
       })),
     });
     const groupView = window.SRW.buildFilteredPagedList({
       filters: ['search'], perPage: 50, emptyText: 'Every empty group has a suggestion.',
       fetchPage: window.SRW.localPageFetcher(() => unmatched, { text: (g) => g.name }),
       reuseRows: true,
-      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((g) => el('li', { className: 'srw-release-item' }, [
-        el('a', { className: 'srw-release-title', href: `/groups/${g.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: g.name }),
-        el('span', { className: 'srw-release-date', textContent: g.date || 'no date' }),
-        el('span', { className: 'srw-history-category', textContent: g.reason }),
-      ]))),
+      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((g) => filmRow({ group: g, title: g.name, href: `/groups/${g.id}`, facts: [g.date || 'no date', g.reason].join(' · '),
+        open: () => window.SRW_GroupPanel.openGroupWindow(g, { onChange: () => load() }), label: 'Group tools' }))),
     });
 
+    const pairGroup = (c) => ({ ...c.group, note: [`${Math.round(c.score * 100)} % alike`, c.note, c.year_note].filter(Boolean).join(' · ') });
+    const dropPair = (p) => { pairs = pairs.filter((x) => x.key !== p.key); root.srwCount = pairs.length; pairView.reload(); };
+    const ignorePair = (p, ids, undo = false) => window.SRW.runOp('movies_compare_groups_bulk_ignore', { pairs: ids.map((id) => ({ folder_key: p.key, group_id: id })), undo });
     function buildPairRow(p) {
-      const rowStatus = el('span', { className: 'srw-key-status' });
-      const candSlot = el('div');
-      const doneSlot = el('span');
-      const li = el('li', { className: 'srw-release-item' }, [
-        pairsBar.checkbox(p), // the tick box of the bulk Dismiss bar
-        el('span', { className: 'srw-release-title', textContent: p.title }),
-        el('span', { className: 'srw-release-date', textContent: `${p.year || 'no year'} · ${p.videos.length} video(s) · ${p.minutes} min` }),
-        el('div', { className: 'srw-review-box' }, [
-          el('span', { className: 'srw-history-message', textContent: `${p.root}/${p.folder}\n${p.videos.map((v) => v.file).join('\n')}` }),
-        ]),
-        ...p.videos.filter((v) => v.scene_id).map((v, i) => window.SRW.buildStashLink('scene', v.scene_id, p.videos.length > 1 ? `Play part ${i + 1}` : 'Play in Stash')),
-        candSlot, doneSlot, rowStatus,
-      ]);
-      function drawCandidates() {
-        candSlot.replaceChildren(...p.candidates.map((c) => {
-          const add = window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to that group', {
-            className: 'srw-btn srw-btn-sm srw-btn-primary',
-            onClick: (e) => confirmInline(e.currentTarget, `Add ${p.videos.length} scene(s) to the group "${c.group.name}"?`, async () => {
-              let tab = null;
-              try { tab = window.open('', '_blank'); } catch (err) { /* the link below appears anyway */ }
-              window.SRW.setBusy(rowStatus, ' working…');
-              let r;
-              try { r = await window.SRW.runOp('movies_create_group', { scene_ids: p.videos.map((v) => v.scene_id), group_id: c.group.id }); } catch (err) { r = { error: err.message }; }
-              if (r.error) { rowStatus.textContent = ` error: ${r.error}`; if (tab) tab.close(); return; }
-              rowStatus.textContent = '';
-              candSlot.replaceChildren();
-              doneSlot.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer',
-                textContent: `Open group "${r.title}"` }), el('span', { className: 'srw-key-status', textContent: ` ${r.scenes} scene(s) in the group` }));
-              if (tab) { try { tab.location.href = `/groups/${r.group_id}`; } catch (err) { /* the link is the fallback */ } }
-              status.textContent = ' added -- the entry leaves the list on the next refresh';
-            }),
-          });
-          const no = window.SRW.iconButton('button', 'faXmark', 'Not this', {
-            className: 'srw-btn srw-btn-sm', title: 'Not this: it is another film, do not suggest this group for this folder again',
-            onClick: async () => {
-              const r = await window.SRW.runOp('movies_compare_groups_ignore', { folder_key: p.key, group_id: c.group.id });
-              if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
-              const at = p.candidates.indexOf(c);
-              p.candidates.splice(at, 1);
-              if (!p.candidates.length) { pairs = pairs.filter((x) => x !== p); pairView.reload(); } else drawCandidates();
-              window.SRW.dismissedNotice(`Not this: ${c.group.name}`, `Not suggested again for "${p.title}".`,
-                () => window.SRW.runOp('movies_compare_groups_ignore', { folder_key: p.key, group_id: c.group.id, undo: true }),
-                () => { p.candidates.splice(at, 0, c); if (!pairs.includes(p)) pairs.push(p); pairView.reload(); drawCandidates(); }, { bar: pairsBar, items: [p] });
-            },
-          });
-          const notes = [`${Math.round(c.score * 100)} % alike`, c.note, c.year_note, c.group.date ? `group date ${c.group.date}` : 'group has no date'].filter(Boolean).join(' · ');
-          return el('div', { className: 'srw-manual-search-result' }, [
-            el('a', { className: 'srw-release-title', href: `/groups/${c.group.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: c.group.name }),
-            el('span', { className: 'srw-review-candidate-meta', textContent: notes }),
-            add, no,
-          ]);
-        }));
-      }
-      drawCandidates();
-      return li;
+      const best = (p.candidates.find((c) => c.group.cover) || p.candidates[0]).group;
+      let made = false;
+      const open = () => openFilmWindow({ ...p, existing_group: best }, {
+        groups: p.candidates.map((c) => ({ ...pairGroup(c), onNot: async () => {
+          const r = await ignorePair(p, [c.group.id]);
+          if (r.error) { window.SRW.notify('Not this', r.error, 'error'); return false; }
+          p.candidates = p.candidates.filter((x) => x !== c);
+          if (p.candidates.length) pairView.reload(); else dropPair(p);
+          window.SRW.dismissedNotice(`Not this: ${c.group.name}`, `Not suggested again for "${p.title}".`, () => ignorePair(p, [c.group.id], true), () => load(), { bar: pairsBar, items: [p] });
+          return true;
+        } })),
+        onDone: (r, ids) => { made = true; dropPair(p); onGrouped(p.key, ids); },
+        onClose: () => { if (made) load(); }, // the groups and folders changed
+      });
+      return filmRow({
+        box: pairsBar.checkbox(p), group: best, sceneId: (p.videos[0] || {}).scene_id, title: p.title,
+        facts: `${p.year || 'no year'} · ${p.videos.length} video${p.videos.length === 1 ? '' : 's'} · ${Math.round(p.minutes || 0)} min`,
+        more: p.candidates.map((c) => el('div', { className: 'srw-hint' }, ['may be the empty group ', el('a', { href: `/groups/${c.group.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: c.group.name }),
+          ` (${pairGroup(c).note}${c.group.date ? ` · ${c.group.date}` : ''})`])),
+        open,
+        buttons: [el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'None of these groups: do not suggest them for this entry again',
+          onClick: async () => {
+            const ids = p.candidates.map((c) => c.group.id);
+            const r = await ignorePair(p, ids);
+            if (r.error) { window.SRW.notify('Dismiss', r.error, 'error'); return; }
+            dropPair(p);
+            window.SRW.dismissedNotice(`Dismissed: ${p.title}`, 'These groups are not suggested for it again.', () => ignorePair(p, ids, true), () => load(), { bar: pairsBar, items: [p] });
+          } })],
+      });
     }
 
     async function load(fresh = false) {
@@ -4596,6 +4568,36 @@
     return window.SRW.buildPagedList(hits, (c) => el('li', { className: 'srw-manual-search-result' }, row(c)), { pageSize: 10 });
   }
 
+  // A title search at ThePornDB with covers and the length compared (v0.334.0). `action(hit)` = the button of a hit. Searches at once: it was asked for.
+  function buildMovieSearch({ initial, minutes, action }) {
+    const { el } = window.SRW;
+    const input = el('input', { type: 'search', className: 'srw-search-input', value: initial || '' });
+    const status = el('span', { className: 'srw-key-status' });
+    const results = el('div');
+    async function search(fresh = false) {
+      const q = input.value.trim();
+      if (!q) return;
+      window.SRW.setBusy(status, 'searching…');
+      results.replaceChildren();
+      const key = `tpdbmovie:${q}:${Math.round(minutes || 0)}`;
+      const kept = fresh ? null : window.SRW.recallResult(key);
+      let res;
+      try { res = kept ? kept.value : await window.SRW.runOp('movies_tpdb_search', { q, minutes }); } catch (e) { res = { error: e.message }; }
+      if (res.error) { status.textContent = ` error: ${res.error}`; return; }
+      if (!kept) window.SRW.keepResult(key, res);
+      status.textContent = kept ? `kept from ${new Date(kept.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '';
+      if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found no movie. Try fewer words.' })); return; }
+      results.appendChild(movieHits(res.results, (c) => [movieCover(c),
+        el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
+        el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', minutes ? `files ${Math.round(minutes)} min` : null,
+          c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
+        c.url ? providerPageLink(c.url) : null, action(c)].filter(Boolean)));
+    }
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(true); });
+    search();
+    return el('div', {}, [el('span', {}, [input, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: () => search(true) }), status]), results]);
+  }
+
   // "This is the whole film" -- a file that is a whole film but carries the id of ONE of its scenes: the scene is reset and the film's Group made (or
   // kept, when the scene is in it already). One part for Duration: movie scenes and the Fingerprint check (v0.313.0).
   function buildWholeFilm({ sceneId, path, seconds, groupName = null, onDone }) {
@@ -4652,7 +4654,8 @@
 
   // What can be done with the videos of a movie folder that have no group -- on Movies & groups and in the Fingerprint check's "Add to group" (v0.312.0,
   // one part for both): tick the videos, add them to a fitting group, create one (from the title) or scrape it from a page.
-  function buildGroupTools({ videos, groups, titleInput, onDone }) {
+  // `openTab: false` (a window that goes on with the tools of the new group): no new tab. A group may carry `note` and `onNot` ("Not this").
+  function buildGroupTools({ videos, groups, titleInput, onDone, openTab = true }) {
     const { el, confirmInline } = window.SRW;
     const picks = videos.map((v) => ({ v, box: el('input', { type: 'checkbox', checked: true, title: 'Take this video into the group' }) }));
     const sceneIds = () => [...new Set(picks.filter((p) => p.box.checked).map((p) => p.v.scene_id))];
@@ -4665,7 +4668,7 @@
       if (!ids.length) { status.textContent = ' tick at least one video'; return; }
       // The tab is opened NOW, inside the click (a tab opened after the wait is taken for a pop-up and blocked), and sent to the group when it exists.
       let tab = null;
-      try { tab = window.open('', '_blank'); } catch (e) { /* the "Open group" link appears anyway */ }
+      if (openTab) try { tab = window.open('', '_blank'); } catch (e) { /* the "Open group" link appears anyway */ }
       window.SRW.setBusy(status, ' working…');
       let r;
       try { r = await window.SRW.runOp('movies_create_group', { scene_ids: ids, ...body }); } catch (e) { r = { error: e.message }; }
@@ -4673,30 +4676,79 @@
       status.textContent = ` ${r.scenes} scene(s) in the group`;
       suggestions.replaceChildren(); scrapePanel.replaceChildren(); // removed, not hidden: confirmInline shows its trigger button again afterwards
       actions.replaceChildren(el('a', { className: 'srw-btn srw-btn-primary', href: `/groups/${r.group_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: `Open group "${r.title}"` }));
-      picks.forEach((p) => { p.box.disabled = true; });
+      picks.forEach((p) => { p.box.disabled = true; if (!openTab) p.row.remove(); }); // the window goes on with the parts of the group
       if (tab) { try { tab.location.href = `/groups/${r.group_id}`; } catch (e) { /* the link is the fallback */ } }
-      onDone(r);
+      onDone(r, ids);
+    };
+    let panelKind = null; // one panel at a time; the same button closes it
+    const showPanel = (kind, build) => {
+      const close = panelKind === kind && scrapePanel.childNodes.length;
+      panelKind = kind;
+      scrapePanel.replaceChildren(...(close ? [] : [build()]));
     };
     const ask = (button, text, body) => confirmInline(button, text(sceneIds().length), () => doCreate(body()));
     suggestions.replaceChildren(...groups.map((g) => {
       const add = window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to that group', { className: 'srw-btn srw-btn-sm srw-btn-primary',
         onClick: (e) => ask(e.currentTarget, (n) => `Add ${n} scene(s) to the existing group "${g.name}"?`, () => ({ group_id: g.id })) });
-      return el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-history-category', textContent: `existing group "${g.name}" (${g.date || 'no date'}, ${g.scenes} scene(s))` }),
-        window.SRW.buildStashLink('group', g.id), add]);
+      const row = el('div', { className: 'srw-manual-search-result' }, [
+        window.SRW_GroupPanel.filmPicture({ group: g }),
+        el('span', { className: 'srw-release-title', textContent: g.name }),
+        el('span', { className: 'srw-review-candidate-meta', textContent: ['existing group', g.date || 'no date', `${g.scenes} scene(s)`, g.note].filter(Boolean).join(' · ') }),
+        window.SRW.buildStashLink('group', g.id), add,
+        g.onNot ? window.SRW.iconButton('button', 'faXmark', 'Not this', { className: 'srw-btn srw-btn-sm', title: 'Not this: it is another film, do not suggest this group for these videos again',
+          onClick: async () => { if (await g.onNot()) row.remove(); } }) : null].filter(Boolean));
+      return row;
     }));
     // A group of the same name can be ANOTHER film (a remake, a reused title): then a new group is created instead of joining it (v0.212.3).
     actions.append(
       window.SRW.iconButton('button', ['faFilm', 'faPlus'], groups.length ? 'Create new group' : 'Create group', { className: 'srw-btn srw-btn-sm',
         title: groups.length ? 'Create new group: the suggested groups are other films, create a separate group for these videos' : '',
         onClick: (e) => ask(e.currentTarget, (n) => `Create the group "${titleInput.value}" with ${n} scene(s)?`, () => ({ title: titleInput.value, group_id: null })) }),
+      window.SRW.iconButton('button', ['faFilm', 'faMagnifyingGlass'], 'Find on ThePornDB', { className: 'srw-btn srw-btn-sm',
+        title: 'Find on ThePornDB: search the movie there and create the group with its data and covers',
+        onClick: () => showPanel('tpdb', () => buildMovieSearch({ initial: titleInput.value, minutes: picks.filter((p) => p.box.checked).reduce((sum, p) => sum + (p.v.minutes || 0), 0),
+          action: (c) => window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group', { className: 'srw-btn srw-btn-sm srw-btn-primary',
+            title: 'Create group: with the data and covers of this movie; the ticked videos go in it',
+            onClick: (e) => ask(e.currentTarget, (n) => `Create the group "${c.title}" (${c.year || '?'}) from ThePornDB with ${n} scene(s)?`, () => ({ tpdb_id: c.id })) }) })) }),
       window.SRW.iconButton('button', 'faWandMagicSparkles', 'Scrape…', { className: 'srw-btn srw-btn-sm',
         title: 'Scrape: find the film at a source (title search or a page address), look at what Stash scrapes from it, and create the group with that data',
-        onClick: () => { if (scrapePanel.childNodes.length) { scrapePanel.replaceChildren(); return; } scrapePanel.replaceChildren(buildGroupScrape(titleInput.value, doCreate)); } }));
+        onClick: () => showPanel('scrape', () => buildGroupScrape(titleInput.value, doCreate)) }));
     return el('div', { className: 'srw-group-tools' }, [
-      ...picks.map((p) => el('div', { className: 'srw-group-video' }, [el('label', {}, [p.box, ` ${p.v.file} `]), el('span', { className: 'srw-release-date', textContent: `${p.v.minutes} min` }),
-        p.v.scene_id ? window.SRW.buildStashLink('scene', p.v.scene_id, 'Play in Stash') : null])),
+      ...picks.map((p) => { p.row = window.SRW_GroupPanel.partRow({ id: p.v.scene_id, title: p.v.title, file: p.v.file, minutes: p.v.minutes }, p.box); return p.row; }),
       suggestions, actions, status, scrapePanel,
     ]);
+  }
+
+  // The window of a movie without a group (v0.334.0): its videos and the tools; once the group is made, the tools of the group follow in the same window.
+  function openFilmWindow(x, { groups, onDone, onClose = null }) {
+    const { el } = window.SRW;
+    const titleInput = el('input', { type: 'text', value: x.title, className: 'srw-input', title: 'The name of a new group' });
+    const after = el('div');
+    window.SRW.openModal(x.title, el('div', {}, [
+      el('div', { className: 'srw-film-head' }, [window.SRW_GroupPanel.filmPicture({ group: x.existing_group, sceneId: (x.videos[0] || {}).scene_id }),
+        el('div', { className: 'srw-row-info' }, [titleInput,
+          el('div', { className: 'srw-hint', textContent: [x.year || 'no year', `${x.videos.length} video(s)`, `${x.minutes} min`, ...(x.flags || [])].join(' · ') }),
+          el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${x.root}/${x.folder}` })])]),
+      buildGroupTools({ videos: x.videos, groups, titleInput, openTab: false, onDone: (r, ids) => {
+        onDone(r, ids);
+        titleInput.value = r.title || titleInput.value;
+        titleInput.disabled = true; // the group has its name now
+        after.replaceChildren(window.SRW_GroupPanel.buildGroupWorkshop(r.group_id));
+      } }),
+      after,
+    ]), { size: 'modal-xl', onClose });
+  }
+
+  // One movie in a list: tick box, picture, title, facts, one button for its window. `more` = further lines, `buttons` = further buttons.
+  function filmRow({ box = null, group = null, sceneId = null, title, href = null, pills = [], facts = '', more = [], buttons = [], open = null, label = 'Film tools' }) {
+    const { el } = window.SRW;
+    return el('li', { className: 'srw-release-item srw-film-row' }, [box, window.SRW_GroupPanel.filmPicture({ group, sceneId, onClick: open }),
+      el('div', { className: 'srw-row-info' }, [
+        el('div', {}, [href ? el('a', { className: 'srw-release-title', href, target: '_blank', rel: 'noopener noreferrer', textContent: title }) : el('span', { className: 'srw-release-title', textContent: title }),
+          ...pills.map((t) => el('span', { className: 'srw-film-class', textContent: t }))]),
+        el('div', { className: 'srw-hint', textContent: facts }), ...more]),
+      el('div', { className: 'srw-row-actions' }, [open ? window.SRW_GroupPanel.toolsButton(label, open) : null, ...buttons].filter(Boolean)),
+    ].filter(Boolean));
   }
 
   // "listed 18:32" from a kept list's 'YYYY-MM-DD HH:MM:SS' UTC time (v0.241.7)
@@ -4723,22 +4775,64 @@
 
     // -- videos without a group
     let folders = [];
+    let notFilms = []; // dismissed: no film
     let noGroupLoaded = false;
     const noGroupStatus = el('span', { className: 'srw-key-status' });
-    const noGroupView = window.SRW.buildFilteredPagedList({
-      filters: ['search'], perPage: 25, emptyText: 'Nothing to group.',
-      fetchPage: window.SRW.localPageFetcher(() => folders, { text: (x) => `${x.title} ${x.folder}` }),
-      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => {
-        const titleInput = el('input', { type: 'text', value: x.title, className: 'srw-input' });
-        return el('li', { className: 'srw-release-item' }, [
-          titleInput,
-          el('span', { className: 'srw-release-date', textContent: `${x.year || 'no year'} · ${x.videos.length} video(s) · ${x.minutes} min` }),
-          ...x.flags.map((f) => el('span', { className: 'srw-history-category', textContent: f })),
-          el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${x.root}/${x.folder}` }),
-          buildGroupTools({ videos: x.videos, groups: x.groups || [], titleInput,
-            onDone: () => { noGroupStatus.textContent = ' group created -- the entry leaves the list on the next refresh'; } }),
-        ]);
-      })),
+    const noGroupCounts = el('span', { hidden: true }); // text changes -> the tab labels follow
+    const noGroupFields = { text: (x) => `${x.title} ${x.folder}` };
+    let shownFolders = [];
+    let noGroupView = null;
+    let notFilmView = null;
+    const redrawNoGroup = () => { noGroupCounts.textContent = `${folders.length}/${notFilms.length}`; noGroupView.reload(); notFilmView.reload(); };
+    // Videos went into a group: what is left of the folder stays listed.
+    const grouped = (key, ids) => {
+      const gone = new Set(ids.map(String));
+      folders = folders.map((x) => (x.key === key ? { ...x, videos: x.videos.filter((v) => !gone.has(String(v.scene_id))) } : x)).filter((x) => x.videos.length);
+      redrawNoGroup();
+    };
+    const moveFolders = (keys, toDismissed) => {
+      const hit = new Set(keys);
+      const from = toDismissed ? folders : notFilms;
+      const moved = from.filter((x) => hit.has(x.key));
+      folders = toDismissed ? folders.filter((x) => !hit.has(x.key)) : [...folders, ...moved];
+      notFilms = toDismissed ? [...moved, ...notFilms] : notFilms.filter((x) => !hit.has(x.key));
+      if (!toDismissed) folders.sort((x, y) => `${x.root}/${x.folder}`.localeCompare(`${y.root}/${y.folder}`, undefined, { sensitivity: 'base' }));
+      redrawNoGroup();
+    };
+    const setNotFilm = (keys, undo = false) => window.SRW.runOp('movies_no_group_dismiss', { keys, undo });
+    const noGroupBulk = localBulkBar({
+      getRows: () => folders, getView: () => noGroupView, fields: noGroupFields, shown: () => shownFolders, noun: 'entries',
+      keyOf: (x) => String(x.key), pick: (x) => ({ key: x.key }),
+      dismissChunk: (chunk) => setNotFilm(chunk.map((x) => x.key)), undo: (rows) => setNotFilm(rows.map((x) => x.key), true),
+      onRemoved: (items) => moveFolders(items.map((x) => x.key), true), reread: () => loadNoGroup(),
+    });
+    const folderFacts = (x) => `${x.year || 'no year'} · ${x.videos.length} video${x.videos.length === 1 ? '' : 's'} · ${Math.round(x.videos.reduce((sum, v) => sum + (v.minutes || 0), 0))} min`;
+    const folderPath = (x) => el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: `${x.root}/${x.folder}` });
+    noGroupView = window.SRW.buildFilteredPagedList({
+      filters: ['search'], perPage: 25, emptyText: 'Nothing to group.', bulkBar: noGroupBulk.node,
+      fetchPage: window.SRW.localPageFetcher(() => folders, noGroupFields),
+      reuseRows: true, rowKey: (x) => x.key, rowSig: (x) => (noGroupBulk.isSelected(x) ? '1' : '0'),
+      onTotal: (n) => { if (!n) { shownFolders = []; noGroupBulk.update(); } },
+      renderItems: (page) => { shownFolders = page; noGroupBulk.update(); return el('ul', { className: 'srw-release-list' }, page.map((x) => filmRow({
+        box: noGroupBulk.checkbox(x), group: x.existing_group, sceneId: (x.videos[0] || {}).scene_id, title: x.title, pills: x.flags, facts: folderFacts(x),
+        more: [folderPath(x), (x.groups || []).length ? el('div', { className: 'srw-hint', textContent: `May belong to: ${x.groups.map((g) => g.name).join(' · ')}` }) : null].filter(Boolean),
+        open: () => openFilmWindow(x, { groups: x.groups || [], onDone: (r, ids) => grouped(x.key, ids) }),
+        buttons: [el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', title: 'No film: do not list this entry again (Undo, or Restore under "Dismissed")',
+          onClick: async () => {
+            const r = await setNotFilm([x.key]);
+            if (r.error) { window.SRW.notify('Dismiss', r.error, 'error'); return; }
+            moveFolders([x.key], true);
+            window.SRW.dismissedNotice(`Dismissed: ${x.title}`, 'Find it again under “Dismissed”.', async () => { const u = await setNotFilm([x.key], true); return u; },
+              () => loadNoGroup(), { bar: noGroupBulk, items: [x] });
+          } })],
+      }))); },
+    });
+    notFilmView = window.SRW.buildFilteredPagedList({
+      filters: ['search'], perPage: 25, emptyText: 'Nothing dismissed.', fetchPage: window.SRW.localPageFetcher(() => notFilms, noGroupFields),
+      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => filmRow({ sceneId: (x.videos[0] || {}).scene_id, title: x.title, pills: x.flags, facts: folderFacts(x), more: [folderPath(x)],
+        buttons: [x.videos[0] ? window.SRW.buildStashLink('scene', x.videos[0].scene_id) : null,
+          window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Restore: list it under "Open" again',
+            onClick: async () => { const r = await setNotFilm([x.key], true); if (r.error) { window.SRW.notify('Restore', r.error, 'error'); return; } moveFolders([x.key], false); } })].filter(Boolean) }))),
     });
     // The lists of this page are kept by the sidecar (v0.241.7): opening reads them at once, a group that is created takes them out of date, "Reload" asks Stash again.
     let forceNoGroup = false;
@@ -4747,20 +4841,28 @@
       forceNoGroup = false;
       const r = await window.SRW.runOp('movies_no_group', { refresh: fresh });
       if (r.error) { noGroupStatus.textContent = ` error: ${r.error}`; return false; }
-      folders = r.folders || [];
+      const keyed = (list) => (list || []).map((x) => ({ key: `${x.root}/${x.folder}`, ...x })); // an older sidecar sends no key
+      folders = keyed(r.folders);
+      notFilms = keyed(r.dismissed);
       noGroupLoaded = true;
-      noGroupView.reset();
-      return ` ${folders.length} film folder(s) / video(s) without a group${keptText(r.kept_at)}`;
+      redrawNoGroup();
+      return keptText(r.kept_at).replace(/^, /, ' '); // the numbers are in the tabs
     }
     const noGroupLoader = autoLoader(noGroupStatus, loadNoGroup);
+    const noGroupOpen = el('div', {}, [noGroupView.node]);
+    const noGroupGone = el('div', {}, [notFilmView.node]);
     const noGroupPane = el('div', {}, [
-      el('p', { className: 'srw-hint', textContent: 'Videos in the movie folders that are not in a group yet.' }),
+      el('p', { className: 'srw-hint', textContent: 'Videos in the movie folders that are not in a group yet. "Film tools" shows the videos of an entry and makes its group: from ThePornDB, from a page, from the title, or an existing one. Dismiss = it is no film.' }),
       el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', 'faRotate', 'Reload', { title: 'Reload: read the movie folders from Stash again (the list is kept until then)', onClick: () => { forceNoGroup = true; noGroupLoader(true); } }), noGroupStatus]),
-      noGroupView.node,
+      window.SRW.buildPaneTabs([
+        { key: 'open', label: () => `Open (${folders.length})`, pane: noGroupOpen, watch: noGroupCounts },
+        { key: 'dismissed', label: () => `Dismissed (${notFilms.length})`, pane: noGroupGone, watch: noGroupCounts },
+      ], 'srw:movies-no-group'),
+      noGroupOpen, noGroupGone, noGroupCounts,
     ]);
 
     // -- compare groups: every group without a file (matched with a video, a namesake, or without a suggestion)
-    const comparePane = buildCompareGroupsArea();
+    const comparePane = buildCompareGroupsArea({ onGrouped: (key, ids) => { if (noGroupLoaded) grouped(key, ids); } });
 
     // -- already in the library (stage D, v0.160.0): wanted movies whose file Whisparr / Stash already have
     let libItems = [];
@@ -4844,7 +4946,7 @@
       ...(withWhisparr ? [{ key: 'whisparr', label: 'Whisparr', pane: whisparrPane }] : []),
       { key: 'library', label: () => `Already in the library${libLoaded ? ` (${libItems.length})` : ''}`, pane: libraryPane, watch: libSummary },
       { key: 'seed', label: 'Look-up on ThePornDB', pane: seedPane },
-      { key: 'no-group', label: () => `Videos without a group${noGroupLoaded ? ` (${folders.length})` : ''}`, pane: noGroupPane, watch: noGroupStatus, onShow: () => noGroupLoader() },
+      { key: 'no-group', label: () => `Videos without a group${noGroupLoaded ? ` (${folders.length})` : ''}`, pane: noGroupPane, watch: noGroupCounts, onShow: () => noGroupLoader() },
       { key: 'compare', label: () => `Compare groups${comparePane.srwCount != null ? ` (${comparePane.srwCount})` : ''}`, pane: comparePane, watch: comparePane.srwSummary, onShow: () => comparePane.srwLoad() },
       { key: 'naming', label: 'Naming check', pane: namingPane },
     ];
@@ -6919,5 +7021,5 @@
     return section;
   }
 
-  window.SRW_Maintenance = { render, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { refreshAreas(); return AREAS.filter((a) => areaShown(a, contentScope)).map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
+  window.SRW_Maintenance = { render, buildMovieSearch, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { refreshAreas(); return AREAS.filter((a) => areaShown(a, contentScope)).map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
 })();

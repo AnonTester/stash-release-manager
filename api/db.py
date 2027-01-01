@@ -667,6 +667,7 @@ class Database:
         self._migrate_organize_plan(conn)
         self._migrate_recycled_file(conn)
         self._migrate_group_match_ignore(conn)
+        self._migrate_movie_folder_ignore(conn)
         self._migrate_downloaded_release(conn)
         self._migrate_studio_dismiss_streak(conn)
         self._migrate_torrent_health(conn)
@@ -1157,6 +1158,10 @@ class Database:
             group_id   TEXT NOT NULL,
             PRIMARY KEY (folder_key, group_id)
         )""")
+
+    def _migrate_movie_folder_ignore(self, conn):
+        """v0.334.0: Library > Movies & groups, "Dismiss" on a video without a group: it is no film. folder_key as in group_compare.folder_key()."""
+        conn.execute("CREATE TABLE IF NOT EXISTS movie_folder_ignore (folder_key TEXT NOT NULL PRIMARY KEY)")
 
     def _migrate_upgrade_profile(self, conn):
         """`upgrade_candidate.quality_profile_id` (v0.237.0): a quality profile for THIS candidate (set in bulk on Upgrade wanted); NULL = the

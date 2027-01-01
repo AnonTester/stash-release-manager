@@ -77,6 +77,29 @@ def set_ignored(db, key, group_id, ignored=True):
             conn.execute("DELETE FROM group_match_ignore WHERE folder_key = ? AND group_id = ?", (key, str(group_id)))
 
 
+def dismissed_folders(db):
+    """The folder keys the user dismissed on "Videos without a group" (no film)."""
+    with db.connect() as conn:
+        return {r["folder_key"] for r in conn.execute("SELECT folder_key FROM movie_folder_ignore")}
+
+
+def dismiss_folders(db, keys, undo=False):
+    """Returns the keys that were changed."""
+    there = dismissed_folders(db)
+    changed = [k for k in dict.fromkeys(keys) if k and (k in there) == undo]
+    with db.connect() as conn:
+        conn.executemany("DELETE FROM movie_folder_ignore WHERE folder_key = ?" if undo else "INSERT INTO movie_folder_ignore (folder_key) VALUES (?)",
+                         [(k,) for k in changed])
+    return changed
+
+
+def split_dismissed(db, folders):
+    """(open, dismissed) of videos_without_group(), every row with its `key`."""
+    gone = dismissed_folders(db)
+    rows = [{**f, "key": folder_key(f)} for f in folders]
+    return [f for f in rows if f["key"] not in gone], [f for f in rows if f["key"] in gone]
+
+
 def build(db, folders, groups):
     """{pairs: [{folder, root, title, year, minutes, videos, key, candidates: [{group, score, note, year_note}]}],
         unmatched_groups: [...], ignored: n}. `folders` = videos_without_group(), `groups` = groups_without_files()."""

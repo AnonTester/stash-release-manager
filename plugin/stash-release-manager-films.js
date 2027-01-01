@@ -63,6 +63,80 @@
     return { node: el('div', { className: 'srw-manual-search-panel' }, [el('span', {}, [input, goBtn, st]), results]), run };
   }
 
+  // The scenes of a group by hand (v0.114.0; one part for every place since v0.334.0): look at each scene, then pick one of the movie's known StashDB
+  // scenes, or give it a name yourself. `g` = a group with its scene_list. The StashDB request is made when the part opens (kept while the page is open).
+  const sceneChecks = {}; // group id -> the StashDB check
+  function buildSceneAssign(g, { onApplied, onClose }) {
+    const { el, notify, confirmInline } = window.SRW;
+    const holder = el('div');
+    async function open() {
+      holder.replaceChildren(el('p', { className: 'srw-hint', textContent: 'Looking the movie up on StashDB (one request)…' }));
+      let check = sceneChecks[g.id];
+      if (!check) {
+        check = await window.SRW.runOp('films_group_check', { group_id: g.id });
+        if (!check.error) sceneChecks[g.id] = check;
+      }
+      const preview = await window.SRW.runOp('films_group_name_preview', { group_id: g.id });
+      const derived = {};
+      ((preview && preview.items) || []).forEach((x) => { derived[x.scene_id] = x.title; });
+      const known = check.error ? [] : (check.scenes || []);
+      const suggested = {};
+      (check.pairs || []).forEach((x) => { suggested[x.scene_id] = x.stashdb_id; });
+      const rows = g.scene_list.map((sc) => {
+        const select = el('select', { className: 'srw-filter-preset-select' }, [
+          el('option', { value: '', textContent: 'keep as it is' }),
+          ...known.map((k) => el('option', { value: `s:${k.id}`, textContent: `Scene ${k.k}: ${k.title} (${Math.round(k.minutes)} min)` })),
+          el('option', { value: 'm', textContent: 'my own name…' }),
+        ]);
+        const input = el('input', { type: 'text', className: 'srw-search-input', value: derived[sc.id] || sc.title || '', hidden: true });
+        const sync = () => { input.hidden = select.value !== 'm'; };
+        select.addEventListener('change', sync);
+        if (!sc.title && !sc.has_id) select.value = suggested[sc.id] ? `s:${suggested[sc.id]}` : (known.length ? '' : 'm');
+        sync();
+        return { sc, select, input, node: el('div', { className: 'srw-manual-search-result srw-group-scene' }, [
+          el('a', { className: 'srw-vr-thumb-link', href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab) to watch it' },
+            [el('img', { className: 'srw-vr-thumb', src: `/scene/${sc.id}/screenshot`, loading: 'lazy', alt: '' })]),
+          el('div', {}, [
+            el('a', { className: 'srw-release-title', href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: sc.title || '(no title)' }),
+            el('div', { className: 'srw-hint', textContent: `${sc.file} — ${Math.round(sc.minutes)} min${sc.has_id ? ' — has a provider id' : ''}${suggested[sc.id] ? ' — length fits a known scene' : ''}` }),
+          ]),
+          select, input]) };
+      });
+      const note = check.error ? `StashDB check failed: ${check.error} -- you can still name the scenes.`
+        : (known.length ? `${known.length} known StashDB scene(s) of this movie. ${check.message}` : `${check.message} Name the scenes yourself.`);
+      holder.replaceChildren(
+        el('p', { className: 'srw-hint', textContent: note }),
+        el('p', { className: 'srw-hint', textContent: 'Picking a StashDB scene applies its metadata to the local scene like an import (title, date, studio, performers, StashDB id) and its "Scene k" becomes the Scene Number in the group; '
+          + '“my own name” only sets the title. A backup of the scenes is written first; Undo restores them.' }),
+        ...rows.map((r) => r.node),
+        el('div', { className: 'srw-toolbar' }, [
+          el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Apply',
+            onClick: (e) => {
+              const items = rows.map((r) => {
+                if (r.select.value.startsWith('s:')) { // a known StashDB scene: its "Scene k" is the Scene Number in the group (v0.127.2)
+                  const k = known.find((x) => `s:${x.id}` === r.select.value);
+                  return { scene_id: r.sc.id, stashdb_id: r.select.value.slice(2), ...(k && Number.isFinite(Number(k.k)) ? { scene_index: Number(k.k) } : {}) };
+                }
+                if (r.select.value === 'm' && r.input.value.trim()) return { scene_id: r.sc.id, title: r.input.value.trim() };
+                return null;
+              }).filter(Boolean);
+              if (!items.length) { notify('Scenes', 'Nothing chosen.', 'info'); return; }
+              confirmInline(e.currentTarget, `Apply ${items.length} change${items.length === 1 ? '' : 's'} to the scenes in Stash? A backup is written first.`, async () => {
+                const done = await window.SRW.runOp('films_group_assign', { group_id: g.id, items });
+                if (done.error) { notify('Scenes', done.error, 'error'); return; }
+                if (done.errors && done.errors.length) notify('Scenes', `${done.errors.length} failed: ${done.errors.map((x) => `scene ${x.scene_id}: ${x.error}`).join('; ')}`, 'error');
+                if (done.applied.length) window.SRW.dismissedNotice(`${done.applied.length} scene(s) assigned`, `Backup: ${done.backup}`,
+                  () => window.SRW.runOp('films_group_assign_undo', { applied: done.applied }), () => onApplied());
+                await onApplied();
+              });
+            } }),
+          el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => onClose() })]),
+      );
+    }
+    open();
+    return holder;
+  }
+
   // Queue > Wanted lists only what still waits: a candidate to decide is under Review, a search that found nothing under Stuck (v0.280.0)
   const inReviewOrStuck = (f) => Boolean(f.review_candidate) || ['no_match', 'rejected', 'error'].includes(f.last_search_result);
 
@@ -493,117 +567,22 @@
     const latePane = el('div', { hidden: true }, [lateList.node]);
     // ---------- existing Stash groups with more than 3 files (v0.112.0) ----------
     let groups = null; // null = not loaded yet (loaded when the tab is opened)
-    const checkCache = {}; // group id -> the StashDB check (one request per group and page load)
     const groupsPane = el('div', { hidden: true });
     const groupsStatus = el('p', { className: 'srw-hint', textContent: 'Loading…' });
+    // One row per movie (v0.334.0): cover, title, facts and one button; the parts and the tools are in its window.
     function buildGroupRow(g) {
-      let li = null;
-      const closePanels = () => li.querySelectorAll('.srw-group-panel').forEach((n) => n.remove());
-      const checkBtn = window.SRW.iconButton('button', ['faMagnifyingGlass', 'faList'], 'Check StashDB scenes', { className: 'srw-btn',
-        title: 'Is this movie on StashDB as scenes? One StashDB request; nothing is changed',
-        onClick: async () => {
-          closePanels();
-          const res = await window.SRW.runOp('films_group_check', { group_id: g.id });
-          if (res.error) { notify('StashDB check', res.error, 'error'); return; }
-          const lines = (res.scenes || []).map((x) => el('div', { className: 'srw-manual-search-result' }, [
-            el('span', { className: 'srw-release-title', textContent: `Scene ${x.k}` }), el('span', { textContent: x.title }),
-            el('span', { className: 'srw-review-candidate-meta', textContent: [x.studio, x.date, x.minutes ? `${Math.round(x.minutes)} min` : null].filter(Boolean).join(' — ') })]));
-          const pairs = (res.pairs || []).map((x) => el('div', { className: 'srw-hint',
-            textContent: `${x.file} (${x.local_minutes} min) looks like StashDB "${x.stashdb_title}" (${x.stashdb_minutes} min)` }));
-          const panel = el('div', { className: 'srw-manual-search-panel srw-group-panel' }, [
-            el('p', { className: res.offer ? 'srw-search-status' : 'srw-hint', textContent: res.message }), ...lines,
-            pairs.length ? el('p', { className: 'srw-hint', textContent: 'Possible matches by length (display only, nothing is linked):' }) : null, ...pairs,
-            el('div', {}, [el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => panel.remove() })])]);
-          li.appendChild(panel);
-        } });
-      // Assign the scenes by hand (v0.114.0): per local scene look at it (thumbnail + link to Stash), then pick one of the film's known StashDB
-      // scenes, or -- if none is known -- give it a name yourself. The one StashDB request is made when the panel opens (cached per page).
-      const scenesBtn = window.SRW.iconButton('button', 'faList', 'Scenes…', { className: 'srw-btn srw-btn-primary',
-        title: 'Look at each scene and assign it to a known StashDB scene of this movie, or name it yourself',
-        onClick: async () => {
-          closePanels();
-          const loading = el('div', { className: 'srw-manual-search-panel srw-group-panel', 'data-kind': 'assign' }, [
-            el('p', { className: 'srw-hint', textContent: 'Looking the movie up on StashDB (one request)…' })]);
-          const holder = el('div', {}, [loading]);
-          const modal = window.SRW.openModal(`Scenes: ${g.name}`, holder, { size: 'modal-xl srw-modal-wide' });
-          let check = checkCache[g.id];
-          if (!check) {
-            check = await window.SRW.runOp('films_group_check', { group_id: g.id });
-            if (!check.error) checkCache[g.id] = check;
-          }
-          const preview = await window.SRW.runOp('films_group_name_preview', { group_id: g.id });
-          const derived = {};
-          ((preview && preview.items) || []).forEach((x) => { derived[x.scene_id] = x.title; });
-          loading.remove();
-          const known = check.error ? [] : (check.scenes || []);
-          const suggested = {};
-          (check.pairs || []).forEach((x) => { suggested[x.scene_id] = x.stashdb_id; });
-          const rows = g.scene_list.map((sc) => {
-            const select = el('select', { className: 'srw-filter-preset-select' }, [
-              el('option', { value: '', textContent: 'keep as it is' }),
-              ...known.map((k) => el('option', { value: `s:${k.id}`, textContent: `Scene ${k.k}: ${k.title} (${Math.round(k.minutes)} min)` })),
-              el('option', { value: 'm', textContent: 'my own name…' }),
-            ]);
-            const input = el('input', { type: 'text', className: 'srw-search-input', value: derived[sc.id] || sc.title || '', hidden: true });
-            const sync = () => { input.hidden = select.value !== 'm'; };
-            select.addEventListener('change', sync);
-            if (!sc.title && !sc.has_id) select.value = suggested[sc.id] ? `s:${suggested[sc.id]}` : (known.length ? '' : 'm');
-            sync();
-            return { sc, select, input, node: el('div', { className: 'srw-manual-search-result srw-group-scene' }, [
-              el('a', { className: 'srw-vr-thumb-link', href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer', title: 'Open the scene in Stash (new tab) to watch it' },
-                [el('img', { className: 'srw-vr-thumb', src: `/scene/${sc.id}/screenshot`, loading: 'lazy', alt: '' })]),
-              el('div', {}, [
-                el('a', { className: 'srw-release-title', href: `/scenes/${sc.id}`, target: '_blank', rel: 'noopener noreferrer',
-                  textContent: sc.title || '(no title)' }),
-                el('div', { className: 'srw-hint', textContent: `${sc.file} — ${Math.round(sc.minutes)} min${sc.has_id ? ' — has a provider id' : ''}${suggested[sc.id] ? ' — length fits a known scene' : ''}` }),
-              ]),
-              select, input]) };
-          });
-          const note = check.error ? `StashDB check failed: ${check.error} -- you can still name the scenes.`
-            : (known.length ? `${known.length} known StashDB scene(s) of this movie. ${check.message}` : `${check.message} Name the scenes yourself.`);
-          const panel = el('div', { className: 'srw-manual-search-panel srw-group-panel', 'data-kind': 'assign' }, [
-            el('p', { className: 'srw-hint', textContent: note }),
-            el('p', { className: 'srw-hint', textContent: 'Picking a StashDB scene applies its metadata to the local scene like an import (title, date, studio, performers, StashDB id) and its "Scene k" becomes the Scene Number in the group; '
-              + '“my own name” only sets the title. A backup of the scenes is written first; Undo restores them.' }),
-            ...rows.map((r) => r.node),
-            el('div', {}, [
-              el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Apply',
-                onClick: (e) => {
-                  const items = rows.map((r) => {
-                    if (r.select.value.startsWith('s:')) { // a known StashDB scene: its "Scene k" is the Scene Number in the group (v0.127.2)
-                      const k = known.find((x) => `s:${x.id}` === r.select.value);
-                      return { scene_id: r.sc.id, stashdb_id: r.select.value.slice(2), ...(k && Number.isFinite(Number(k.k)) ? { scene_index: Number(k.k) } : {}) };
-                    }
-                    if (r.select.value === 'm' && r.input.value.trim()) return { scene_id: r.sc.id, title: r.input.value.trim() };
-                    return null;
-                  }).filter(Boolean);
-                  if (!items.length) { notify('Scenes', 'Nothing chosen.', 'info'); return; }
-                  confirmInline(e.currentTarget, `Apply ${items.length} change${items.length === 1 ? '' : 's'} to the scenes in Stash? A backup is written first.`, async () => {
-                    const done = await window.SRW.runOp('films_group_assign', { group_id: g.id, items });
-                    if (done.error) { notify('Scenes', done.error, 'error'); return; }
-                    if (done.errors && done.errors.length) notify('Scenes', `${done.errors.length} failed: ${done.errors.map((x) => `scene ${x.scene_id}: ${x.error}`).join('; ')}`, 'error');
-                    modal.close();
-                    if (done.applied.length) window.SRW.dismissedNotice(`${done.applied.length} scene(s) assigned`, `Backup: ${done.backup}`,
-                      () => window.SRW.runOp('films_group_assign_undo', { applied: done.applied }), () => loadGroups());
-                    await loadGroups();
-                  });
-                } }),
-              el('button', { className: 'srw-btn', textContent: 'Close', onClick: () => modal.close() })]),
-          ]);
-          holder.appendChild(panel);
-        } });
-      li = el('li', { className: 'srw-release-item srw-film-row' }, [
+      const open = () => window.SRW_GroupPanel.openGroupWindow(g, { onChange: () => loadGroups() });
+      return el('li', { className: 'srw-release-item srw-film-row' }, [
+        window.SRW_GroupPanel.filmPicture({ group: g, sceneId: (g.scene_list[0] || {}).id, onClick: open }),
         el('div', { className: 'srw-row-info' }, [
-          el('div', {}, [el('span', { className: 'srw-release-title', textContent: g.name }),
+          el('div', {}, [el('a', { className: 'srw-release-title', href: `/groups/${g.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: g.name }),
             g.untitled ? el('span', { className: 'srw-film-class srw-film-class-unsure', textContent: `${g.untitled} untitled` }) : null,
             g.with_provider_id ? el('span', { className: 'srw-film-class srw-film-class-sure', textContent: `${g.with_provider_id} with provider id` }) : null]),
           el('div', { className: 'srw-hint', textContent: [g.studio, g.date, `${g.files} files in ${g.scenes} scenes`,
             `${Math.round(g.file_minutes)} min${g.group_minutes ? ` (group says ${Math.round(g.group_minutes)})` : ''}`].filter(Boolean).join(' — ') }),
-          el('div', { className: 'srw-hint', textContent: g.scene_list.map((x) => `${x.title || '(no title)'} · ${x.file}`).slice(0, 8).join('  |  ') }),
         ]),
-        rowActions([scenesBtn, checkBtn]),
+        rowActions([window.SRW_GroupPanel.toolsButton('Group tools', open)]),
       ]);
-      return li;
     }
     const groupsView = window.SRW.buildFilteredPagedList({
       filters: ['search'], perPage: 40, showFilterBarFrom: 15, emptyText: 'No group with more than 3 files.',
@@ -611,7 +590,7 @@
       renderItems: (items) => el('ul', { className: 'srw-release-list' }, items.map(buildGroupRow)),
     });
     groupsPane.append(el('p', { className: 'srw-hint', textContent: 'Groups already in Stash with MORE THAN 3 files -- normally a movie that is split into scenes. '
-      + 'Check whether StashDB has the movie as scenes, or give scenes without a title a name derived from their file name.' }), groupsStatus, groupsView.node);
+      + '"Group tools" opens the parts of a movie: check whether StashDB has it as scenes, assign or name the parts, complete the data of the group.' }), groupsStatus, groupsView.node);
     async function loadGroups() {
       const res = await window.SRW.runOp('films_groups');
       if (res.error) { groupsStatus.textContent = `error: ${res.error}`; return; }
@@ -1183,5 +1162,5 @@
     return root;
   }
 
-  window.SRW_Films = { buildPane, buildStudioCatalog, buildTpdbSearch, buildSeedTools, buildWhisparrSyncTools, buildWhisparrFileTools, buildWhisparrHistoryTools };
+  window.SRW_Films = { buildPane, buildStudioCatalog, buildTpdbSearch, buildSceneAssign, buildSeedTools, buildWhisparrSyncTools, buildWhisparrFileTools, buildWhisparrHistoryTools };
 })();

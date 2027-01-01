@@ -805,8 +805,17 @@ def import_finish(body: dict):
 
 @router.get("/movies/no-group")
 def movies_no_group(refresh: bool = False):
-    folders, at = kept_lists.get(_db, "movies_no_group2", lambda: _movies().videos_without_group(), refresh)
-    return {"folders": folders, "kept_at": at}
+    folders, at = kept_lists.get(_db, "movies_no_group3", lambda: _movies().videos_without_group(), refresh)
+    listed, dismissed = group_compare.split_dismissed(_db, folders)
+    return {"folders": listed, "dismissed": dismissed, "kept_at": at}
+
+
+@router.post("/movies/no-group/dismiss")
+def movies_no_group_dismiss(body: dict):
+    """"Dismiss" (no film) for one or many entries of "Videos without a group"; undo=true takes it back."""
+    changed = group_compare.dismiss_folders(_db, [str(k) for k in (body.get("keys") or [])][:BULK_FINDINGS_MAX], bool(body.get("undo")))
+    _slow_counts["at"] = 0.0  # the badge of the side menu counts again
+    return {"ok": True, "changed": len(changed), "previous": [{"key": k} for k in changed]}
 
 
 @router.post("/movies/create-group")
@@ -907,8 +916,9 @@ def movies_compare_groups(refresh: bool = False):
     """Film folders without a group next to the empty groups they may belong to (suggestions only, group_compare.py). The two lists it is made
     from are the kept ones of Movies & groups (v0.241.7); the pairing itself is quick and always uses the current "Not this" choices."""
     m = _movies()
-    folders, at1 = kept_lists.get(_db, "movies_no_group2", lambda: m.videos_without_group(), refresh)
-    groups, at2 = kept_lists.get(_db, "movies_groups_empty", lambda: m.groups_without_files(), refresh)
+    folders, at1 = kept_lists.get(_db, "movies_no_group3", lambda: m.videos_without_group(), refresh)
+    groups, at2 = kept_lists.get(_db, "movies_groups_empty2", lambda: m.groups_without_files(), refresh)
+    folders = group_compare.split_dismissed(_db, folders)[0]
     return {**group_compare.build(_db, folders, groups), "kept_at": min(at1, at2)}
 
 
@@ -984,7 +994,7 @@ def slow_counts():
         ("unidentified", lambda: sum(1 for s in compare_router._compare().unidentified_list()["scenes"] if not s.get("has"))),
         # Movies & groups: the videos in the movie folders that are in no group yet (v0.241.8), from the kept list of that page. (Compare groups is
         # a tab of that page since v0.242.0; its number is in the tab.)
-        ("movies", lambda: len(kept_lists.get(_db, "movies_no_group2", lambda: _movies().videos_without_group())[0])),
+        ("movies", lambda: len(group_compare.split_dismissed(_db, kept_lists.get(_db, "movies_no_group3", lambda: _movies().videos_without_group())[0])[0])),
         # Not organized (v0.248.0; since v0.299.0 without the untitled scenes that have no id -- those are on Unidentified scenes only)
         ("untitled", lambda: len(kept_lists.get(_db, scene_compare.UNORGANIZED_LIST, lambda: compare_router._compare().unorganized_list()["scenes"])[0])),
     ):
@@ -999,7 +1009,7 @@ def slow_counts():
 @router.get("/movies/group-namesakes")
 def movies_group_namesakes(refresh: bool = False):
     """Empty groups that have a namesake with files (kept like the other lists of the Movies pages)."""
-    rows, at = kept_lists.get(_db, "movies_group_namesakes", lambda: _movies().group_namesakes(), refresh)
+    rows, at = kept_lists.get(_db, "movies_group_namesakes2", lambda: _movies().group_namesakes(), refresh)
     # What the user dismissed ("not the same film") is left out when the answer is given, so the kept list needs no change for it.
     ignored = group_compare.ignored_pairs(_db)
     shown, hidden = [], 0
@@ -1031,14 +1041,14 @@ def movies_group_delete(group_id: str):
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"Stash refused: {e}")
-    kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS, "movies_group_namesakes")
+    kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS, "movies_group_namesakes2")
     history.event("info", "movies", f"Empty group \"{result['name']}\" deleted from Stash (a namesake with files exists)", details={"group": group_id})
     return result
 
 
 @router.get("/movies/groups-empty")
 def movies_groups_empty(refresh: bool = False):
-    groups, at = kept_lists.get(_db, "movies_groups_empty", lambda: _movies().groups_without_files(), refresh)
+    groups, at = kept_lists.get(_db, "movies_groups_empty2", lambda: _movies().groups_without_files(), refresh)
     return {"groups": groups, "kept_at": at}
 
 

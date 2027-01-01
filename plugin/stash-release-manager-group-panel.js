@@ -34,7 +34,61 @@
     }, 400);
   }).observe(document.body, { childList: true, subtree: true });
 
-  function buildMoviePanel(groupId) {
+  // ---------- one look for every movie list (v0.334.0): picture, one button, a window with the parts and the tools ----------
+  // The picture of a movie row: the group's own cover, else a picture of the first part.
+  function filmPicture({ group = null, sceneId = null, onClick = null }) {
+    const { el } = window.SRW;
+    const src = group && group.cover ? `/group/${group.id}/frontimage` : (sceneId ? `/scene/${sceneId}/screenshot` : null);
+    const pic = src ? el('img', { src, alt: '', loading: 'lazy' }) : (window.SRW.icon('faFilm') || document.createTextNode('🎬'));
+    return el(onClick ? 'button' : 'span', { className: 'srw-film-pic', ...(onClick ? { type: 'button', title: 'Show the parts and the tools', onClick } : {}) }, [pic]);
+  }
+  const toolsButton = (label, onClick) => window.SRW.iconButton('button', ['faFilm', 'faScrewdriverWrench'], label, { className: 'srw-btn srw-btn-primary',
+    title: `${label}: show the parts and everything that can be done with this movie`, onClick });
+
+  // One part of a movie: picture, name, file, length, play. `box` = a tick box in front.
+  function partRow({ id, title, file, minutes }, box = null) {
+    const { el } = window.SRW;
+    return el('div', { className: 'srw-film-part' }, [
+      box,
+      id ? el('img', { className: 'srw-film-part-pic', src: `/scene/${id}/screenshot`, loading: 'lazy', alt: '' }) : null,
+      el('div', { className: 'srw-row-info' }, [el('div', { textContent: title || file || '(no title)' }),
+        el('div', { className: 'srw-hint', textContent: [title ? file : null, `${Math.round(minutes || 0)} min`].filter(Boolean).join(' — ') })]),
+      id ? window.SRW.buildStashLink('scene', id, 'Play in Stash') : null,
+    ].filter(Boolean));
+  }
+
+  // The tools of a group that exists, for a window: its parts, this movie, its series.
+  function buildGroupWorkshop(groupId, { onChange = () => {} } = {}) {
+    const movie = buildMoviePanel(groupId, { inWindow: true, onChange });
+    movie.open = true;
+    return window.SRW.el('div', { className: 'srw-group-workshop' }, [movie, buildSeriesPanel(groupId)]);
+  }
+
+  // `g`: {id, name, cover, date}. onChange runs when the window is closed and something was changed in it.
+  function openGroupWindow(g, { onChange = () => {} } = {}) {
+    let changed = false;
+    const { el } = window.SRW;
+    window.SRW.openModal(g.name, el('div', {}, [
+      el('div', { className: 'srw-film-head' }, [filmPicture({ group: g, sceneId: ((g.scene_list || [])[0] || {}).id }),
+        window.SRW.buildStashLink('group', g.id)]),
+      buildGroupWorkshop(g.id, { onChange: () => { changed = true; } }),
+    ]), { size: 'modal-xl', onClose: () => { if (changed) onChange(); } });
+  }
+
+  // ThePornDB data for a group that has its files (v0.334.0). Not "Link ThePornDB movie": that puts the movie on the wishlist, it would be downloaded again.
+  function buildCompleteFromTpdb(info, onDone) {
+    const { el, notify, confirmInline } = window.SRW;
+    return window.SRW_Maintenance.buildMovieSearch({ initial: info.name, minutes: info.file_minutes, action: (c) => window.SRW.iconButton('button', 'faLink', 'Link this movie', {
+      className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Link this movie: its page is added to the links of the group, its data fills what is empty',
+      onClick: (e) => confirmInline(e.currentTarget, `Fill the empty fields of "${info.name}" (date, length, director, synopsis, studio) from "${c.title}" and add the link? What is set stays.`, async () => {
+        const r = await window.SRW.runOp('movies_link_tpdb', { group_id: info.id, tpdb_id: c.id });
+        if (r.error) { notify('ThePornDB data', r.error, 'error'); return; }
+        notify('ThePornDB data', `"${r.name}": link added${r.filled.length ? `, filled: ${r.filled.join(', ')}` : ', nothing was empty'}.`, 'success');
+        await onDone();
+      }) }) });
+  }
+
+  function buildMoviePanel(groupId, { inWindow = false, onChange = () => {} } = {}) {
     const { el, notify, confirmInline } = window.SRW;
     const root = el('details', { className: 'srw-settings-section srw-panel', id: 'srw-group-movie' }, [el('summary', { textContent: 'This movie' })]);
     const body = el('div');
@@ -42,8 +96,11 @@
     let info = null;
     let movie = null;
 
+    let loaded = false;
     async function load() {
+      if (loaded) onChange(); // read again = something was done
       const res = await window.SRW.runOp('films_group_info', { group_id: groupId });
+      loaded = true;
       if (res.error) { body.textContent = `Error: ${res.error}`; return; }
       info = res.group;
       movie = res.movie;
@@ -81,7 +138,9 @@
         movie && movie.tpdb_url ? el('p', { className: 'srw-hint' }, ['ThePornDB movie: ',
           el('a', { href: movie.tpdb_url, target: '_blank', rel: 'noopener noreferrer', textContent: `${movie.title}${movie.year ? ` (${movie.year})` : ''} ↗` })]) : null,
       ].filter(Boolean));
+      if (inWindow) body.append(...(info.scene_list || []).map((sc) => partRow(sc)));
       const actions = el('div', { className: 'srw-toolbar' });
+      const hasFiles = info.files > 0;
 
       // 1) StashDB scenes
       actions.appendChild(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faList'], 'Check StashDB scenes', { className: 'srw-btn srw-btn-primary',
@@ -114,10 +173,22 @@
           ].filter(Boolean));
         } }));
 
-      // 2) the whole movie as ONE file
-      if (!movie || ['wanted', 'suggested', 'import_failed'].includes(movie.status)) {
-        actions.appendChild(el('button', { className: 'srw-btn', textContent: 'Search as one file',
-          title: 'Search the indexers for the whole movie as a single download; when imported it joins this group',
+      if ((info.scene_list || []).length) {
+        actions.appendChild(window.SRW.iconButton('button', ['faList', 'faTag'], 'Assign scenes', { className: 'srw-btn',
+          title: 'Assign scenes: say which StashDB scene each part is, or name it yourself (one StashDB request)',
+          onClick: () => panelSlot.replaceChildren(window.SRW_Films.buildSceneAssign(info, { onApplied: () => load(), onClose: () => panelSlot.replaceChildren() })) }));
+      }
+      if (hasFiles && !(movie && movie.tpdb_id)) {
+        actions.appendChild(window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete via ThePornDB', { className: 'srw-btn',
+          title: 'Complete via ThePornDB: find the movie there; its page is added to the links, its data fills what is empty. Nothing goes on the wishlist',
+          onClick: () => panelSlot.replaceChildren(buildCompleteFromTpdb({ ...info, id: groupId }, () => load())) }));
+      }
+
+      // 2) the whole movie as ONE file (in the window only for a group without files: it puts the movie on the wishlist)
+      const mayWant = !(inWindow && hasFiles);
+      if (mayWant && (!movie || ['wanted', 'suggested', 'import_failed'].includes(movie.status))) {
+        actions.appendChild(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faFilm'], 'Search as one file', { className: 'srw-btn',
+          title: 'Search as one file: puts the movie on the wishlist; search the indexers for the whole movie as a single download; when imported it joins this group',
           onClick: async () => {
             const row = await ensureMovie();
             if (!row) return;
@@ -136,9 +207,9 @@
       }
 
       // 3) the ThePornDB movie
-      if (!movie || ['wanted', 'suggested', 'import_failed'].includes(movie.status)) {
-        actions.appendChild(el('button', { className: 'srw-btn', textContent: movie && movie.tpdb_id ? 'Change ThePornDB movie…' : 'Link ThePornDB movie…',
-          title: 'Pick the ThePornDB movie this group is: title, studio, length and cover come from it when the movie is imported',
+      if (mayWant && (!movie || ['wanted', 'suggested', 'import_failed'].includes(movie.status))) {
+        actions.appendChild(window.SRW.iconButton('button', ['faFilm', 'faLink'], movie && movie.tpdb_id ? 'Change ThePornDB movie' : 'Link ThePornDB movie', { className: 'srw-btn',
+          title: 'Link ThePornDB movie: puts the movie on the wishlist; pick the ThePornDB movie this group is: title, studio, length and cover come from it when the movie is imported',
           onClick: async () => {
             const row = await ensureMovie();
             if (!row) return;
@@ -158,13 +229,13 @@
       }
       // 4) the ThePornDB data on THIS group (v0.123.0)
       if (movie && movie.tpdb_id) {
-        actions.appendChild(el('button', { className: 'srw-btn', textContent: 'Apply ThePornDB data to this group…',
-          title: 'Compare this group with the linked ThePornDB movie and copy the fields you tick (a backup is written first, Undo is offered)',
+        actions.appendChild(window.SRW.iconButton('button', ['faFilm', 'faFileImport'], 'Apply ThePornDB data', { className: 'srw-btn',
+          title: 'Apply ThePornDB data: compare this group with the linked ThePornDB movie and copy the fields you tick (a backup is written first, Undo is offered)',
           onClick: () => openMetaPanel(panelSlot) }));
       }
       // 5) scene names + order from our scrapers: AdultDVDEmpire (titles, lengths) and IAFD (performers per scene, bonus scenes) (v0.124.0/v0.127.0)
-      actions.appendChild(el('button', { className: 'srw-btn', textContent: 'Scene names & order…',
-        title: 'Reads the scene list of this movie from AdultDVDEmpire or IAFD (one request to that site) and lets you name this group\'s scenes and put them in order',
+      actions.appendChild(window.SRW.iconButton('button', 'faListOl', 'Scene names & order', { className: 'srw-btn',
+        title: 'Scene names & order: reads the scene list of this movie from AdultDVDEmpire or IAFD (one request to that site) and lets you name this group\'s scenes and put them in order',
         onClick: () => openNamesPanel(panelSlot, '') }));
       body.append(actions, checkSlot, panelSlot);
     }
@@ -384,5 +455,5 @@
     }
   }
 
-  window.SRW_GroupPanel = { inject, clear };
+  window.SRW_GroupPanel = { inject, clear, filmPicture, toolsButton, partRow, buildGroupWorkshop, openGroupWindow };
 })();

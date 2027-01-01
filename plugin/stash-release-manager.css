@@ -2698,8 +2698,21 @@ button.srw-tree-toggle { cursor: pointer; }
 
 /* The videos of a movie folder without a group, and what can be done with them (v0.312.0) */
 .srw-group-tools { flex-basis: 100%; width: 100%; }
-.srw-group-video { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.15rem 0; }
-.srw-group-video label { margin: 0; overflow-wrap: anywhere; }
+/* Movie lists (v0.334.0): one box for a cover (upright) or a picture of the first part (wide); the parts in the window */
+.srw-film-pic { flex: 0 0 auto; width: 150px; height: 100px; padding: 0; border: 0; border-radius: 3px; background: rgba(0, 0, 0, 0.25); color: inherit;
+  display: inline-flex; align-items: center; justify-content: center; overflow: hidden; }
+button.srw-film-pic { cursor: pointer; }
+.srw-film-pic img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.srw-manual-search-result .srw-film-pic { width: 60px; height: 80px; }
+.srw-film-row .srw-film-class:first-of-type { margin-left: 0.5rem; }
+.srw-film-head { display: flex; align-items: flex-start; gap: 0.8rem; margin-bottom: 0.6rem; }
+.srw-film-head .srw-film-pic { width: 210px; height: 140px; }
+.srw-film-head .srw-input { width: 100%; }
+.srw-film-head .srw-row-info { flex: 1 1 0; min-width: 0; }
+.srw-film-part { display: flex; align-items: center; gap: 0.7rem; padding: 0.3rem 0; border-top: 1px solid rgba(128, 128, 128, 0.25); }
+.srw-film-part .srw-row-info { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.srw-film-part-pic { width: 120px; height: 68px; object-fit: contain; background: #000; border-radius: 3px; flex: 0 0 auto; }
+@media (max-width: 700px) { .srw-film-pic { width: 90px; height: 90px; } .srw-film-head .srw-film-pic { width: 110px; height: 110px; } .srw-film-part-pic { width: 84px; height: 48px; } }
 
 /* Import failed (Queue > Failed) comparison dialog: always two columns side by side -- the two videos on the first row, the two scenes under
    them -- also on a portrait screen (the plain grid collapses to one column under 1100 px); only a phone-sized width stacks them. The players

@@ -6,6 +6,14 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.334.0
+
+- Movies & groups and Multi-file groups: one row per movie with a picture (the cover of the group, else a frame of the first part), title, year, number of videos and length. One button opens a window with the parts (picture, length, Play) and every tool.
+- Videos without a group: the window can find the movie on ThePornDB (covers, length compared) and create the group with its data. Once a group is made, the same window goes on with the tools of the group: check StashDB scenes, assign or name the parts, order, complete via ThePornDB, the series.
+- Videos without a group: "Dismiss" for what is no film, also for a selection, with Undo and a "Dismissed" tab. Dismissed entries are not counted and not suggested in Compare groups.
+- "Complete via ThePornDB" for a group that has its files adds the link and fills empty fields without putting the movie on the wishlist.
+- Rebuild the sidecar and reload the plugin.
+
 ## 0.333.0
 
 - VR: 2D / mono files: the check also covers scenes without the VR tag when most scenes of their studio are VR. One that StashDB does not call VR either is an ordinary 2D scene: it is no longer listed and no longer goes to Upgrade wanted, also when it was confirmed as 2D before. What is not known (no StashDB id, other provider) stays listed.

@@ -36,11 +36,17 @@ query { findPerformers(filter: {per_page: -1}, performer_filter: {scene_count: {
   performers { id name disambiguation favorite image_path scene_count tags { id name } } } }
 """
 _ALL_GROUPS_QUERY = """
-query { findGroups(filter: {per_page: -1}) { groups { id name date scene_count } } }
+query { findGroups(filter: {per_page: -1}) { groups { id name date scene_count front_image_path } } }
 """
 _GROUPS_QUERY = """
-query { findGroups(filter: {per_page: -1}) { groups { id name date scene_count scenes { id files { id } } } } }
+query { findGroups(filter: {per_page: -1}) { groups { id name date scene_count front_image_path scenes { id files { id } } } } }
 """
+
+
+def has_cover(group):
+    """Does the group have a front cover of its own? (Stash answers with a stand-in picture otherwise: "...frontimage?default=true")"""
+    path = group.get("front_image_path") or ""
+    return bool(path) and "default=true" not in path
 
 
 def _local_path(url):
@@ -84,7 +90,8 @@ class Movies:
             n = min(len(name), len(words))
             if n and name[:n] == words[:n] and len("".join(name[:n])) >= 4:
                 rank = (name == words, n, bool(year) and (g.get("date") or "")[:4] == year)
-                hits.append((rank, {"id": g["id"], "name": g["name"], "date": g.get("date"), "scenes": g.get("scene_count")}))
+                hits.append((rank, {"id": g["id"], "name": g["name"], "date": g.get("date"), "scenes": g.get("scene_count"),
+                                     "cover": has_cover(g)}))
         hits.sort(key=lambda h: h[0], reverse=True)
         return [g for _rank, g in hits[:5]]
 
@@ -128,7 +135,7 @@ class Movies:
             if year:  # prefer a group of the same year when there are several
                 cands = sorted(cands, key=lambda g: (g.get("date") or "")[:4] != year)
             match = ({"id": cands[0]["id"], "name": cands[0]["name"], "date": cands[0].get("date"),
-                      "scenes": cands[0]["scene_count"]} if cands else None)
+                      "scenes": cands[0]["scene_count"], "cover": has_cover(cands[0])} if cands else None)
             rows.append({"folder": key[len(root):] if key.startswith(root) else key, "root": root.rstrip("/"),
                          "title": title, "year": year, "minutes": total, "videos": vids, "flags": flags,
                          "existing_group": match,
@@ -491,7 +498,7 @@ class Movies:
         empties, filled = [], []
         for g in self.stash._graphql(_GROUPS_QUERY, {})["findGroups"]["groups"]:
             files = sum(1 for s in g["scenes"] if s["files"])
-            row = {"id": g["id"], "name": g["name"], "date": g.get("date"), "scenes": len(g["scenes"]), "with_files": files}
+            row = {"id": g["id"], "name": g["name"], "date": g.get("date"), "scenes": len(g["scenes"]), "with_files": files, "cover": has_cover(g)}
             (filled if files else empties).append(row)
         out = []
         for e in empties:
@@ -526,7 +533,7 @@ class Movies:
             if with_files:
                 continue
             rows.append({"id": g["id"], "name": g["name"], "date": g.get("date"),
-                         "scenes": len(g["scenes"]),
+                         "scenes": len(g["scenes"]), "cover": has_cover(g),
                          "reason": "no scene at all" if not g["scenes"] else "its scenes have no file"})
         rows.sort(key=lambda r: r["name"].lower())
         return rows

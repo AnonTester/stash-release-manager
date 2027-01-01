@@ -6,11 +6,12 @@ import re
 import time
 
 import film_stashdb
+from library_movies import has_cover
 
 MIN_FILES = 4  # "more than three"
 
 _GROUPS_QUERY = """
-{ findGroups(filter: {per_page: -1}) { groups { id name date duration director synopsis urls scene_count studio { name }
+{ findGroups(filter: {per_page: -1}) { groups { id name date duration director synopsis urls scene_count front_image_path studio { name }
   scenes { id title stash_ids { endpoint stash_id } performers { name } files { path duration } } } } }
 """
 _QUALITY = re.compile(r"\b(?:web-?dl|web-?rip|dvd-?rip|hdtv|bluray|blu-ray|bdrip)\b[- ]*\d*p?|\b\d{3,4}p\b|\((?:19|20)\d{2}\)", re.I)
@@ -22,7 +23,7 @@ def _entry(g):
     return {
         "id": g["id"], "name": g["name"], "date": g.get("date"), "studio": (g.get("studio") or {}).get("name"),
         "urls": g.get("urls") or [], "director": g.get("director") or "", "synopsis": g.get("synopsis") or "",
-        "files": len(files), "scenes": len(g["scenes"]), "file_minutes": file_minutes,
+        "cover": has_cover(g), "files": len(files), "scenes": len(g["scenes"]), "file_minutes": file_minutes,
         "group_minutes": round(g["duration"] / 60, 1) if g.get("duration") else None,
         "untitled": sum(1 for s in g["scenes"] if not (s.get("title") or "").strip()),
         "with_provider_id": sum(1 for s in g["scenes"] if s.get("stash_ids")),
@@ -40,7 +41,7 @@ def list_groups(stash_client):
     return out
 
 
-_GROUP_QUERY = """query($id: ID!) { findGroup(id: $id) { id name date duration director synopsis urls studio { name }
+_GROUP_QUERY = """query($id: ID!) { findGroup(id: $id) { id name date duration director synopsis urls front_image_path studio { name }
   scenes { id title stash_ids { endpoint stash_id } performers { name } files { path duration } } } }"""
 
 
