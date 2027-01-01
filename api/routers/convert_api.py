@@ -30,7 +30,7 @@ def finish_row(row):
 
 
 def claim_job(worker, auto=False):
-    return convert.claim_next(_db, worker, _to_local, auto=auto)
+    return convert.claim_next(_db, worker, _to_local, auto=auto, stash_client=_get_stash_client())
 
 
 def resume():
@@ -57,7 +57,7 @@ def local_step():
     """One file, when Convert runs on this sidecar and no download waits for the encoder. False when there was nothing to do."""
     if target() != "nas" or _downloads_busy():
         return False
-    return convert.run_local(_db, _to_local, finish_row)
+    return convert.run_local(_db, _to_local, finish_row, stash_client=_get_stash_client())
 
 
 def _local_loop():
@@ -129,7 +129,7 @@ def convert_accept_sound(body: dict):
 @router.post("/check-length")
 def convert_check_length(body: dict):
     """Body {"id"}: a row that failed on the length -- measures the source and queues the file again when the converted file had all it holds."""
-    result = convert.check_length(_db, body.get("id") or 0, _to_local)
+    result = convert.check_length(_db, body.get("id") or 0, _to_local, stash_client=_get_stash_client())
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result

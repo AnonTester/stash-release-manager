@@ -7,7 +7,7 @@ import os
 import time
 from urllib.parse import quote
 import history
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 from pydantic import BaseModel
 
 import download_client_repo
@@ -860,10 +860,11 @@ def identify_file(provider: str, scene_stashdb_id: str):
 
 
 @router.post("/{provider}/{scene_stashdb_id}/place-file")
-def place_file(provider: str, scene_stashdb_id: str):
-    """"Use for the other scene" on an Import-failed row -- see file_importer.place_file_for_other_scene()."""
+def place_file(provider: str, scene_stashdb_id: str, body: dict = Body(default=None)):
+    """"Use for the other scene" on an Import-failed row -- see file_importer.place_file_for_other_scene(). `existing` ("keep_both" | "replace"):
+    what to do when the library has that scene already."""
     result = file_importer.place_file_for_other_scene(_db, _get_stash_client(), _get_stashdb_client(), provider, scene_stashdb_id,
-                                                      get_provider_client=_get_provider_client)
+                                                      get_provider_client=_get_provider_client, existing=(body or {}).get("existing"))
     if result.get("error"):
         raise HTTPException(400, result["error"])
     return result

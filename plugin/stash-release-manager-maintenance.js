@@ -980,7 +980,7 @@
       const found = el('div', { className: 'srw-unid-result' }, [el('span', { className: `srw-unid-state srw-${tone}`, textContent: stateText }),
         // the page of the id your scene carries: a row without matches had no way to the provider (v0.325.2)
         f.expected_stashdb_id ? el('span', { title: `Open the id your scene has at ${fpName(f.provider)} (new tab)` }, [' your id: ', window.SRW.providerBadge(provider, window.SRW.sceneUrl(provider, f.expected_stashdb_id)), ' ']) : null,
-        ...(f.candidates || []).map((c) => el('span', {}, [' ', el('a', { href: window.SRW.sceneUrl(provider, c.id), target: '_blank', rel: 'noopener noreferrer', textContent: `${c.title || c.id} ↗` })]))].filter(Boolean));
+        ...(f.candidates || []).map((c) => el('span', {}, [' ', el('a', { href: window.SRW.sceneUrl(provider, c.id), target: '_blank', rel: 'noopener noreferrer', textContent: c.title || c.id })]))].filter(Boolean));
       const dismissBtn = el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss' });
       dismissBtn.addEventListener('click', async () => {
         dismissBtn.disabled = true;
@@ -3716,7 +3716,7 @@
       renderItems: (page) => { pageRows = page; setTimeout(() => bulk.update(), 0); return el('ul', { className: 'srw-release-list' }, page.map((x) => {
         const rowStatus = el('span', { className: 'srw-key-status' });
         const r = results[x.id];
-        const sdbLink = (m) => el('a', { href: window.SRW.sceneUrl(m.provider || 'stashdb', m.id), target: '_blank', rel: 'noopener noreferrer', textContent: `${m.title || m.id} ↗` });
+        const sdbLink = (m) => el('a', { href: window.SRW.sceneUrl(m.provider || 'stashdb', m.id), target: '_blank', rel: 'noopener noreferrer', textContent: m.title || m.id });
         const busy = async (text, step) => {
           window.SRW.setBusy(rowStatus, ` ${text}…`);
           const error = await step(x);
@@ -4960,7 +4960,7 @@
         refreshBtn.disabled = false; status.textContent = '';
         if (r.error) { notify('Convert', r.error, 'error'); return; }
         if (r.skipped) { notify('Convert', r.reason, 'info'); return; }
-        notify('Convert', `${r.wanted} file(s) to convert (${r.reencode} to re-encode, ${r.remux} to repack); ${r.added} new, ${r.removed} gone.`, 'success');
+        notify('Convert', `${r.wanted} file(s) to convert (${r.reencode} to re-encode, ${r.remux} to repack); ${r.added} new, ${r.removed} gone${r.moved ? `, ${r.moved} found at a new place` : ""}.`, 'success');
         load();
       } });
     async function loadHistory(kind) {

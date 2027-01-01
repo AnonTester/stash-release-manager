@@ -266,6 +266,29 @@ def _apply_permissions(target_path, set_permissions, chmod_folder, chown_group):
 recycle_record_hook = None
 
 
+def _target_of_another_scene(stash_client, remote_target_path, stash_id):
+    """The Stash scene that holds the file at `remote_target_path` when that scene carries provider ids and none of them is `stash_id`: it is the
+    library file of ANOTHER scene (e.g. a download of a wrong video that was kept for the scene it really is, and stayed where it was imported),
+    not an earlier try for this one. None for anything else, and when Stash cannot be asked (v0.325.4)."""
+    try:
+        scene = stash_client.find_scene_by_path(remote_target_path)
+    except Exception:
+        logger.exception("could not ask Stash who holds %s", remote_target_path)
+        return None
+    ids = {str(i.get("stash_id")) for i in ((scene or {}).get("stash_ids") or []) if i.get("stash_id")}
+    return scene if scene and ids and str(stash_id) not in ids else None
+
+
+def _free_name_next_to(path):
+    """`path` with " (2)", " (3)" ... before the extension: the first name that is free."""
+    root, ext = os.path.splitext(path)
+    for n in range(2, 100):
+        candidate = f"{root} ({n}){ext}"
+        if not os.path.exists(candidate):
+            return candidate
+    raise RuntimeError(f"no free file name next to {path}")
+
+
 def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path, info=None):
     """Moves whatever's already at `target_path` into the recycle bin
     instead of letting `_move_file()` below silently overwrite/destroy
@@ -452,6 +475,17 @@ def _import_one(db, stash_client, stashdb_client, source_item, source_remote_roo
     relative_target = file_naming.render_path(scene_folder_format, scene_format, tokens, extension)
     target_path = os.path.join(local_media_mount.rstrip("/"), relative_target.lstrip("/"))
 
+    # v0.325.4: the name comes from this scene's own data, so every download for it aims at the same path. A file that sits there as the library
+    # file of another scene (kept from an earlier wrong download) is not ours to replace: the new file gets the next free name instead. Before, it
+    # went to the recycle bin and its scene was left with the new video.
+    if os.path.exists(target_path):
+        remote_existing = whisparr_root_folder_path.rstrip("/") + target_path[len(local_media_mount.rstrip("/")):]
+        holder = _target_of_another_scene(stash_client, remote_existing, stash_id)
+        if holder is not None:
+            free = _free_name_next_to(target_path)
+            history.scene("warning", "import", f"The file name {os.path.basename(target_path)!r} is the library file of the scene {holder.get('title') or holder.get('id')!r}"
+                          f" (Stash scene {holder.get('id')}): the new file is named {os.path.basename(free)!r} instead of replacing it", provider, stash_id)
+            target_path = free
     _recycle_existing_target(target_path, local_media_mount, recycle_bin_path)
     if reencoded is not None:  # marked BEFORE the move: the verification that follows must not compare fingerprints of a new encode
         release_repo.set_import_error_for_scene(db, provider, stash_id, "reencoded", reencoded["detail"])
@@ -1353,12 +1387,31 @@ def _remove_download_now(db, row):
     return True
 
 
-def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None, allow_name=False):
+def _download_of_other_rows(db, row):
+    """True when a row of ANOTHER scene (a release pack grabbed for several scenes) carries the same download job as `row`."""
+    job = (row.get("download_job_id") or "").lower()
+    if not job:
+        return False
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM release WHERE lower(download_job_id) = ? AND NOT (provider = ? AND scene_stashdb_id = ?) LIMIT 1",
+                        (job, row.get("provider"), row.get("scene_stashdb_id"))).fetchone():
+            return True
+        return bool(conn.execute("SELECT 1 FROM film_want WHERE lower(download_job_id) = ? LIMIT 1", (job,)).fetchone())
+
+
+# callable(provider, provider id, old Stash scene, new Stash scene, new file id) -> {"scene", "recycled", "missing"}: puts the new file in the place of the
+# library scene's own file (set by main.py, upgrades.replace_scene_file)
+replace_file_hook = None
+
+
+def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None, allow_name=False, existing=None):
     """"Use for the other scene" on an Import-failed row (v0.260.0): the file is not this scene but one on our wishlist (or one that is neither wanted nor in the library). The Stash scene made from the
     file is tagged with the OTHER scene's metadata, that wishlist scene counts as imported, the file is renamed and moved to the naming scheme
     (Organizer, fingerprint-verified), and this scene goes back on the wishlist with the wrong download blocklisted -- the file itself is kept.
-    Not for upgrade-list scenes or scenes that already have a file. `allow_name`: also a scene only the release NAME points to (v0.273.0, "Other video, keep
-    file": the user's own click decides). Returns {"ok", "scene", "title", "organized"} or {"error"}."""
+    Not for upgrade-list scenes. `allow_name`: also a scene only the release NAME points to (v0.273.0, "Other video, keep
+    file": the user's own click decides). `existing`: what to do when the library HAS that scene already (v0.325.4; without an answer nothing
+    happens, the user is asked): "keep_both" adds the file to that scene as a further file, "replace" puts it in the place of the scene's own file
+    (which goes to the recycle bin). Returns {"ok", "scene", "title", "organized"} or {"error"}."""
     with _finalize_lock:
         row = failed_import_row(db, stash_client, provider, stash_id)
         if row is None:
@@ -1379,18 +1432,42 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         provider_client = _provider_client(provider, stashdb_client, get_provider_client)
         endpoint = _provider_endpoint(provider, stash_client, provider_client)
         other_list = _list_of_scene(db, provider, other)
+        library_scene = None  # the library scene that already is `other` (a different one than the file's own)
         if other_list != "wishlist":
             # v0.260.18: a scene that is on no list and not in the library either (e.g. deleted by mistake) can take the file as well
             in_library = stash_client.stash_ids_in_library(endpoint or stash_client.stashdb_endpoint, [other])
-            if other_list == "upgrade" or (in_library.get(other) not in (None, scene["id"])):
-                return {"error": f"{found['title']!r} is not on your wishlist (any more)"}
-        try:
-            library_check.apply_fix(stash_client, scene["id"], other, create_missing_performers=True,
-                                    endpoint=endpoint, keep_other_endpoints=True)
-        except Exception as e:
-            logger.exception("place_file_for_other_scene: tagging scene %s failed", scene["id"])
-            return {"error": f"couldn't apply the metadata to the scene: {type(e).__name__}: {e}"}
-        own_ids.record(db, scene["id"], other, "used for the other scene")
+            if other_list == "upgrade":
+                return {"error": f"{found['title']!r} is on your upgrade list, not on the wishlist: the file is not placed automatically "
+                                 "(it would replace the file you have; decide it from the upgrade list)"}
+            if in_library.get(other) not in (None, scene["id"]):
+                library_scene = str(in_library[other])
+        replaced = None
+        if library_scene:
+            # v0.325.4: the library has that scene already, with a file of its own. The user decides what the new file is: a further file of that
+            # scene ("keep_both"), or the better one ("replace": the old file goes to the recycle bin). Not silently either.
+            if existing not in ("keep_both", "replace"):
+                return {"error": f"{found['title']!r} is in your library already: say what the file is -- a further file of it, a replacement for your file, or discard it"}
+            new_file_id = next((f.get("id") for f in scene.get("files") or [] if f.get("path") == path), None)
+            try:
+                if existing == "replace":
+                    if replace_file_hook is None or not new_file_id:
+                        return {"error": "replacing the file is not available here (the new file is not known to Stash by its path)"}
+                    replaced = replace_file_hook(provider, other, library_scene, scene["id"], new_file_id)
+                else:
+                    stash_client.merge_scene_into(scene["id"], library_scene)
+            except Exception as e:
+                logger.exception("place_file_for_other_scene: putting scene %s's file into library scene %s failed", scene["id"], library_scene)
+                return {"error": f"couldn't put the file into the library scene {found['title']!r}: {type(e).__name__}: {e}"}
+            target = library_scene
+        else:
+            try:
+                library_check.apply_fix(stash_client, scene["id"], other, create_missing_performers=True,
+                                        endpoint=endpoint, keep_other_endpoints=True)
+            except Exception as e:
+                logger.exception("place_file_for_other_scene: tagging scene %s failed", scene["id"])
+                return {"error": f"couldn't apply the metadata to the scene: {type(e).__name__}: {e}"}
+            own_ids.record(db, scene["id"], other, "used for the other scene")
+            target = scene["id"]
         # the other wishlist scene is done
         release_repo.set_pending_import_path_for_scene(db, provider, other, None)
         release_repo.set_status_for_scene(db, provider, other, "imported")
@@ -1401,7 +1478,9 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
             # (torrent with its data, once its seeding goal is met) like after any other import
             release_repo.set_download_job_for_scene(db, provider, other, row["download_client_id"], row["download_job_id"])
         release_repo.set_import_error_for_scene(db, provider, other, None, None)
-        history.scene("info", "import", f"Imported from a wrong download of {row.get('title')!r} (the file is this scene, fingerprints match)",
+        history.scene("info", "import", ((f"Replaced the scene's file (old one in the recycle bin), from a wrong download of {row.get('title')!r} (the file is this scene)" if replaced
+                                          else f"Added to the library scene as a further file, from a wrong download of {row.get('title')!r} (the file is this scene)") if library_scene
+                                         else f"Imported from a wrong download of {row.get('title')!r} (the file is this scene, fingerprints match)"),
                       provider, other, details={"path": path})
         # this scene: the wrong download is blocklisted, back on the wishlist -- no file is touched
         blocklist_download(db, row)
@@ -1415,16 +1494,17 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
         back = "the upgrade is wanted again" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "back on the wishlist"
         history.scene("info", "wishlist", f"The downloaded file belongs to {found['title']!r}: blocklisted, {back}",
                       provider, stash_id)
-        _trigger_generate(stash_client, scene["id"])
-        _after_import(scene["id"], path)
+        _trigger_generate(stash_client, target)
+        _after_import(target, path)
     organized = None
     if organize_scene_hook is not None:
         try:
-            organized = organize_scene_hook(scene["id"])
+            organized = organize_scene_hook(target)
         except Exception as e:
             logger.exception("place_file_for_other_scene: renaming / moving failed")
             organized = {"failed": [{"reason": f"{type(e).__name__}: {e}"}], "done": []}
-    return {"ok": True, "scene": scene["id"], "title": found["title"], "organized": organized}
+    return {"ok": True, "scene": target, "title": found["title"], "organized": organized, "added_to_library_scene": bool(library_scene),
+            "replaced": bool(replaced), "recycled": (replaced or {}).get("recycled") or []}
 
 
 # callable(stash scene id, path, studio fallback) -> {"new_path"} or {"error"}: names a scene from its own Stash data (set by main.py, Organizer)
@@ -1636,8 +1716,17 @@ def wrong_file_view(db, stash_client, stashdb_client, provider, stash_id, get_pr
         except Exception:
             logger.exception("wrong_file_view: provider lookup of the found scene failed")
     found_list = (found or {}).get("list")
+    found_local = None  # the library scene the file really is (it is in the library already): its file, to compare with the download
+    if found and found.get("id") and not found_list:
+        try:  # v0.325.4: the scene the file really is, already in the library (another file of it)? The dialog says so before it is used
+            held = stash_client.stash_ids_in_library(_provider_endpoint(provider, stash_client, provider_client) or stash_client.stashdb_endpoint, [found["id"]]).get(found["id"])
+            if held and str(held) != str(scene["id"]):
+                found = {**found, "in_library": str(held)}
+                found_local = stash_client.scene_card(held)
+        except Exception:
+            logger.exception("wrong_file_view: library lookup of the found scene failed")
     return {
-        "downloaded": downloaded, "local": local, "found": found, "checked": bool(check and (check.get("checked") or check.get("id"))),
+        "downloaded": downloaded, "local": local, "found": found, "found_local": found_local, "checked": bool(check and (check.get("checked") or check.get("id"))),
         "verdict": _failed_verdict(found, check, local, downloaded),
         "is_upgrade": bool(row.get("upgrade_of")), "release_name": row.get("grabbed_title") or "",
         # which decisions make sense (the dialog hides the others)
@@ -2216,6 +2305,12 @@ def fix_wrong_download(db, stash_client, whisparr_client, provider, scene_stashd
         except Exception:
             logger.exception("fix_wrong_download: couldn't clean up the wrong file at %s for scene %s",
                               path, scene_stashdb_id)
+
+    # v0.326.3: the wrong download itself leaves the client too (a torrent with its data; a Usenet job from its history) when "Remove completed downloads"
+    # is on: the library copy is in the recycle bin now, and nothing would ever take the rest out -- the job id is cleared just below, so the
+    # periodic cleanup does not know it any more, and it stayed in the completed folder for good. Not when another scene's row uses the same download.
+    if release.get("download_job_id") and not _download_of_other_rows(db, release):
+        _remove_download_now(db, release)
 
     # Back on the WISHLIST (2026-09-26, was 'backlog'): the button promises
     # "let this sidecar search again", but nothing ever searches the

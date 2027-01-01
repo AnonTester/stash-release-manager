@@ -1422,7 +1422,7 @@ def _finding_provider(finding):
 
 @router.get("/library-check/findings/{finding_id}/details")
 def finding_details(finding_id: int):
-    """What a row shows besides the stored finding (v0.309.0): the scene's studio, date and length, and per candidate its cover, length, whether the scene carries that id now
+    """What a row shows besides the stored finding (v0.309.0): the scene's studio, date and length, and per candidate its cover, length, cast (v0.325.6), whether the scene carries that id now
     and which other scene has it."""
     finding = library_check_repo.get_finding(_db, finding_id)
     if not finding:
@@ -1446,6 +1446,7 @@ def finding_details(finding_id: int):
                            "studio": ((d.get("studio") or c.get("studio")) or {}).get("name"),
                            "image_url": d.get("image_url") or next((i.get("url") for i in d.get("images") or []), None),
                            "minutes": round(d["duration"] / 60) if d.get("duration") else None, "current": c["id"] == current,
+                           "performers": [n for n in ((p.get("performer") or {}).get("name") for p in d.get("performers") or []) if n],
                            "held_by": str(other["id"]) if other and str(other["id"]) != str(finding["scene_id"]) else None})
     seconds = next((f.get("duration") for f in sc["files"]), None)
     return {"studio": (sc.get("studio") or {}).get("name"), "date": sc.get("date"), "minutes": round(seconds / 60) if seconds else None,

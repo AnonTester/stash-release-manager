@@ -141,6 +141,20 @@ def is_archive_part(title):
     return bool(_ARCHIVE_PART_RE.search(title or ""))
 
 
+# A result that is no video at all (v0.326.3): its name ends in the type of a document, picture or archive ("... (Some Series).zip", a comic for a scene titled "Q"
+# that the one-letter title let through), or its size is a few MB. No video of a scene is that small; it used to be only a "last resort" rank.
+_NOT_VIDEO_RE = re.compile(r"\.(?:zip|7z|tar|gz|tgz|bz2|xz|iso|exe|msi|apk|dmg|pdf|epub|mobi|azw3?|cbz|cbr|chm|txt|nfo|docx?|jpe?g|png|gif|webp|bmp|torrent)[\s\"']*$", re.I)
+MIN_VIDEO_BYTES = 20 * 1000 * 1000
+
+
+def is_not_a_video(release):
+    """True for a result that cannot be a video: a name ending in a non-video file type, or a known size under 20 MB."""
+    if _NOT_VIDEO_RE.search((release or {}).get("title") or ""):
+        return True
+    size = (release or {}).get("size") or 0
+    return 0 < size < MIN_VIDEO_BYTES
+
+
 def predates_scene(scene_date, release, today=None):
     """True when `release` (indexer age in days) was posted clearly BEFORE the scene's release date. No full date or no age -> False (no proof)."""
     age = release.get("age") if isinstance(release, dict) else None
@@ -347,7 +361,10 @@ def _title_plausible(scene_title, candidate_title, performer_names=None):
     (False), not as unverifiable (True)."""
     words = _significant_words(scene_title)
     if not words:
-        return True
+        # No title at all: nothing to check, allowed through. A title that is there but too short to say anything ("Q", "69": no word of 3+ letters)
+        # confirms nothing either -- it used to let EVERY release through, so one carrying the performer's name alone was taken for the scene whatever
+        # its date and studio were (v0.325.5, a scene "Q" grabbed five other scenes of the performer). Such a scene is found by date + performer.
+        return not (scene_title or "").strip()
     performer_words = set()
     for name in performer_names or []:
         if not isinstance(name, ShortCredit):  # a one-word credit ("Angel") must not take that word out of the scene title
@@ -667,6 +684,11 @@ def _candidate_plausible(scene_title, scene_date, performer_names, candidate_tit
         return True
     if studio_names and _studio_date_first_name(scene_title, scene_date, performer_names, candidate_title, studio_names):
         return True
+    if (scene_title or "").strip() and not _significant_words(scene_title):
+        # v0.325.5: a title too short to say anything ("Q"): the studio's name in front of the scene's exact date is the evidence ("ExampleStudio.24.05.17.Q..."),
+        # and nothing else in the name may be foreign
+        return bool(studio_names and _release_prefix_is_studio(candidate_title, studio_names) and _date_plausible(scene_date, candidate_title)
+                    and len(_foreign_words(scene_title, performer_names, candidate_title, studio_names)) <= _MAX_FOREIGN_WORDS)
     # Title match only counts when the release name doesn't ALSO name
     # something else (another performer, a different subtitle) -- see
     # _foreign_words(). One unexplained word is tolerated unless the
@@ -1150,7 +1172,7 @@ def _select_best(releases, allowed_resolutions, indexer_priorities, scene_title,
         title = r.get("title")
         if _is_rejected(title, rejected, r) or _review_identity(title) in taken_identities:
             continue
-        if is_archive_part(r.get("title")):
+        if is_archive_part(r.get("title")) or is_not_a_video(r):
             continue
         if predates_scene(scene_date, r):
             continue
@@ -1250,7 +1272,7 @@ def _preferred_torrent_rank(candidates, cfg):
 # plugin, and the listings no longer carry it (release_repo._listed()), so it only costs room in the database (about 0.4 KB per result).
 _SEARCH_LOG_MAX_CANDIDATES = 500
 # Display order of verdicts in the log -- the interesting ones first.
-_VERDICT_ORDER = ("grabbed", "review", "archive_part", "lower_rank", "length_mismatch", "not_better", "quality_not_allowed", "not_vr",
+_VERDICT_ORDER = ("grabbed", "review", "archive_part", "not_a_video", "lower_rank", "length_mismatch", "not_better", "quality_not_allowed", "not_vr",
                   "vr_2d", "vr_no_format", "vr_res_too_high", "vr_too_large", "vr_too_small",
                   "too_large", "title_mismatch", "too_old", "other_scene", "blocklisted")
 
@@ -1312,6 +1334,8 @@ def _explain_candidates(releases, allowed_resolutions, scene_title, scene_date, 
             verdict = "blocklisted"
         elif is_archive_part(title):
             verdict = "archive_part"
+        elif is_not_a_video(r):
+            verdict = "not_a_video"
         elif _review_identity(title) in taken_identities:
             verdict = "other_scene"
         elif predates_scene(scene_date, r):
@@ -1525,7 +1549,7 @@ def _select_review_candidate(releases, scene_title, scene_date, performer_names,
     best, best_key = None, None
     for r in releases:
         title = r.get("title")
-        if _is_rejected(title, rejected, r) or predates_scene(scene_date, r) or is_archive_part(title):
+        if _is_rejected(title, rejected, r) or predates_scene(scene_date, r) or is_archive_part(title) or is_not_a_video(r):
             continue
         if _candidate_plausible(scene_title, scene_date, performer_names, title, studio_names):
             continue  # already auto-acceptable, not a "review" case
@@ -1761,7 +1785,10 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
     plausible has turned up, to keep indexer API hits (and their daily
     limits) low. Empty/duplicate queries are skipped."""
     queries = []
-    if scene_title and scene_title.strip():
+    # v0.325.5: a title with no word of 3+ letters ("Q") is no search term: it brings every result that has the letter. Such a scene is looked for by
+    # studio + date and studio + cast first (below).
+    title_says_something = bool(_significant_words(scene_title))
+    if scene_title and scene_title.strip() and title_says_something:
         queries.append(scene_title.strip())
         bare = _title_without_cast(scene_title, performer_names)
         if bare:
@@ -1784,11 +1811,13 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
     base = re.split(r"\s*(?::|\s-\s)\s*", studio_name or "", maxsplit=1)[0]
     if base and base != (studio_name or ""):
         studio_variants.append(base)
+    studio_date_queries = []
     if scene_date and re.match(r"\d{4}-\d{2}-\d{2}$", scene_date):
         for variant in [*studio_variants, *(site_names or ())]:
             studio_compact = re.sub(r"[^A-Za-z0-9]", "", variant)
             if studio_compact:
                 queries.append(f"{studio_compact} {scene_date[2:4]}.{scene_date[5:7]}.{scene_date[8:10]}")
+                studio_date_queries.append(queries[-1])
     if scene_date and re.match(r"\d{4}-\d{2}-\d{2}$", scene_date):
         for parent in [*(parent_names or ()), *(learned_names or ())]:
             parent_compact = re.sub(r"[^A-Za-z0-9]", "", parent or "")
@@ -1810,11 +1839,18 @@ def _build_queries(scene_title, performer_names, studio_name, scene_date, parent
         credit = next((n for n in performer_names or [] if isinstance(n, CreditName) and n.of == name), None)
         if credit:
             queries.append(_credit_query([str(credit)], {str(credit)} if isinstance(credit, ShortCredit) else set(), studio_name))
+    if not title_says_something:
+        # studio + date first, then studio + the first credited name, then what is left (cast alone last)
+        studio_first = re.sub(r"[^A-Za-z0-9]", "", studio_name or "")
+        with_cast = [f"{studio_first} {names[0]}"] if studio_first and names else []
+        queries = [*studio_date_queries, *with_cast, *queries]
     seen, unique = set(), []
     for q in queries:
         if q and q.lower() not in seen:
             seen.add(q.lower())
             unique.append(q)
+    if not unique and scene_title and scene_title.strip():
+        unique.append(scene_title.strip())  # nothing else to go by (no studio + date, no cast): the short title is better than no search
     return unique
 
 
@@ -2115,7 +2151,7 @@ def search_and_grab(db, whisparr_client, movie_id, provider, scene_stashdb_id, s
         # -- both are None from _select_best(), but they mean very
         # different things to a user checking why nothing was grabbed.
         any_title_match = any(_candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names) and not predates_scene(scene_date, r)
-                               for r in releases if not is_archive_part(r.get("title")))
+                               for r in releases if not is_archive_part(r.get("title")) and not is_not_a_video(r))
         if any_title_match:
             looks_like = [r for r in releases if _candidate_plausible(scene_title, scene_date, performer_names, r.get("title"), studio_names) and not predates_scene(scene_date, r)]
             split = _split_rejected(list(rejected_titles) + taken_titles)

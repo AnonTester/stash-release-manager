@@ -27,7 +27,9 @@ class Stash:
     def scene_for_fingerprint_check(self, i): return {"stash_ids": IDS}
     def find_scene_by_stashdb_id(self, pid, endpoint=None): return {"id": "99", "title": "x"} if pid == "bbb" else None
 class Provider:
-    def get_scene_detail(self, pid): return {"title": pid.upper(), "duration": 600, "images": [{"url": "http://img/" + pid}]}
+    def get_scene_detail(self, pid):
+        return {"title": pid.upper(), "duration": 600, "images": [{"url": "http://img/" + pid}],
+                "performers": [{"performer": {"name": "Jane Roe"}}, {"performer": {"name": "John Doe", "gender": "MALE"}}, {"performer": None}] if pid == "ccc" else []}
 applied = []
 def fake_apply(stash, scene_id, target, **kw):
     applied.append(target)
@@ -55,6 +57,7 @@ check("a scene with a group is a movie scene", row["movie"] and row["groups"] ==
 maintenance._get_stash_client = lambda: Stash()
 d = maintenance.finding_details(f)
 check("scene and candidates are described", d["minutes"] == 25 and d["candidates"][0]["current"] and d["candidates"][1]["held_by"] == "99" and d["candidates"][2]["image_url"] == "http://img/ccc")
+check("every candidate carries its cast (the card showed '-' before v0.325.6); none known: an empty list", d["candidates"][2]["performers"] == ["Jane Roe", "John Doe"] and d["candidates"][0]["performers"] == [])
 check("the id it has: closed, nothing written", maintenance.choose_candidate(f, {"candidate_id": "aaa"}) == {"ok": True, "changed": False} and status(f) == "applied" and not applied)
 f = finding("2")
 for cand, why in (("zzz", "not a candidate"), ("bbb", "another scene has it")):

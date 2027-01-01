@@ -188,7 +188,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
     elif mode == "releases_identify_file":
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/identify-file", {}, timeout=180)
     elif mode == "releases_place_file":
-        result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/place-file", {}, timeout=600)
+        result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/place-file", {"existing": args.get("existing")} if args.get("existing") else {}, timeout=600)
     elif mode == "releases_keep_file":
         result = _post(sidecar_url, f"/releases/{args.get('provider')}/{args.get('scene_stashdb_id')}/keep-file", {}, timeout=600)
     elif mode == "releases_wrong_file":

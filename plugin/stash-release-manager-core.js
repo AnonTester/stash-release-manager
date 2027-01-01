@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.326.0';
+  const PLUGIN_VERSION = '0.327.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2544,6 +2544,7 @@
     quality_not_allowed: 'quality not in profile',
     // The upgrade rule of the library file refused it (v0.273.3), see upgrades._better_filter(); "Grab" still takes it.
     archive_part: 'one part of a split archive, useless without the others',
+    not_a_video: 'no video: an archive, document or picture by its name, or only a few MB',
     length_mismatch: 'size does not fit the scene\'s length (upgrade rule of the file)',
     not_better: 'not better than the file in the library',
     not_vr: 'not VR',

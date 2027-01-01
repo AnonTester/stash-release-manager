@@ -89,5 +89,26 @@ kr = known_release.for_scene(db, "stashdb", "A5")
 check("unknown wrong file: hashes + fetch data kept, source 'wrong'", r.get("status") == "sent_to_whisparr" and len(kr) == 1 and kr[0]["source"] == "wrong"
       and kr[0]["oshash"] == "zz1" and kr[0]["phash"] == "zz2" and kr[0]["indexer"] == "Idx" and kr[0]["download_url"] == "http://i/get?x=1")
 check("a file identified as another scene is not recorded twice under this scene", len(known_release.for_scene(db, "stashdb", "A")) == 0)
+# 8. (v0.326.3) the wrong download leaves its client too -- it was left in the completed folder for good; not when another scene's row shares the job
+removed = []
+fi._remove_download_now = lambda d, r: removed.append(r["download_job_id"]) or True
+def add_job(sid, job, grabbed):
+    add(sid, "import_failed", path=PATH, code="fingerprint_mismatch", grabbed=grabbed)
+    release_repo.set_download_job_for_scene(db, "stashdb", sid, 1, job)
+def discard(sid):
+    return fi.fix_wrong_download(db, Stash(), Whisparr(), "stashdb", sid, "studio", "e", "/media", "/media", ".recycle-bin", discard=True, stashdb_client=Provider([]))
+add_job("D1", "HASH-ONE", "Sixth.Wrong.1080p")
+r = discard("D1")
+check("discarded: the download is taken out of its client", r.get("status") == "sent_to_whisparr" and removed == ["HASH-ONE"])
+check("...and the row has no job any more", release_repo.list_rows_for_scene(db, "stashdb", "D1")[0]["download_job_id"] is None)
+removed.clear()
+add_job("D2", "HASH-PACK", "Pack.Wrong.1080p")
+add_job("D3", "hash-pack", "Pack.Wrong.1080p")  # another scene's row carries the same job (pack grabbed for two scenes)
+r = discard("D2")
+check("a download another scene's row uses too stays", r.get("status") == "sent_to_whisparr" and removed == [])
+removed.clear()
+add("D4", "import_failed", path=PATH, code="fingerprint_mismatch", grabbed="No.Job.1080p")
+discard("D4")
+check("a row without a download job: nothing to remove", removed == [])
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

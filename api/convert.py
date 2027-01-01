@@ -50,14 +50,65 @@ def classify(file):
     return None
 
 
+INVISIBLE = "is not visible on this machine"  # in the worker's error text (worker/srm_encode_worker.py)
+
+
+def _move_row(conn, row, scene_id, path):
+    """The row's file lies somewhere else now: the row follows it. A failure that only said "not visible" is settled by that. The list can have a row
+    for the new place already: an open one without a job goes, otherwise this one goes and False is returned."""
+    other = conn.execute("SELECT id, status FROM convert_candidate WHERE scene_id = ? AND file_path = ? AND id != ?", (str(scene_id), path, row["id"])).fetchone()
+    if other is not None:
+        if other["status"] not in ("wanted", "failed"):
+            conn.execute("DELETE FROM convert_candidate WHERE id = ?", (row["id"],))
+            return False
+        conn.execute("DELETE FROM convert_candidate WHERE id = ?", (other["id"],))
+    conn.execute("UPDATE convert_candidate SET scene_id = ?, file_path = ? WHERE id = ?", (str(scene_id), path, row["id"]))
+    if row["status"] == "failed" and INVISIBLE in (row["error"] or ""):
+        conn.execute("UPDATE convert_candidate SET status = 'wanted', error = NULL WHERE id = ?", (row["id"],))
+    return True
+
+
+def locate(stash_client, row, to_local):
+    """Where the row's file is NOW (v0.327.1): the path was noted when the list was made, and a file can be renamed or moved afterwards; its file id
+    stays. Stash is only asked when nothing lies at the noted path. Returns (path, None) or (None, why it cannot be converted)."""
+    path = row["file_path"]
+    if stash_client is None or not row["file_id"] or os.path.exists(to_local(path)):
+        return path, None
+    try:
+        files = stash_client.scene_files(row["scene_id"])
+    except Exception:  # noqa: BLE001 -- Stash not reachable: try it with what is known
+        logger.exception("convert: could not ask Stash where the file of scene %s is", row["scene_id"])
+        return path, None
+    if files is None:
+        return None, "the scene is no longer in Stash under this number -- Find candidates brings the list up to date"
+    now = next((f["path"] for f in files if str(f["id"]) == str(row["file_id"])), None)
+    if now is None:
+        return None, "the scene no longer has this file (replaced, or moved to another scene) -- Find candidates brings the list up to date"
+    return now, None
+
+
 def refresh(db, stash_client):
     """Reads every Stash file and rebuilds the 'wanted' list. Rows in any other status are kept (and updated with the file's current numbers while
-    they are still 'wanted' / 'failed'). A file that Upgrade wanted can search for (it has a provider id) is left out. Returns {"wanted", "remux", "reencode", "added", "removed"}."""
+    they are still 'wanted' / 'failed'). A row whose file was moved follows it; a failed one whose file Stash no longer has goes. A file that Upgrade
+    wanted can search for (it has a provider id) is left out. Returns {"wanted", "remux", "reencode", "added", "removed", "moved"}."""
     scenes = stash_client._graphql(SCENES_QUERY, {})["findScenes"]["scenes"]
     with db.connect() as conn:
         taken = {(r["scene_id"], r["file_path"]) for r in conn.execute(
             "SELECT scene_id, file_path FROM upgrade_candidate WHERE status NOT IN ('done', 'dismissed') "
             "AND provider_scene_id IS NOT NULL AND provider_scene_id != ''")}  # a candidate WITHOUT a provider id cannot be searched, so Convert takes it
+        # A moved file keeps its id, so its row can follow it. Rows with a running job are left alone: the swap needs the path it was started with.
+        where = {str(f["id"]): (str(s["id"]), f["path"]) for s in scenes for f in s.get("files") or []}
+        moved = 0
+        for r in conn.execute("SELECT * FROM convert_candidate WHERE status IN ('wanted', 'failed', 'dismissed', 'queued')").fetchall():
+            new = where.get(str(r["file_id"]))
+            if new and new != (r["scene_id"], r["file_path"]) and _move_row(conn, r, *new):
+                moved += 1
+        removed = 0
+        paths = {p for _, p in where.values()}
+        for r in conn.execute("SELECT id, file_id, file_path FROM convert_candidate WHERE status = 'failed'").fetchall():
+            if where and str(r["file_id"]) not in where and r["file_path"] not in paths:  # replaced or converted elsewhere (an empty answer proves nothing)
+                conn.execute("DELETE FROM convert_candidate WHERE id = ?", (r["id"],))
+                removed += 1
         existing = {(r["scene_id"], r["file_path"]): r["status"] for r in conn.execute("SELECT scene_id, file_path, status FROM convert_candidate")}
         seen, added = set(), 0
         for s in scenes:
@@ -76,14 +127,13 @@ def refresh(db, stash_client):
                 elif existing[key] in ("wanted", "failed"):
                     conn.execute("""UPDATE convert_candidate SET scene_title = ?, file_id = ?, container = ?, video_codec = ?, audio_codec = ?, width = ?,
                                     height = ?, size = ?, bit_rate = ?, duration = ?, mode = ? WHERE scene_id = ? AND file_path = ?""", (*values, *key))
-        removed = 0
         for key, status in existing.items():
             if status == "wanted" and key not in seen:  # fixed meanwhile (converted outside, replaced, now in Upgrade wanted)
                 conn.execute("DELETE FROM convert_candidate WHERE scene_id = ? AND file_path = ?", key)
                 removed += 1
         counts = {r["mode"]: r["n"] for r in conn.execute(
             "SELECT mode, COUNT(*) AS n FROM convert_candidate WHERE status IN ('wanted', 'queued', 'running', 'verifying', 'replacing', 'failed') GROUP BY mode")}
-    return {"remux": counts.get("remux", 0), "reencode": counts.get("reencode", 0), "wanted": sum(counts.values()), "added": added, "removed": removed}
+    return {"remux": counts.get("remux", 0), "reencode": counts.get("reencode", 0), "wanted": sum(counts.values()), "added": added, "removed": removed, "moved": moved}
 
 
 # The step a finished conversion is in on the sidecar (v0.249.7): {row id: {"step", "since" (epoch), "percent" (0-100 or None), "step_since"}}. Memory only: it
@@ -124,7 +174,7 @@ def error_kind(error):
         return "length"
     if "not repaired: " in text:  # parts of the source's sound cannot be read: the user may take it with gaps
         return "sound"
-    if "is not visible on this machine" in text:
+    if INVISIBLE in text:
         return "invisible"
     if any(m in text for m in ("is damaged", "Invalid data found", "Nothing was written into output file", "Error at MB", "Terminating thread",
                                "Error submitting packet", "cannot be read")):
@@ -132,7 +182,7 @@ def error_kind(error):
     return "other"
 
 
-def check_length(db, row_id, to_local, measure=transcode.readable_seconds):
+def check_length(db, row_id, to_local, measure=transcode.readable_seconds, stash_client=None):
     """A row that failed on the length: how much video does the source really hold? When that is what the converted file had, the conversion
     was complete and only the header was wrong (too long: a cut-off file; too short: seen on old MPEG-1): the row is queued again and checked
     against the measured length. Otherwise nothing is queued. Either way the finding stays on the row. Returns {"queued", "header",
@@ -145,7 +195,10 @@ def check_length(db, row_id, to_local, measure=transcode.readable_seconds):
     if not found:
         return {"error": "this file did not fail on its length"}
     converted, header = float(found.group(1)), float(found.group(2))
-    source = to_local(row["file_path"])
+    path, problem = locate(stash_client, row, to_local)
+    if problem:
+        return {"error": problem}
+    source = to_local(path)
     if not os.path.exists(source):
         return {"error": f"the file is not there: {source}"}
     readable = measure(source)
@@ -241,10 +294,31 @@ def dismiss(db, ids, restore=False):
 
 # ---------- the worker side ----------
 
-def claim_next(db, worker, to_local, auto=False):
+def claim_next(db, worker, to_local, auto=False, stash_client=None):
     """The oldest queued row, marked as running for `worker`; None when nothing waits. `to_local` maps Stash's path to the sidecar's own.
     `auto` (the widget's "work through the whole list" switch): when nothing is queued, the next 'wanted' row of the list is taken (failed and
-    dismissed rows never are, so a broken file cannot loop)."""
+    dismissed rows never are, so a broken file cannot loop). `stash_client`: a file that is no longer at its noted path is looked up (locate());
+    one that cannot be found fails with the reason and the next row is taken."""
+    while True:
+        row = _take_row(db, worker, auto)
+        if row is None:
+            return None
+        path, problem = locate(stash_client, row, to_local)
+        if problem:
+            _fail(db, row["id"], problem)
+            continue
+        if path != row["file_path"]:
+            with db.connect() as conn:
+                kept = _move_row(conn, row, row["scene_id"], path)
+            if not kept:
+                continue
+        return {"kind": "convert", "job_id": row["id"], "provider": "convert", "stash_id": str(row["id"]), "mode": row["mode"], "source": to_local(path),
+                "dest": to_local(_written_path(path)), "title": row["scene_title"],
+                "accept_duration": row["accept_duration"], "accept_gaps": bool(row["accept_gaps"])}
+
+
+def _take_row(db, worker, auto):
+    """Marks the next row as running for `worker` at once, so no second worker gets it while Stash is asked about the file."""
     now = time.time()
     with db.connect() as conn:
         conn.execute("UPDATE convert_candidate SET status = 'queued', worker = NULL WHERE status = 'running' AND beat_at < ? AND worker != ?",
@@ -256,10 +330,7 @@ def claim_next(db, worker, to_local, auto=False):
             return None
         conn.execute("UPDATE convert_candidate SET status = 'running', worker = ?, beat_at = ?, started_at = datetime('now'), percentage = 0 WHERE id = ?",
                      (worker, now, row["id"]))
-    source = to_local(row["file_path"])
-    return {"kind": "convert", "job_id": row["id"], "provider": "convert", "stash_id": str(row["id"]), "mode": row["mode"], "source": source,
-            "dest": to_local(_written_path(row["file_path"])), "title": row["scene_title"],
-            "accept_duration": row["accept_duration"], "accept_gaps": bool(row["accept_gaps"])}
+    return row
 
 
 def progress(db, job_id, worker, percentage, speed_x, seconds_left):
@@ -294,9 +365,9 @@ def requeue_local(db):
                             "WHERE status = 'running' AND worker = ?", (LOCAL_WORKER,)).rowcount
 
 
-def run_local(db, to_local, finish, encode=None, probe=None):
+def run_local(db, to_local, finish, encode=None, probe=None, stash_client=None):
     """Converts the oldest queued file on this machine, the same steps as an encode worker's. False when nothing was queued."""
-    job = claim_next(db, LOCAL_WORKER, to_local)
+    job = claim_next(db, LOCAL_WORKER, to_local, stash_client=stash_client)
     if job is None:
         return False
     src, dst = job["source"], job["dest"]

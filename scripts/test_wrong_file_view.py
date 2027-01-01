@@ -64,6 +64,15 @@ s = Stash(); s.in_library = {"A": "9"}
 s.scene_card = lambda sid: {"id": str(sid), "file": {"duration": 600}, "title": "t"}
 v = fi.wrong_file_view(db, s, None, "stashdb", "A")
 check("scene already in the library under this id is the local one", v["local"] and v["local"]["id"] == "9")
+make(found={"id": "B", "title": "Other", "list": None, "source": "provider"})
+s = Stash(); s.in_library = {"B": "9"}
+_card = s.scene_card
+s.scene_card = lambda sid: {"id": "9", "title": "lib", "files": 1, "file": {"duration": 1}} if str(sid) == "9" else _card(sid)
+v = fi.wrong_file_view(db, s, None, "stashdb", "A")
+check("found scene is in the library already: the dialog is told and gets that scene's file to compare", v["found"].get("in_library") == "9" and v["can_use_for_found"]
+      and v["found_local"] and v["found_local"]["id"] == "9")
+v = fi.wrong_file_view(db, Stash(), None, "stashdb", "A")
+check("found scene is not in the library: no in_library, no library card", "in_library" not in v["found"] and v["found_local"] is None)
 check("no failed import: error", "error" in fi.wrong_file_view(db, Stash(), None, "stashdb", "ZZZ"))
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

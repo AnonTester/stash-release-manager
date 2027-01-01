@@ -16,7 +16,7 @@ from datetime import date
 import film_repo
 import search_progress
 import film_whisparr
-from indexer_search import is_archive_part
+from indexer_search import is_archive_part, is_not_a_video
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +100,8 @@ def judge(film, candidate):
     name = candidate.get("title") or ""
     if is_archive_part(name):
         return False, 0, "one part of a split archive, useless without the others"
+    if is_not_a_video(candidate):
+        return False, 0, "no video: an archive, document or picture by its name, or only a few MB"
     flat = " ".join(_join_contractions(_words(name)))
     tokens = set(flat.split())
     words, nums = title_words(film["title"])

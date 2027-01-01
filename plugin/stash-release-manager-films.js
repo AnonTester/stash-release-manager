@@ -363,7 +363,7 @@
               el('span', { className: 'srw-release-title', textContent: `${c.title}${c.year ? ` (${c.year})` : ''}` }),
               el('span', { className: 'srw-review-candidate-meta', textContent: [c.site, c.minutes ? `${Math.round(c.minutes)} min` : null, c.performers ? `${c.performers} performers` : null,
                 c.length_ok ? 'length fits' : null].filter(Boolean).join(' — ') }),
-              c.url ? el('a', { href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'ThePornDB ↗' }) : null,
+              c.url ? window.SRW.providerBadge('theporndb', c.url) : null, // the pill draws the one "↗"; a typed one made it "ThePornDB ↗ThePornDB ↗" (the page adds its own tag behind the link)
               window.SRW.iconButton('button', 'faCheck', 'Use', { className: 'srw-btn', title: 'Use: this is the movie',
                 onClick: async () => {
                   const res = await window.SRW.runOp('films_use_candidate', { id: f.id, tpdb_id: c.id });

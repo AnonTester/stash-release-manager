@@ -6,6 +6,22 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.327.1
+
+- Convert: a file that was renamed or moved after the list was made is found again (before: "is not visible on this machine"). "Find candidates" brings such entries up to date and drops failed ones whose file has been replaced.
+
+## 0.327.0
+
+Taken over from AnonTester (0.326.1 to 0.326.3):
+
+- Queue > Failed: discarding a wrong download ("Fix wrong download", "Discard") moved the library copy to the recycle bin but left the download itself in the client: a torrent kept its data in the completed folder for good, a Usenet job stayed in its history. With "Remove completed downloads" on it is now taken out of the client too (with its data; the file is in the recycle bin). A download that another scene's row uses as well stays.
+- Search: a result that is no video is never grabbed: a name ending in a document, picture or archive type (.zip, .pdf, .epub, .7z, .jpg ...) or a known size under 20 MB. Before, a size that could not be right only ranked last, so with nothing else left two 0 and 13 MB comic archives were grabbed for a scene with the one-letter title "Q". The search log shows such results as "no video"; movies refuse them too.
+- Movies: the candidate list from ThePornDB (movies that still need "Use") showed "ThePornDB ↗" twice behind each candidate; now one pill with one arrow.
+- Import: a download no longer replaces the library file of another scene. The file name comes from the wanted scene's own data, so every download for it aims at the same path; a file sitting there as the library file of a different scene (kept from an earlier wrong download) was moved to the recycle bin and its scene was left with the new video. Now the new file gets the next free name ("... (2).mp4") and the History says so. An earlier try for the same scene (or a file without provider ids) is replaced as before, with the old file in the recycle bin.
+- Queue > Failed: when the downloaded file turns out to be a scene your library has already, nothing is added silently any more (before it ended in "... is not on your wishlist (any more)" and nothing happened). The dialog shows your library file next to the download and asks: "Replace my file of ..." (the download is the better one: it takes the place of your file, which goes to the recycle bin; the scene keeps its details, rating, markers and history; only offered when the scene has one file), "Keep both files of ..." (the download joins the scene as a further file) or "Discard download and search again" (now says the file is another copy of that scene). The scene the download was wanted for goes back on the wishlist in the first two cases. A scene on the upgrade list is still not placed automatically, and the message says so.
+- Search: a scene whose title is too short to say anything ("Q": no word of three letters) no longer lets every release through. Any release carrying the performer's name was taken for the scene whatever its date and studio were (a scene "Q" was grabbed five times, each time another scene of the performer). Such a scene now needs the studio's name and the exact date, or the date and the performer, in the release name. Its queries start with studio + date and studio + cast; the bare title is no query and the cast alone comes last.
+- Library > Fingerprint check: the scene names that link to the provider showed two arrows (one typed into the name, one drawn by the page); now one, the fainter one. The same on the "Found by name" list. The dialogs "Wrong ID: is it this one?" and "Several matches" showed the cast of every match as "—"; they now list the performers of the match.
+
 ## 0.326.0
 
 - Convert: a new tab "Jobs" shows what is running, what is being checked and the queue in its order. Starting a conversion no longer switches the list away.

@@ -729,6 +729,40 @@ def on_upgrade_imported(db, stash_client, to_local_path, recycle, provider, stas
     return target
 
 
+def replace_scene_file(stash_client, to_local_path, recycle, provider, stash_id, old_scene_id, new_scene_id, new_file_id):
+    """The file the user chose to put in the place of the library scene's own file (v0.325.4, Queue > Failed "Replace your file"): the new file's
+    scene is merged into the library scene (metadata, rating, markers and history of that scene stay), the new file becomes primary, the old file
+    goes to the recycle bin and its Stash entry is dropped -- the steps of an upgrade (on_upgrade_imported). Only for a scene with exactly one file,
+    so no file the user kept on purpose is retired. Raises before anything is changed when it cannot be done safely; returns
+    {"scene", "recycled": [path], "missing": [path]}."""
+    before = stash_client.scene_files_detail(old_scene_id)
+    if not before:
+        raise RuntimeError("the library scene is not in Stash (any more)")
+    if len(before) != 1:
+        raise RuntimeError("the library scene has several files: it is not clear which one would be replaced")
+    old = before[0]
+    stash_client.merge_scene_into(new_scene_id, old_scene_id)
+    now = {f["id"]: f for f in (stash_client.scene_files_detail(old_scene_id) or [])}
+    if new_file_id not in now or old["id"] not in now:
+        raise RuntimeError("after the merge the scene does not hold both files -- nothing was retired")
+    stash_client.set_primary_file(old_scene_id, new_file_id)
+    current = now[old["id"]]["path"]
+    recycled, missing = [], []
+    local = to_local_path(current)
+    if os.path.exists(local):
+        recycle(local, {"stash_scene_id": old_scene_id, "stash_file_id": old["id"], "stash_path": current, "provider": provider,
+                        "provider_scene_id": stash_id, "size": old.get("size"), "fingerprints": old.get("fingerprints")})
+        recycled.append(current)
+    else:
+        missing.append(current)
+    try:
+        if not stash_client.destroy_files([old["id"]]):
+            stash_client.clean_paths([current.rsplit("/", 1)[0]])
+    except Exception:
+        logger.exception("replace: dropping the Stash entry of the replaced file %s failed (it goes at the next clean)", current)
+    return {"scene": str(old_scene_id), "recycled": recycled, "missing": missing}
+
+
 def finish_replacements(db, stash_client, to_local_path, recycle):
     """Retires old files an upgrade left behind (v0.273.4): before that release a rename plugin could move the old file between the merge and
     the recycling, so the recorded path was gone, nothing went to the recycle bin and the file stayed in the scene. For every finished upgrade

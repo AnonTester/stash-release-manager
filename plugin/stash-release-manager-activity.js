@@ -138,6 +138,7 @@
       const status = el('div', { className: 'srw-key-status srw-wf-status' });
       const columns = [
         v.local ? videoCol(v.is_upgrade ? 'Your file (it would be replaced)' : 'In your library', v.local, '', 'Library')
+          : v.found_local ? videoCol(`In your library: “${(v.found && v.found.title) || v.found_local.title || ''}”`, v.found_local, '', 'Library')
           : window.SRW.compareColumn({ heading: 'Not in your library', extras: [cover(r.provider, r.scene_stashdb_id, r.image_url),
             el('p', { className: 'srw-hint', textContent: `There is no file of “${r.title || ''}” yet.` })] }),
         videoCol('Downloaded file', v.downloaded, 'Stash no longer has a scene for this file.', 'Download'),
@@ -183,15 +184,39 @@
             }), { danger: true })));
       }
       if (v.can_use_for_found) {
-        options.push(option('faArrowRight', `Use for “${found.title}”`, `The file becomes that scene (tagged, renamed and moved). “${r.title}” goes back on the wishlist and this download is blocklisted. Nothing is deleted.`,
-          (e) => confirmInline(e.currentTarget, `Use the file for “${found.title}”, blocklist this download and put “${r.title}” back on the wishlist?${found.list ? '' : ` “${found.title}” is not on your wishlist; it only gets the file if it is not in your library yet.`}`,
-            () => run('Use for that scene', 'releases_place_file', {}, (res) => {
-              const org = res.organized || {};
-              const bad = (org.failed || []).length;
-              const why = (org.not_organized || [])[0];
-              notify('Use for that scene', `The file now belongs to “${res.title}” (imported, tagged; “${r.title}” is back on the wishlist). `
-                + (renamerNote(res).trim() || ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : why ? `It was NOT renamed: ${why.reason || 'see Library > Organize library'}.` : 'It already had the right name.')), bad ? 'error' : 'success');
-            })), 'srw-btn srw-btn-primary'));
+        const inLib = !!found.in_library; // the library has that scene already, with a file of its own: the user says what the new file is
+        const doneNote = (res) => {
+          const org = res.organized || {};
+          const bad = (org.failed || []).length;
+          const why = (org.not_organized || [])[0];
+          return (renamerNote(res).trim() || ((org.done || []).length ? 'It was renamed / moved.' : bad ? `It was NOT renamed: ${org.failed[0].reason}.` : why ? `It was NOT renamed: ${why.reason || 'see Library > Organize library'}.` : 'It already had the right name.'));
+        };
+        if (!inLib) {
+          options.push(option('faArrowRight', `Use for “${found.title}”`, `The file becomes that scene (tagged, renamed and moved). “${r.title}” goes back on the wishlist and this download is blocklisted. Nothing is deleted.`,
+            (e) => confirmInline(e.currentTarget, `Use the file for “${found.title}”, blocklist this download and put “${r.title}” back on the wishlist?${found.list ? '' : ` “${found.title}” is not on your wishlist; it only gets the file if it is not in your library yet.`}`,
+              () => run('Use for that scene', 'releases_place_file', {}, (res) => {
+                const bad = ((res.organized || {}).failed || []).length;
+                notify('Use for that scene', `The file now belongs to “${res.title}” (imported, tagged; “${r.title}” is back on the wishlist). ${doneNote(res)}`, bad ? 'error' : 'success');
+              })), 'srw-btn srw-btn-primary'));
+        } else {
+          // "${found.title}" is in the library already: nothing is done silently -- the file replaces the scene's own file, is kept next to it, or goes (Discard below)
+          const files = v.found_local && v.found_local.files;
+          const back = `“${r.title}” goes back on the wishlist and this download is blocklisted.`;
+          if (!(files > 1)) {
+            options.push(option('faRotateRight', `Replace my file of “${found.title}”`,
+              `This file is the better one (an upgrade of “${found.title}”): it takes the place of your file, which goes to the recycle bin (restorable in Settings). The scene keeps its details, rating, markers and history. ${back}`,
+              (e) => confirmInline(e.currentTarget, `Put this file in the place of your file of “${found.title}”? Your old file goes to the recycle bin. ${back}`,
+                () => run('Replace my file', 'releases_place_file', { existing: 'replace' }, (res) => {
+                  notify('Replace my file', `“${res.title}” now has the new file; the old one is in the recycle bin. “${r.title}” is back on the wishlist. ${doneNote(res)}`, 'success');
+                }), { danger: true }), 'srw-btn srw-btn-primary'));
+          }
+          options.push(option('faFilm', `Keep both files of “${found.title}”`,
+            `Adds this file to “${found.title}” as a further file; you then have two files in that scene and sort them out in Stash. Nothing is deleted. ${back}${files > 1 ? ' (The scene has several files already, so “replace” is not offered.)' : ''}`,
+            (e) => confirmInline(e.currentTarget, `Add this file to “${found.title}” as a further file? It then has ${files > 1 ? 'even more' : 'two'} files. ${back}`,
+              () => run('Keep both files', 'releases_place_file', { existing: 'keep_both' }, (res) => {
+                notify('Keep both files', `The file was added to “${res.title}” as a further file; “${r.title}” is back on the wishlist. ${doneNote(res)}`, 'success');
+              }))));
+        }
       }
       // "Keep as a separate video" (before: "Other video, keep file", v0.315.4): "Use for X" above already keeps the file as the scene X when X is
       // confirmed by the file's fingerprints and can take it -- the two did the same thing then, so this one is only offered when it is not.
@@ -211,7 +236,8 @@
       }
       options.push(option('faRotateRight', v.wanted_elsewhere ? 'Discard anyway' : 'Discard download and search again',
         `The file goes to the recycle bin (restorable in Settings), the download is blocklisted and ${v.is_upgrade ? 'the upgrade stays wanted' : `“${r.title}” goes back on the wishlist`}.`
-          + (v.wanted_elsewhere ? ` Note: the file is a scene you want (“${found.title}”).` : ''),
+          + (v.wanted_elsewhere ? ` Note: the file is a scene you want (“${found.title}”).` : '')
+          + (found && found.in_library ? ` Note: the file is another copy of “${found.title}”, which you have in your library already: use this when your file is the better one.` : ''),
         (e) => confirmInline(e.currentTarget, `Move the file to the recycle bin, blocklist the download and ${v.is_upgrade ? 'keep the upgrade wanted' : `put “${r.title}” back on the wishlist`}?`,
           () => run('Discard download', 'releases_fix_wrong_download', { entity_type: r.entity_type, entity_stashdb_id: r.entity_stashdb_id, discard: v.wanted_elsewhere }, (res) => {
             if (res.wanted_elsewhere) { notify('Discard download', `Not discarded: the file is “${res.wanted_elsewhere.title || res.wanted_elsewhere.id}”, a scene you want. Use it for that scene, or discard anyway.`, 'error'); return false; }

@@ -92,15 +92,60 @@ check("A is back on the wishlist, the wrong download blocklisted, nothing pendin
 res = fi.place_file_for_other_scene(db, Stash(), None, "stashdb", "A")
 check("a second click refuses (no failed import any more)", "error" in res)
 
-# not wanted, but in the library already -> refused; not in the library either -> the file is placed (v0.260.18)
+# not wanted, but in the library already -> the file is added to that library scene as a further file (v0.325.4);
+# not in the library either -> the file is placed (v0.260.18)
 add("D", "import_failed", path=PATH, code="fingerprint_mismatch")
 release_repo.set_mismatch_found_for_scene(db, "stashdb", "D", {"id": "C", "title": "Scene C", "list": None})
+merged = []
 class HasC(Stash):
     in_library = {"C": "5"}
-check("a scene that already has a file is refused", "error" in fi.place_file_for_other_scene(db, HasC(), None, "stashdb", "D"))
+    def merge_scene_into(self, source, destination): merged.append((source, destination))
+tagged.clear(); organized.clear()
+res = fi.place_file_for_other_scene(db, HasC(), None, "stashdb", "D")
+check("a scene that is in the library already: nothing happens without the user's answer, and the error says what to choose",
+      "in your library already" in res.get("error", "") and merged == [] and release_repo.list_rows_for_scene(db, "stashdb", "D")[0]["status"] == "import_failed")
+res = fi.place_file_for_other_scene(db, HasC(), None, "stashdb", "D", existing="nonsense")
+check("an unknown answer is no answer", "error" in res and merged == [])
+res = fi.place_file_for_other_scene(db, HasC(), None, "stashdb", "D", existing="keep_both")
+check("'keep both': the file is added to that library scene as a further file", res.get("ok") and res.get("added_to_library_scene") and not res.get("replaced") and res["scene"] == "5" and merged == [("77", "5")])
+check("... it is not tagged again, the library scene is the one organised", tagged == [] and organized == ["5"])
+check("... the failed row is back on the wishlist", release_repo.list_rows_for_scene(db, "stashdb", "D")[0]["status"] == "sent_to_whisparr")
+check("... the library scene stays imported", release_repo.list_rows_for_scene(db, "stashdb", "C")[0]["status"] == "imported")
+add("R", "import_failed", path=PATH, code="fingerprint_mismatch")
+release_repo.set_mismatch_found_for_scene(db, "stashdb", "R", {"id": "C", "title": "Scene C", "list": None})
+calls = []
+fi.replace_file_hook = lambda provider, other, old_scene, new_scene, new_file: calls.append((other, old_scene, new_scene, new_file)) or {"scene": old_scene, "recycled": ["/old.mp4"], "missing": []}
+class HasCWithId(HasC):
+    def find_scene_by_path(self, path):
+        sc = super().find_scene_by_path(path); sc["files"][0]["id"] = "f9"; return sc
+merged.clear(); organized.clear()
+res = fi.place_file_for_other_scene(db, HasCWithId(), None, "stashdb", "R", existing="replace")
+check("'replace': the hook puts the file in the place of the scene's own file, nothing is merged separately", res.get("ok") and res.get("replaced") and res["recycled"] == ["/old.mp4"]
+      and calls == [("C", "5", "77", "f9")] and merged == [] and organized == ["5"])
+check("... the failed row is back on the wishlist", release_repo.list_rows_for_scene(db, "stashdb", "R")[0]["status"] == "sent_to_whisparr")
+add("S", "import_failed", path=PATH, code="fingerprint_mismatch")
+release_repo.set_mismatch_found_for_scene(db, "stashdb", "S", {"id": "C", "title": "Scene C", "list": None})
+fi.replace_file_hook = lambda *a: (_ for _ in ()).throw(RuntimeError("the library scene has several files"))
+res = fi.place_file_for_other_scene(db, HasCWithId(), None, "stashdb", "S", existing="replace")
+check("a refused replacement changes nothing and says why", "several files" in res.get("error", "") and release_repo.list_rows_for_scene(db, "stashdb", "S")[0]["status"] == "import_failed")
+class BadMerge(HasC):
+    def merge_scene_into(self, source, destination): raise RuntimeError("stash said no")
+add("G", "import_failed", path=PATH, code="fingerprint_mismatch")
+release_repo.set_mismatch_found_for_scene(db, "stashdb", "G", {"id": "C", "title": "Scene C", "list": None})
+res = fi.place_file_for_other_scene(db, BadMerge(), None, "stashdb", "G", existing="keep_both")
+check("a refused merge changes nothing and says why", "stash said no" in res.get("error", "") and release_repo.list_rows_for_scene(db, "stashdb", "G")[0]["status"] == "import_failed")
+add("U", "sent_to_whisparr", title="Scene U")
+with db.connect() as conn:  # an upgrade row for U: the scene is on the upgrade list
+    conn.execute("UPDATE release SET upgrade_of = '/old.mp4' WHERE scene_stashdb_id = 'U'")
+add("H", "import_failed", path=PATH, code="fingerprint_mismatch")
+release_repo.set_mismatch_found_for_scene(db, "stashdb", "H", {"id": "U", "title": "Scene U", "list": "upgrade"})
+res = fi.place_file_for_other_scene(db, HasC(), None, "stashdb", "H")
+check("an upgrade-list scene is still refused, and the message says why", "upgrade list" in res.get("error", ""))
+add("E", "import_failed", path=PATH, code="fingerprint_mismatch")
+release_repo.set_mismatch_found_for_scene(db, "stashdb", "E", {"id": "C", "title": "Scene C", "list": None})
 tagged.clear()
-res = fi.place_file_for_other_scene(db, Stash(), None, "stashdb", "D")
-check("a scene that is neither wanted nor in the library takes the file", res.get("ok") and tagged == [("77", "C")])
-check("the failed row is back on the wishlist", release_repo.list_rows_for_scene(db, "stashdb", "D")[0]["status"] == "sent_to_whisparr")
+res = fi.place_file_for_other_scene(db, Stash(), None, "stashdb", "E")
+check("a scene that is neither wanted nor in the library takes the file", res.get("ok") and tagged == [("77", "C")] and not res.get("added_to_library_scene"))
+check("the failed row is back on the wishlist", release_repo.list_rows_for_scene(db, "stashdb", "E")[0]["status"] == "sent_to_whisparr")
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")
 sys.exit(1 if fails else 0)

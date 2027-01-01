@@ -850,6 +850,8 @@ _file_importer_module.upgrade_import_hook = lambda provider, stash_id, path, ver
     db, get_stash_client(), _stash_path_to_local, _recycle_library_file, provider, stash_id, path, verified,
     after_import=lambda scene_id, new_path: threading.Thread(target=_after_import, args=(scene_id, new_path),
                                                              daemon=True).start())
+_file_importer_module.replace_file_hook = lambda provider, stash_id, old_scene, new_scene, new_file: upgrades.replace_scene_file(
+    get_stash_client(), _stash_path_to_local, _recycle_library_file, provider, stash_id, old_scene, new_scene, new_file)
 _file_importer_module.upgrade_is_pending = lambda provider, stash_id: upgrades.is_upgrade(db, provider, stash_id)
 
 
