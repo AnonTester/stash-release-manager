@@ -171,7 +171,12 @@ def refresh_candidates(db, stash_client, get_setting, cutoff_resolution=None):
     """Rebuilds the 'wanted' list from the VR check results and the
     library's current files. Returns counts per reason."""
     min_mbps = _num(get_setting, "vr_upgrade_min_mbps", 8)
+    try:
+        vr_check.refresh_provider_vr(db, stash_client)
+    except Exception:
+        logger.exception("upgrade candidates: couldn't look up which scenes are VR")
     with db.connect() as conn:
+        not_vr = {(r["scene_id"], r["file_path"]) for r in conn.execute("SELECT scene_id, file_path FROM vr_file_check WHERE provider_vr = 0")}
         verdicts = {(r["scene_id"], r["file_path"]): (r["verdict"], r["finding_status"], bool(r["verdict_manual"]))
                     for r in conn.execute("SELECT scene_id, file_path, verdict, finding_status, verdict_manual FROM vr_file_check")}
     found = set()
@@ -193,6 +198,9 @@ def refresh_candidates(db, stash_client, get_setting, cutoff_resolution=None):
                 # A file the automatic check judged 2D waits on the VR page for the user's "2D" (v0.239.0): the automatic judgement is only a
                 # suspicion (a tagged VR scene, a flat-looking file); once the user confirms it, the file is handled here.
                 if verdict == "mono" and finding != "dismissed" and (manual or finding == "handled"):
+                    # No VR tag and not VR for StashDB: the studio's ordinary 2D scene, there is no VR version to look for (v0.333.0).
+                    if scene["id"] not in seen_ids and (scene["id"], file["path"]) in not_vr:
+                        continue
                     reason = "vr_2d"
                 elif verdict == "vr_mono":
                     reason = "vr_mono"

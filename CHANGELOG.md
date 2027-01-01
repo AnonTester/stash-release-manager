@@ -6,6 +6,12 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.333.0
+
+- VR: 2D / mono files: the check also covers scenes without the VR tag when most scenes of their studio are VR. One that StashDB does not call VR either is an ordinary 2D scene: it is no longer listed and no longer goes to Upgrade wanted, also when it was confirmed as 2D before. What is not known (no StashDB id, other provider) stays listed.
+- "Fix wrong download" on that page is offered only when StashDB calls the scene VR or the file has none of its fingerprints; before, it stood at every file the sidecar had downloaded.
+- Rebuild the sidecar and reload the plugin.
+
 ## 0.332.0
 
 - VR: 2D / mono files: 2D, VR mono and Stereo (3D) work for the selection: tick the rows (or all) and give them one verdict. One Undo takes the whole step back; a file that could not be marked is named and stays in the list. Reload the plugin; the sidecar has no change of its own.

@@ -387,6 +387,7 @@ def get_provider_client(provider):
 
 
 other_scene_check.configure(get_provider_client)
+vr_check.configure(get_provider_client)
 
 
 def _provider_scene_duration(provider, scene_id):

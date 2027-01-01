@@ -648,6 +648,7 @@ class Database:
         self._migrate_release_tags(conn)
         self._migrate_release_cast_pairing(conn)
         self._migrate_vr_verdict_manual(conn)
+        self._migrate_vr_provider_vr(conn)
         self._migrate_film_want_scenes(conn)
         self._migrate_film_want_candidates(conn)
         self._migrate_film_want_parts(conn)
@@ -944,6 +945,14 @@ class Database:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(vr_file_check)").fetchall()}
         if cols and "verdict_manual" not in cols:
             conn.execute("ALTER TABLE vr_file_check ADD COLUMN verdict_manual INTEGER NOT NULL DEFAULT 0")
+
+    def _migrate_vr_provider_vr(self, conn):
+        """Adds `vr_file_check.provider_vr` (v0.333.0: does StashDB tag the scene as VR? 1 / 0, -1 = StashDB has no answer, NULL = not asked yet) and
+        `vr_tagged` (1 / 0: the local scene carries the VR tag, NULL = not looked up). See vr_check.refresh_provider_vr()."""
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(vr_file_check)").fetchall()}
+        for col in ("provider_vr", "vr_tagged"):
+            if cols and col not in cols:
+                conn.execute(f"ALTER TABLE vr_file_check ADD COLUMN {col} INTEGER")
 
     def _migrate_release_studio_mute(self, conn):
         """Adds `release.studio_id` (provider studio id of the scene's own studio -- sub-studios are recognised by id, not by

@@ -40,6 +40,7 @@ import re
 import statistics
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -249,6 +250,7 @@ def _save(db, scene, file, result, phash_match, provider, provider_scene_id):
                  file_mod_time = excluded.file_mod_time, width = excluded.width, height = excluded.height,
                  lr_score = excluded.lr_score, tb_score = excluded.tb_score, verdict = excluded.verdict,
                  error = excluded.error, phash_match = excluded.phash_match, provider = excluded.provider,
+                 provider_vr = CASE WHEN vr_file_check.provider_scene_id IS excluded.provider_scene_id THEN vr_file_check.provider_vr END,
                  provider_scene_id = excluded.provider_scene_id, finding_status = excluded.finding_status,
                  verdict_manual = excluded.verdict_manual, checked_at = excluded.checked_at""",
             (str(scene["id"]), file["path"], scene.get("title") or "", file.get("size"), file.get("mod_time"),
@@ -261,11 +263,12 @@ def _save(db, scene, file, result, phash_match, provider, provider_scene_id):
 def list_findings(db, status="pending"):
     """The findings of the VR page. 'pending' (v0.239.0) holds only what needs the user's eye: a file the automatic check judged 2D ('mono') or could
     not judge ('unclear'). A verdict the user set by hand ends the finding -- 2D / VR mono go on to Upgrade wanted, Stereo is done -- and
-    a 'vr_mono' file (name marker) is clear anyway, so neither is listed. A hand-set 'unclear' (older versions had that button) stays listed."""
+    a 'vr_mono' file (name marker) is clear anyway, so neither is listed. A hand-set 'unclear' (older versions had that button) stays listed.
+    An ordinary 2D scene of a mostly-VR studio is no finding either (v0.333.0, see refresh_provider_vr())."""
     with db.connect() as conn:
         if status == "pending":
             rows = conn.execute(
-                """SELECT rowid AS id, * FROM vr_file_check WHERE finding_status = 'pending'
+                f"""SELECT rowid AS id, * FROM vr_file_check WHERE finding_status = 'pending' AND NOT {_PLAIN_2D}
                    AND ((verdict_manual = 0 AND verdict IN ('mono', 'unclear')) OR (verdict_manual = 1 AND verdict = 'unclear'))
                    ORDER BY verdict DESC, scene_title""").fetchall()
         else:
@@ -273,6 +276,61 @@ def list_findings(db, status="pending"):
                 """SELECT rowid AS id, * FROM vr_file_check WHERE finding_status = ? ORDER BY verdict DESC, scene_title""",
                 (status,)).fetchall()
     return [dict(r) for r in rows]
+
+
+# An ordinary 2D scene: no VR tag in Stash and StashDB does not call it VR. Anything not known (NULL) is not one.
+_PLAIN_2D = "(COALESCE(provider_vr, -1) = 0 AND COALESCE(vr_tagged, 1) = 0)"
+
+
+def count_plain_2d(db):
+    """How many flat files the page leaves out for that reason."""
+    with db.connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM vr_file_check WHERE finding_status = 'pending' AND verdict IN ('mono', 'unclear') "
+                            f"AND {_PLAIN_2D}").fetchone()[0]
+
+
+_get_provider_client = None
+_ask_again_after = 0.0  # StashDB did not answer: left alone for a while, the page must not wait for it on every load
+
+
+def configure(get_provider_client):
+    global _get_provider_client
+    _get_provider_client = get_provider_client
+
+
+def refresh_provider_vr(db, stash_client, again=False):
+    """Is a flat file's scene VR at all? (v0.333.0) The check also covers the untagged scenes of mostly-VR studios; most of them are the studio's ordinary
+    2D scenes. Asks StashDB (25 scenes per request) for the scenes not asked yet -- `again`: all of them -- and looks up which of those that are not VR
+    carry the VR tag in Stash. Only StashDB: the tag names of other providers are not known to mean the same. A failure changes nothing: what is not
+    known stays listed."""
+    global _ask_again_after
+    with db.connect() as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT rowid AS id, scene_id, provider_scene_id, provider_vr FROM vr_file_check WHERE verdict IN ('mono', 'unclear') "
+            "AND provider = 'stashdb' AND provider_scene_id IS NOT NULL")]
+    ask = [r for r in rows if again or r["provider_vr"] is None]
+    if ask and _get_provider_client and (again or time.monotonic() >= _ask_again_after):
+        try:
+            tags = _get_provider_client("stashdb").get_scenes_tags_batch(sorted({r["provider_scene_id"] for r in ask}))
+            for r in ask:
+                known = tags.get(r["provider_scene_id"])
+                r["provider_vr"] = -1 if known is None else int(VR_TAG_NAME in known["tags"])
+            with db.connect() as conn:
+                conn.executemany("UPDATE vr_file_check SET provider_vr = ? WHERE rowid = ?", [(r["provider_vr"], r["id"]) for r in ask])
+        except Exception as e:
+            _ask_again_after = time.monotonic() + 600
+            logger.warning("VR check: couldn't ask StashDB which scenes are VR: %s", type(e).__name__)
+    flat = [r for r in rows if r["provider_vr"] == 0]
+    if not flat:
+        return
+    tag_id = stash_client.find_tag_id(VR_TAG_NAME)
+    tagged = set()
+    if tag_id:
+        data = stash_client._graphql("query($t: [ID!]) { findScenes(scene_filter: {tags: {value: $t, modifier: INCLUDES, depth: -1}}, "
+                                     "filter: {per_page: -1}) { scenes { id } } }", {"t": [str(tag_id)]})
+        tagged = {str(s["id"]) for s in data["findScenes"]["scenes"]}
+    with db.connect() as conn:
+        conn.executemany("UPDATE vr_file_check SET vr_tagged = ? WHERE rowid = ?", [(int(str(r["scene_id"]) in tagged), r["id"]) for r in flat])
 
 
 def set_finding_status(db, finding_id, status):
@@ -437,6 +495,10 @@ class VrCheckJob:
                 verdict, fresh = self._check_file(stash_client, scene, file, force)
                 counts[verdict] = counts.get(verdict, 0) + 1
                 analysed += int(fresh)
+            try:
+                refresh_provider_vr(self.db, stash_client, again=True)
+            except Exception:
+                logger.exception("VR check: couldn't look up which scenes are VR")
             summary = {"mode": mode, "files": len(work), "analysed": analysed, **counts,
                        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             with self.db.connect() as conn:

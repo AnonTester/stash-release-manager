@@ -1120,8 +1120,9 @@ def vr_check_status():
 
 def _sidecar_release(finding):
     """The release THIS sidecar downloaded for the finding's scene, if any
-    -- only then can "Fix wrong download" blocklist + re-search it."""
-    if not finding.get("provider_scene_id"):
+    -- only then can "Fix wrong download" blocklist + re-search it. Only for what looks wrong (v0.333.0): StashDB calls the scene VR, or the
+    file has none of the scene's fingerprints. A flat file of a flat scene is the right download."""
+    if not finding.get("provider_scene_id") or not (finding.get("provider_vr") == 1 or finding.get("phash_match") == 0):
         return None
     with _db.connect() as conn:
         row = conn.execute(
@@ -1139,10 +1140,15 @@ def vr_check_findings(status: str = "pending"):
             vr_check.prune_stale(_db, _get_stash_client())
         except Exception:
             logger.exception("VR check: couldn't prune stale findings")
+    if status == "pending":
+        try:
+            vr_check.refresh_provider_vr(_db, _get_stash_client())
+        except Exception:
+            logger.exception("VR check: couldn't look up which scenes are VR")
     findings = vr_check.list_findings(_db, status)
     for f in findings:
         f["sidecar_release"] = _sidecar_release(f)
-    return {"findings": findings}
+    return {"findings": findings, "plain_2d": vr_check.count_plain_2d(_db) if status == "pending" else 0}
 
 
 @router.get("/vr-check/findings/{finding_id}/frame")
@@ -1218,7 +1224,7 @@ def vr_check_fix(finding_id: int):
         raise HTTPException(404, "finding not found")
     release = _sidecar_release(finding)
     if release is None:
-        raise HTTPException(409, "not downloaded by this sidecar -- nothing to re-search")
+        raise HTTPException(409, "not a wrong download of this sidecar -- nothing to re-search")
     result = _fix_wrong_download(release["provider"], release["scene_stashdb_id"], release["entity_type"],
                                  release["entity_stashdb_id"], finding["file_path"])
     vr_check.set_finding_status(_db, finding_id, "fixed")

@@ -1117,6 +1117,7 @@
     let findings = []; // declared before the tabs: their labels read the counts straight away
     let dismissed = [];
     let vrBulk = null; // "Dismiss N on this page" / "all N matching" of the findings list (v0.250.1)
+    const plainNote = el('span'); // how many of those there are
     const counts = el('span', { hidden: true }); // text changes -> the tab labels follow (buildPaneTabs `watch`)
     // vr frames begin
     // "Frame from file" for one row or the selection (v0.331.0). The pictures are kept while the page is open: a row is built anew when it is ticked.
@@ -1219,6 +1220,7 @@
         el('a', { href: '/plugins/stash-release-manager/maintenance/upgrades', textContent: 'Upgrade wanted' }),
         ' (searched there); “Stereo (3D)” says it is fine as it is. “Dismiss” also means fine, without a verdict (it stays under “Dismissed”, with Restore). A file the check judged “VR mono” by its name goes to Upgrade wanted without waiting here.',
       ]),
+      el('p', { className: 'srw-hint' }, ['The check also looks at scenes without the VR tag when most scenes of their studio are VR. One that StashDB does not call VR either is an ordinary 2D scene: it is not listed here and not searched as an upgrade.', plainNote]),
       el('div', { className: 'srw-toolbar' }, [quickBtn, fullBtn, status]),
       window.SRW.buildPaneTabs([
         { key: 'findings', label: () => `Findings (${findings.length})`, pane: list, watch: counts },
@@ -1274,6 +1276,7 @@
         window.SRW.runOp('vr_check_findings', { status: 'dismissed' }),
       ]);
       findings = (res && res.findings) || [];
+      plainNote.textContent = res && res.plain_2d ? ` Left out now: ${res.plain_2d}.` : '';
       dismissed = (resDismissed && resDismissed.findings) || [];
       counts.textContent = `${findings.length}/${dismissed.length}`;
       if (!dismissedView) {
