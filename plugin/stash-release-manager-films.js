@@ -799,7 +799,7 @@
     const st = await window.SRW.runOp('films_seed_match_status');
     if (!st || st.error) { statusEl.textContent = ''; return; }
     if (st.running) {
-      statusEl.textContent = ` ${st.source === 'rematch' ? 'Matching the unclear ones again' : 'Looking up movies on ThePornDB'}: ${st.done} / ${st.total} (${st.requests} request(s) so far)…`;
+      window.SRW.setRunning(statusEl, `${st.source === 'rematch' ? 'Matching the unclear ones again' : 'Looking up movies on ThePornDB'}: ${st.done} / ${st.total} (${st.requests} request(s) so far)…`, `${st.done} ${st.requests}`);
       seedTimer = setTimeout(() => trackSeed(statusEl, onDone), 3000);
     } else if (st.total) {
       const parts = Object.entries(st.added || {}).map(([k, n]) => `${n}× ${(CLASS_LABEL[k] || [k])[0]}`).join(', ');
@@ -849,7 +849,7 @@
     function show(st) {
       clearTimeout(timer);
       if (!st || st.error) { status.textContent = st && st.error ? ` error: ${st.error}` : ''; return; }
-      if (st.running) { status.textContent = ' working…'; timer = setTimeout(poll, 3000); return; }
+      if (st.running) { window.SRW.setBusy(status, 'working…'); timer = setTimeout(poll, 3000); return; }
       status.textContent = '';
       const r = st.result;
       if (!r) { out.replaceChildren(); return; }

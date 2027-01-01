@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.330.1';
+  const PLUGIN_VERSION = '0.330.2';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -2482,12 +2482,31 @@
   // "Now" (v0.214.0): the same automatic search the schedule runs, started for this one release right away -- whatever the back-off says,
   // because the user asked. Goes through the hand-off like the Search page's "Search now" (the release is on the wishlist already).
   // Status text with a small spinner in front: shown while a search / a hand-off runs. Assigning textContent later clears it again.
+  // busy begin
   function setBusy(node, text) {
+    const words = ' ' + String(text).trim();
+    const first = node.firstChild;
+    if (first && first.className === 'srw-spinner' && node.childNodes.length === 2) { // asked again every few seconds: the spinner keeps turning
+      if (node.lastChild.textContent !== words) node.lastChild.textContent = words;
+      return;
+    }
     node.textContent = '';
     const spin = el('span', { className: 'srw-spinner' });
     spin.setAttribute('aria-hidden', 'true');
-    node.append(spin, document.createTextNode(' ' + String(text).trim()));
+    node.append(spin, document.createTextNode(words));
   }
+
+  // setBusy for a job that is polled (v0.330.2). `step` is how far it is: a spinner alone also turns when the job hangs, so after 15 seconds on
+  // the same step the line says for how long nothing moved.
+  const RUNNING_QUIET_SEC = 15;
+  const runningSteps = new WeakMap();
+  function setRunning(node, text, step, now = Date.now()) {
+    let seen = runningSteps.get(node);
+    if (!seen || seen.step !== String(step)) { seen = { step: String(step), since: now }; runningSteps.set(node, seen); }
+    const sec = Math.floor((now - seen.since) / 1000);
+    setBusy(node, sec < RUNNING_QUIET_SEC ? text : `${text} (no progress for ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')})`);
+  }
+  // busy end
 
   function buildSearchNowButton(r, onDone, statusNodes) {
     const status = el('span', { className: 'srw-key-status' });
@@ -4683,7 +4702,7 @@
     getSettings, runOp, invalidateOps: () => opCache.clear(), sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
     getRoute, onNavigate, initNavigationWatcher, createSettingsDraft, leaveGuard,
     el, waitForElement, entityIcon, buildPageHeader,
-    watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
+    watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, setRunning, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
     buildFilteredPagedList, barOf, listToolbar, undoFilmDismiss, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,

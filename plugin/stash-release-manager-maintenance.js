@@ -1158,7 +1158,7 @@
 
     async function start(mode) {
       quickBtn.disabled = true; fullBtn.disabled = true;
-      status.textContent = ' starting…';
+      window.SRW.setBusy(status, 'starting…');
       let error = '';
       // `check`, not `mode`: that name is the operation itself (v0.330.1)
       try { error = ((await window.SRW.runOp('vr_check_run', { check: mode })) || {}).error || ''; } catch (e) { error = e.message || String(e); }
@@ -1168,13 +1168,19 @@
 
     async function poll() {
       clearTimeout(vrPollTimer);
-      const st = await window.SRW.runOp('vr_check_status');
-      const job = (st && st.job) || {};
+      let st;
+      try { st = await window.SRW.runOp('vr_check_status'); } catch (e) { st = { error: e.message || String(e) }; }
+      if (!st || st.error) { // no spinner: nobody knows whether it is still working
+        status.textContent = ` no answer (${(st && st.error) || 'empty'}), asking again…`;
+        vrPollTimer = setTimeout(poll, 5000);
+        return;
+      }
+      const job = st.job || {};
       quickBtn.disabled = !!job.running; fullBtn.disabled = !!job.running;
       if (job.running) {
-        status.textContent = job.phase === 'checking'
-          ? ` ${job.mode} check: ${job.current} / ${job.total}${job.title ? ` — ${job.title}` : ''}`
-          : ' preparing…';
+        window.SRW.setRunning(status, job.phase === 'checking'
+          ? `${job.mode} check: ${job.current} / ${job.total}${job.title ? ` — ${job.title}` : ''}`
+          : 'preparing…', `${job.phase} ${job.current}`);
         vrPollTimer = setTimeout(poll, 3000);
       } else {
         const last = st && st.last_run;
@@ -1532,11 +1538,15 @@
       title: 'Deviation in percent', onChange: (e) => { threshold = Math.max(1, Math.min(90, Number(e.target.value) || 5)); load(); } });
     const runBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Run check',
       title: 'Compares the length of every library file with the provider\'s length (StashDB / ThePornDB). The first run asks the providers about every scene and takes a while; later runs only ask about new ones.' });
+    let wasRunning = false;
     function updateSummary(job, total) {
       const j = job || {};
-      const running = j.running ? ` — running: ${j.phase || ''} ${j.done || 0}/${j.total || 0}${j.errors ? `, ${j.errors} lookup error(s)` : ''}` : '';
+      if (j.running) {
+        window.SRW.setRunning(status, `checking: ${j.phase || ''} ${j.done || 0} / ${j.total || '?'}${j.errors ? `, ${j.errors} lookup error(s)` : ''}`, `${j.phase} ${j.done}`);
+      } else if (job && wasRunning) status.textContent = '';
+      if (job) wasRunning = Boolean(j.running); // without a job only the numbers of the list changed
       summary.textContent = `${findings.length} scene(s) over ${threshold} %${total ? ` — ${total.with_provider_length} of ${total.checked} checked scenes have a provider length` : ''}`
-        + (total && total.last_checked ? ` (last answer ${total.last_checked} UTC)` : '') + running;
+        + (total && total.last_checked ? ` (last answer ${total.last_checked} UTC)` : '');
     }
     async function load() {
       const [f, st] = await Promise.all([
@@ -1545,7 +1555,7 @@
       ]);
       if (f.error) { status.textContent = ` error: ${f.error}`; return; }
       findings = f.findings || [];
-      view.reset(); updateSummary(st.job, st.error ? null : st);
+      view.reset(); updateSummary(st.job || {}, st.error ? null : st);
       return st.job && st.job.running;
     }
     let timer = null;
@@ -2146,7 +2156,7 @@
       groupLine.textContent = `${named.length} group(s) with scenes are coupled`
         + (named.length ? `, for example ${named.slice(0, 3).map((g) => g.slice(0, 4).join(' + ') + (g.length > 4 ? ' + …' : '')).join('; ')}.` : '.');
       const c = data.check || {};
-      if (c.running) window.SRW.setBusy(status, ` checking: ${c.done} / ${c.total || '?'} scenes…`);
+      if (c.running) window.SRW.setRunning(status, `checking: ${c.done} / ${c.total || '?'} scenes…`, c.done);
       else status.textContent = c.error ? ` error: ${c.error}` : data.checked_at ? ` ${data.matches.length} entr(ies) found, checked ${data.checked_at} UTC` : ' not checked yet';
       const left = new Set(data.matches.map((m) => String(m.scene_id)));
       [...ticked.keys()].forEach((k) => { if (!left.has(k)) ticked.delete(k); });
@@ -6769,7 +6779,7 @@
       const r = await window.SRW.runOp('compare_review_recheck_state');
       if (r.error || !recheckStatus.isConnected) return;
       if (r.running) {
-        window.SRW.setBusy(recheckStatus, `Asking the providers… ${r.done} / ${r.total}`);
+        window.SRW.setRunning(recheckStatus, `Asking the providers… ${r.done} / ${r.total}`, r.done);
         recheckTimer = setTimeout(() => recheckPoll(true), 4000);
         return;
       }

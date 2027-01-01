@@ -617,7 +617,9 @@
           running = true;
           const pct = job.total ? Math.round((job.current / job.total) * 100) : 0;
           wrap.appendChild(el('div', { className: 'srw-progress-track' }, [el('div', { className: 'srw-progress-fill', style: `width: ${pct}%` })]));
-          wrap.appendChild(el('div', { className: 'srw-hint', textContent: `${label}... ${job.current}/${job.total}${job.label ? ` (${job.label})` : ''}` }));
+          const line = el('div', { className: 'srw-hint' });
+          window.SRW.setBusy(line, `${label}... ${job.current}/${job.total}${job.label ? ` (${job.label})` : ''}`);
+          wrap.appendChild(line);
         } else {
           wrap.appendChild(el('div', { className: 'srw-hint', textContent: `${label}: finished (${job.total}) -- the result is in History; reload this page to see the new list` }));
         }

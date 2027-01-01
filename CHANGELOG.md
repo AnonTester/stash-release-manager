@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.2
+
+- Running jobs show the spinner on every page that still had plain text only: VR: 2D / mono files, Duration: movie scenes, the movie look-ups, the search of all stuck scenes, Probably inactive, file import. When a counted job does not move for 15 seconds, the VR, duration, movie look-up and re-check lines say for how long. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.1
 
 - VR: 2D / mono files: Quick check and Full check did nothing when clicked; they start again and show their progress. If a check cannot start, the reason stays on the page. Reload the plugin; the sidecar has no change of its own.

@@ -2622,9 +2622,8 @@
       const running = data.job && data.job.running;
       runBtn.disabled = !!running;
       const last = data.last_run;
-      runStatus.textContent = running
-        ? ` checking… ${data.job.phase || ''}`
-        : (last ? ` last checked ${last.checked_at.replace('T', ' ').slice(0, 16)} UTC`
+      if (running) window.SRW.setBusy(runStatus, `checking… ${data.job.phase || ''}`);
+      else runStatus.textContent = (last ? ` last checked ${last.checked_at.replace('T', ' ').slice(0, 16)} UTC`
             + `${last.errors && last.errors.length ? ` (${last.errors.length} error(s))` : ''}` : ' not checked yet');
       summary.querySelector('span').textContent = `Probably inactive (${data.items.length})`;
       currentItems = data.items;
@@ -3447,7 +3446,7 @@
     const watchImport = () => {
       runBtn.disabled = true;
       runBtn.textContent = 'Importing...';
-      runStatus.textContent = ' running in the background -- you can leave this page';
+      window.SRW.setBusy(runStatus, 'running in the background -- you can leave this page');
       clearInterval(importPoll);
       importPoll = setInterval(async () => {
         if (!runBtn.isConnected) { clearInterval(importPoll); return; }
