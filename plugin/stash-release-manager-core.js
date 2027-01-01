@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.331.1';
+  const PLUGIN_VERSION = '0.331.2';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -4248,9 +4248,10 @@
       // The row's other actions (Add, Add + search) show only WITH a selection, like Dismiss; "everything that can be added" is a choice of the arrow menu.
       const extraBtns = n > 0 ? bulkExtraButtons(extraActions, sel.items()) : [];
       if (n > 0) {
-        const count = el('span', { className: 'srw-bulk-count' }, [`${n} selected`]);
+        const count = el('span', { className: 'srw-bulk-count' }, [`${n} selected`,
+          iconButton('button', 'faXmark', 'Clear selection', { className: 'srw-btn srw-btn-sm srw-bulk-clear', title: 'Clear the selection', onClick: clearAll })]); // with the number, so it never wraps away from it (v0.331.2)
         if (total > n && onPage === page.length) {
-          count.append(' · ', el('a', { href: '#', className: 'srw-bulk-all', textContent: `Select all ${total}`, onClick: (e) => { e.preventDefault(); selectAllMatching(); } }));
+          count.append(el('a', { href: '#', className: 'srw-bulk-all', textContent: `Select all ${total}`, onClick: (e) => { e.preventDefault(); selectAllMatching(); } }));
         }
         node.appendChild(count);
         const fit = noDismiss ? [] : sel.items().filter(dismissAccepts);
@@ -4259,7 +4260,6 @@
         extraBtns.forEach((b) => node.appendChild(b));
         if (extraNodes) extraNodes(sel.items()).forEach((x) => node.appendChild(x));
         if (btn) node.appendChild(btn);
-        node.appendChild(iconButton('button', 'faXmark', 'Clear selection', { className: 'srw-btn srw-btn-sm', title: 'Clear the selection', onClick: clearAll }));
       }
     }
     update();
