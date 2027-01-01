@@ -866,8 +866,8 @@
       status.textContent = ' working…';
       timer = setTimeout(poll, 2000);
     };
-    const checkBtn = el('button', { className: 'srw-btn', textContent: 'Check (dry run)', title: `Dry run: nothing is written.\n\n${cfg.how}`, onClick: () => start(true) });
-    const applyBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: cfg.applyLabel || 'Sync now', title: cfg.how,
+    const checkBtn = window.SRW.iconButton('button', ['faMagnifyingGlass', 'faCircleInfo'], 'Check (dry run)', { className: 'srw-btn', title: `Check (dry run): nothing is written.\n\n${cfg.how}`, onClick: () => start(true) });
+    const applyBtn = window.SRW.iconButton('button', cfg.applyIcon || 'faRotate', cfg.applyLabel || 'Sync now', { className: 'srw-btn srw-btn-primary', title: `${cfg.applyLabel || 'Sync now'}: ${cfg.how}`,
       onClick: (e) => confirmInline(e.currentTarget, cfg.applyQuestion, () => start(false)) });
     const node = el('div', { className: 'srw-settings-section' }, [
       el('h4', { textContent: cfg.heading }),
@@ -904,7 +904,7 @@
       + 'history request: a grab is followed to its download and imported here; with Full Whisparr the movie Whisparr imported gets its Group in Stash. Whisparr is only read. It runs every hour by itself; '
       + 'the first run only sets the starting point (older events are not taken over). Dry run: shows what would be taken over from the last 7 days (or since the last run); nothing is written.';
     return buildWhisparrJobBlock({
-      heading: 'Whisparr history: take over grabs and imports', how, startOp: 'films_whisparr_history_check', statusOp: 'films_whisparr_history_status', applyLabel: 'Check now',
+      heading: 'Whisparr history: take over grabs and imports', how, startOp: 'films_whisparr_history_check', statusOp: 'films_whisparr_history_status', applyLabel: 'Check now', applyIcon: 'faMagnifyingGlassChart',
       applyQuestion: 'Take over what Whisparr grabbed / imported for the movies now? Whisparr is only read.',
       problemCount: (r) => (r.errors || []).length,
       summarize: (r) => (r.first_run ? r.note : `${r.events} Whisparr event(s) looked at; ${r.grab.length} grab(s) ${r.dry_run ? 'would be' : 'were'} taken over, ${r.import.length} import(s), ${r.ignored} not ours or not relevant, ${r.errors.length} problem(s).`),
@@ -921,7 +921,7 @@
       + '“Tell Whisparr the folder of imported movies” is on (Settings > General > Workflow); this catches up the movies that were imported before. '
       + 'Dry run: one Whisparr request per movie (plus one list of all movies if a folder has to be compared); nothing is written. Applying: about 6 requests per movie.';
     return buildWhisparrJobBlock({
-      heading: 'Imported movies: tell Whisparr the folder', how, startOp: 'films_whisparr_files_sync', statusOp: 'films_whisparr_files_status', applyLabel: 'Apply',
+      heading: 'Imported movies: tell Whisparr the folder', how, startOp: 'films_whisparr_files_sync', statusOp: 'films_whisparr_files_status', applyLabel: 'Apply', applyIcon: 'faCheck',
       applyQuestion: 'Tell Whisparr the folder of the imported movies now? Whisparr moves, renames and deletes nothing.',
       problemCount: (r) => (r.conflict || []).length + (r.not_taken || []).length + (r.no_folder || []).length + (r.errors || []).length,
       summarize: (r) => `${r.checked} imported movie(s) looked at; ${r.set_path.length} ${r.dry_run ? 'would be reported' : 'reported'}, ${r.already.length} already right, `

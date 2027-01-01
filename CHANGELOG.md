@@ -6,6 +6,10 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.6
+
+- Organize library (Rename all / Move all) and the Whisparr tools of Movies & groups: icon buttons, the words are the tooltip. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.5
 
 - Movies & groups, Import folder, Review: Identify and their dialogs: icon buttons as on the other pages, the words are the tooltip. "Preview" of a film result is called Provider page, "Keep searching" is called Keep on the wishlist. What removes or resets something stays text and is red.

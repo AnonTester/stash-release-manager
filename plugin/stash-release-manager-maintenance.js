@@ -1804,9 +1804,8 @@
       if (hint) g.appendChild(el('p', { className: 'srw-hint', textContent: hint }));
       if ((kind === 'rename' || kind === 'move') && items.length) {
         const bulkStatus = el('span', { className: 'srw-key-status' });
-        g.appendChild(el('div', { className: 'srw-toolbar' }, [
-          el('button', {
-            className: 'srw-btn srw-btn-primary', textContent: `${kind === 'rename' ? 'Rename' : 'Move'} all ${items.length}`,
+        const allBtn = window.SRW.iconButton('button', [kind === 'rename' ? 'faPen' : 'faFolderOpen', 'faList'], `${kind === 'rename' ? 'Rename' : 'Move'} all`, {
+            className: 'srw-btn srw-btn-primary',
             onClick: (e) => confirmInline(e.currentTarget, `${kind === 'rename' ? 'Rename' : 'Move'} ${items.length} file(s)? Stash keeps each scene.`, async () => {
               window.SRW.setBusy(bulkStatus, ' working -- the folders are rescanned afterwards, this can take a while…');
               const r = await window.SRW.runOp('organize_apply', {
@@ -1816,9 +1815,9 @@
                 : ` done ${(r.done || []).length}, failed ${(r.failed || []).length} (details in History); Stash scans in the background`;
               showPlan(studio, true);
             }),
-          }),
-          bulkStatus,
-        ]));
+          });
+        setButtonCount(allBtn, items.length, `${kind === 'rename' ? 'Rename' : 'Move'} all ${items.length}`);
+        g.appendChild(el('div', { className: 'srw-toolbar' }, [allBtn, bulkStatus]));
       }
       const view = window.SRW.buildFilteredPagedList({
         filters: ['search'], perPage: 50, emptyText: 'None.',
