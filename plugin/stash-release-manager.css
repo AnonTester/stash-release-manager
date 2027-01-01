@@ -2316,6 +2316,8 @@ a.srw-btn { text-decoration: none; display: inline-block; text-align: center; }
 /* An icon with a small second icon in its lower right corner (iconButton with a [main, badge] pair, v0.238.5). */
 .srw-icon-combo { display: inline-flex; align-items: center; }
 .srw-icon-combo .srw-icon-badge { margin: 0 0 0 0.35em; } /* side by side, both full size (v0.277.2) */
+/* A click on the drawing is a click on the button: handlers that disable `e.target` would get the SVG otherwise (v0.330.5) */
+.srw-btn-icon > * { pointer-events: none; }
 /* Two letters that are read as one word, "2D" / "3D" (v0.330.3) */
 .srw-btn-letters .srw-icon-combo .srw-icon { width: auto; height: 1em; }
 .srw-btn-letters .srw-icon-combo .srw-icon-badge { margin-left: 0.1em; }

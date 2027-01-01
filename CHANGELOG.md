@@ -6,6 +6,12 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.330.5
+
+- Movies & groups, Import folder, Review: Identify and their dialogs: icon buttons as on the other pages, the words are the tooltip. "Preview" of a film result is called Provider page, "Keep searching" is called Keep on the wishlist. What removes or resets something stays text and is red.
+- Duration: movie scenes: Dismiss is the red button of every list. Upgrade wanted: another icon for Dry run (the eye means the watchlist).
+- A click on the drawing of an icon button counts as a click on the button everywhere, so it is locked while its action runs. Reload the plugin; the sidecar has no change of its own.
+
 ## 0.330.4
 
 - Upgrade wanted and Duration: movie scenes: the remaining text buttons are icon buttons (Find candidates, Check the whole library, Set, Dry run, Run duration check); the words are the tooltip. Reload the plugin; the sidecar has no change of its own.

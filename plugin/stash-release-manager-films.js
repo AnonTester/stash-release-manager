@@ -33,7 +33,7 @@
   function buildTpdbSearch({ initial, actionLabel, onPick }) {
     const { el } = window.SRW;
     const input = el('input', { type: 'search', className: 'srw-search-input', value: initial || '' });
-    const goBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go' });
+    const goBtn = window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm' });
     const st = el('span', { className: 'srw-key-status' });
     const results = el('div');
     async function run() {

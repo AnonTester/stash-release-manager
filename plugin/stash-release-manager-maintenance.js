@@ -1048,7 +1048,7 @@
           title: 'Play the file next to the matches and take the right one', onClick: () => compare(f) }) : null,
         f.movie ? window.SRW.iconButton('button', ['faFilm', 'faRotateLeft'], 'This is the whole film', {
           title: 'The file is a whole film that carries the id of one scene: reset the scene and keep or make the film\'s Group', onClick: () => wholeFilmDialog(f) }) : null,
-        f.movie && !(f.groups || []).length ? window.SRW.iconButton('button', 'faLayerGroup', 'Add to group', {
+        f.movie && !(f.groups || []).length ? window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to group', {
           title: 'Put the videos of this movie folder into a group', onClick: () => addToGroup(f) }) : null,
         recheckBtn,
         confirmBtn,
@@ -1486,8 +1486,9 @@
         };
         // "Dismiss" / "Restore" like everywhere else (v0.239.2; it was "Ignore" / "Show again"), with the usual Undo.
         const wasDismissed = x.status === 'ignored';
-        const ignoreBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: wasDismissed ? 'Restore' : 'Dismiss',
-          title: wasDismissed ? 'Put it back on the list' : 'The length is right (or does not matter): take it off the list',
+        const ignoreBtn = (wasDismissed ? (o) => window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn srw-btn-sm', ...o })
+          : (o) => el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss', ...o }))({
+          title: wasDismissed ? 'Restore: put it back on the list' : 'The length is right (or does not matter): take it off the list',
           onClick: async () => {
             const res = await window.SRW.runOp('duration_check_ignore', { scene_id: x.scene_id, restore: wasDismissed });
             if (res.error) { rowStatus.textContent = ` error: ${res.error}`; return; }
@@ -1575,7 +1576,7 @@
     poll();
     return el('div', { className: 'srw-settings-section' }, [
       el('p', { className: 'srw-hint', textContent: inGroup
-        ? 'Scenes that belong to a movie (a group) whose file is clearly shorter or longer than the length the provider has. They are kept apart from the library list because a movie’s scenes are cut and numbered differently from a normal scene; there is no “Re-add” here — look at the file and the movie yourself. “Run check” is the same run as the duration check in Upgrade wanted (reason: wrong length).'
+        ? 'Scenes that belong to a movie (a group) whose file is clearly shorter or longer than the length the provider has. They are kept apart from the library list because a movie’s scenes are cut and numbered differently from a normal scene; there is no “Re-add” here — look at the file and the movie yourself. “Run duration check” is the same run as the duration check in Upgrade wanted (reason: wrong length).'
         : 'Library scenes whose file is clearly shorter or longer than the length the provider has — samples, cut or broken downloads. Scenes that are part of a movie are checked under Movies > Duration: movie scenes. Scenes the provider has no length for are not checked. “Re-add” puts the scene on the upgrade list: a release of about the right length replaces the file (the old one goes to the recycle bin).' }),
       el('div', { className: 'srw-toolbar' }, [runBtn, el('label', {}, ['deviation over ', thrInput, ' %']), status]),
       summary, view.node,
@@ -2480,8 +2481,8 @@
           }),
           (r.problems || []).length ? el('ul', {}, r.problems.map((p) => el('li', { textContent: p }))) : null,
           r.can_add ? el('div', { className: 'srw-toolbar' }, [
-            el('button', {
-              className: 'srw-btn srw-btn-primary', textContent: 'Add as import source',
+            window.SRW.iconButton('button', ['faFolder', 'faCheck'], 'Add as import source', {
+              className: 'srw-btn srw-btn-primary',
               onClick: (e) => confirmInline(e.currentTarget, `Add ${r.path} as an import source${r.will_add_library ? ' and as a Stash library path' : ''}, then scan it?`, async () => {
                 window.SRW.setBusy(addStatus, ' working…');
                 const f = await window.SRW.runOp('import_add', { path: r.path });
@@ -2518,7 +2519,7 @@
         rest.length ? el('pre', { className: 'srw-maintenance-file-path', textContent: rest.join('\n') }) : null,
         r.can_finish ? el('div', { className: 'srw-toolbar' }, [
           el('button', {
-            className: 'srw-btn srw-btn-primary', textContent: 'Finish: remove from Stash, folder to the recycle bin',
+            className: 'srw-btn srw-btn-danger', textContent: 'Finish: remove from Stash, folder to the recycle bin',
             onClick: (e) => confirmInline(e.currentTarget,
               `Remove ${root} from Stash's libraries and move the empty folder to the recycle bin (deleted after 7 days)?`, async () => {
                 window.SRW.setBusy(doneStatus, ' working…');
@@ -2839,8 +2840,8 @@
           if (panel.childNodes.length) { panel.replaceChildren(); return; }
           panel.replaceChildren(
             el('div', { className: 'srw-toolbar' }, [titleInput,
-              el('button', {
-                className: 'srw-btn srw-btn-sm', textContent: 'Create group',
+              window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group', {
+                className: 'srw-btn srw-btn-sm',
                 onClick: (e) => confirmInline(e.currentTarget, `Create the group "${titleInput.value}" with this scene?`, () => doCreate({ title: titleInput.value, group_id: null })),
               })]),
             buildGroupScrape(titleInput.value, doCreate));
@@ -2864,10 +2865,10 @@
         tpdbResults.appendChild(movieHits(res.results, (c) => [movieCover(c),
           el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
           el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', x.minutes ? `file ${x.minutes} min` : null].filter(Boolean).join(' · ') }),
-          c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
-          el('button', {
-            className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Create group from this movie',
-            title: 'Creates the Group from the ThePornDB movie and puts this file in it as a scene; the scene itself stays as it is',
+          c.url ? providerPageLink(c.url) : null,
+          window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group from this movie', {
+            className: 'srw-btn srw-btn-sm srw-btn-primary',
+            title: 'Create group from this movie: makes the Group from the ThePornDB movie and puts this file in it as a scene; the scene itself stays as it is',
             onClick: (e) => confirmInline(e.currentTarget, `Create the group "${c.title}" (${c.year || '?'}) from ThePornDB and put this file in it as a scene of the film?`,
               () => { tpdbPanel.replaceChildren(); return doCreate({ tpdb_id: c.id }); }),
           }),
@@ -2904,7 +2905,7 @@
         title: 'Find the film among the ThePornDB movies: the provider entry is the whole film and this file is one scene of it: search the movie at ThePornDB and create its Group',
         onClick: () => {
           if (tpdbPanel.childNodes.length) { tpdbPanel.replaceChildren(); return; }
-          tpdbPanel.replaceChildren(el('span', {}, [tpdbInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: tpdbSearch }), tpdbStatus]), tpdbResults);
+          tpdbPanel.replaceChildren(el('span', {}, [tpdbInput, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: tpdbSearch }), tpdbStatus]), tpdbResults);
           tpdbSearch();
         },
       }) : null;
@@ -2971,10 +2972,10 @@
         results.appendChild(movieHits(res.results, (c) => [movieCover(c),
           el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
           el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${x.minutes} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
-          c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
-          el('button', {
-            className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Link this movie',
-            title: 'Adds the ThePornDB page to the Group and fills the Group fields that are empty; nothing that is set changes',
+          c.url ? providerPageLink(c.url) : null,
+          window.SRW.iconButton('button', 'faLink', 'Link this movie', {
+            className: 'srw-btn srw-btn-sm srw-btn-primary',
+            title: 'Link this movie: adds the ThePornDB page to the Group and fills the Group fields that are empty; nothing that is set changes',
             onClick: (e) => confirmInline(e.currentTarget, `Link the Group "${x.title}" to the ThePornDB movie "${c.title}" (${c.year || '?'})?`, async () => {
               window.SRW.setBusy(rowStatus, ' linking…');
               const r = await window.SRW.runOp('movies_link_tpdb', { group_id: x.group_id, tpdb_id: c.id });
@@ -2991,7 +2992,7 @@
         title: 'Complete via ThePornDB: search the movie there and link it to this Group; the import then takes the Group for a confirmed film',
         onClick: () => {
           if (panel.childNodes.length) { panel.replaceChildren(); return; }
-          panel.replaceChildren(el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: () => search(true) }), searchStatus]), results);
+          panel.replaceChildren(el('span', {}, [input, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: () => search(true) }), searchStatus]), results);
           search();
         },
       });
@@ -3104,8 +3105,8 @@
           el('p', { className: 'srw-hint', textContent: `Group "${r.group.name}"${r.group.date ? ` (${r.group.date})` : ''}${r.group.minutes ? `, ${r.group.minutes} min at the provider` : ''}` }),
           el('ul', {}, [line('This file', mine), ...others.map((f) => line('In the library', f))]),
           ...others.map((f) => el('p', { className: 'srw-hint', textContent: verdict(mine, f) })),
-          ...others.map((f) => el('button', {
-            className: 'srw-btn srw-btn-sm', textContent: 'Compare side by side',
+          ...others.map((f) => window.SRW.iconButton('button', 'faCodeCompare', 'Compare side by side', {
+            className: 'srw-btn srw-btn-sm',
             onClick: () => {
               if (!sideBySide) sideBySide = buildCompareSection('viewer');
               sideBySide.showTwo(x.scene_id, f.scene_id, {
@@ -3291,8 +3292,8 @@
       }
       if (kind === 'unknown' && items.length) {
         g.appendChild(el('div', { className: 'srw-toolbar' }, [
-          el('button', {
-            className: 'srw-btn', textContent: 'Import picked',
+          window.SRW.iconButton('button', 'faFileImport', 'Import picked', {
+            className: 'srw-btn',
             onClick: async (e) => {
               const ids = Object.keys(picks);
               if (!ids.length) { bulkStatus.textContent = ' nothing picked yet'; return; }
@@ -3426,7 +3427,7 @@
       }),
       el('div', { className: 'srw-toolbar' }, [
         window.SRW.iconButton('button', 'faRotate', 'Reload', { className: 'srw-btn', title: 'Reload: ask again, the list shown is a kept one', onClick: loadSources }),
-        el('button', { className: 'srw-btn', textContent: 'Add folder', onClick: openAddFolder }),
+        window.SRW.iconButton('button', 'faFolderPlus', 'Add folder', { className: 'srw-btn', onClick: openAddFolder }),
         status,
       ]),
       sourcesSlot,
@@ -4341,8 +4342,8 @@
       ]);
       function drawCandidates() {
         candSlot.replaceChildren(...p.candidates.map((c) => {
-          const add = el('button', {
-            className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Add to that group',
+          const add = window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to that group', {
+            className: 'srw-btn srw-btn-sm srw-btn-primary',
             onClick: (e) => confirmInline(e.currentTarget, `Add ${p.videos.length} scene(s) to the group "${c.group.name}"?`, async () => {
               let tab = null;
               try { tab = window.open('', '_blank'); } catch (err) { /* the link below appears anyway */ }
@@ -4358,8 +4359,8 @@
               status.textContent = ' added -- the entry leaves the list on the next refresh';
             }),
           });
-          const no = el('button', {
-            className: 'srw-btn srw-btn-sm', textContent: 'Not this', title: 'This is another film: do not suggest this group for this folder again',
+          const no = window.SRW.iconButton('button', 'faXmark', 'Not this', {
+            className: 'srw-btn srw-btn-sm', title: 'Not this: it is another film, do not suggest this group for this folder again',
             onClick: async () => {
               const r = await window.SRW.runOp('movies_compare_groups_ignore', { folder_key: p.key, group_id: c.group.id });
               if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
@@ -4422,27 +4423,38 @@
   // scraper handles its address. Stash's group scrapers read a page only, so the way TO a page is either a title search at a source of the
   // sidecar's (the select; AdultDVDEmpire today) or a pasted page address. "Preview" opens the page in a new tab; only "Create group"
   // creates anything. `onCreate({scrape_url})` is the row's create call.
+  // The number behind the icon ("how many it is about"), as on the buttons of the selection bar.
+  function setButtonCount(btn, n, words) {
+    let node = btn.querySelector('.srw-btn-number');
+    if (!node) { node = window.SRW.el('span', { className: 'srw-btn-number' }); btn.appendChild(node); }
+    node.textContent = ` ${n}`;
+    btn.title = words; btn.setAttribute('aria-label', words);
+  }
+
+  const providerPageLink = (url) => window.SRW.iconButton('a', 'faArrowUpRightFromSquare', 'Provider page', { className: 'srw-btn srw-btn-sm', href: url, target: '_blank',
+    rel: 'noopener noreferrer', title: 'Provider page: the page of this film at its source (new tab)' });
+
   let groupSourcesCache = null;
   function buildGroupScrape(initial, onCreate) {
     const { el, confirmInline } = window.SRW;
     const PAGE = '__page';
     const select = el('select', { className: 'srw-filter-preset-select' });
     const input = el('input', { type: 'search', className: 'srw-search-input', value: initial || '' });
-    const goBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go' });
+    const goBtn = window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm' });
     const status = el('span', { className: 'srw-key-status' });
     const sitesNote = el('div', { className: 'srw-hint' });
     const results = el('div');
     let sources = [];
-    // One result = cover, title, "Preview" (the page itself in a new tab: that is where it reads well) and "Create group" (Stash's scraper reads
+    // One result = cover, title, "Provider page" (the page itself in a new tab: that is where it reads well) and "Create group" (Stash's scraper reads
     // the page and the group is created with that data).
     const resultRow = (url, title, image, type) => el('div', { className: 'srw-manual-search-result' }, [
       image ? el('img', { className: 'srw-film-thumb srw-film-thumb-sm', src: window.SRW.imageSrc(image), alt: '', loading: 'lazy' }) : null,
       el('span', { className: 'srw-release-title', textContent: title || url }),
       type ? el('span', { className: 'srw-review-candidate-meta', textContent: type }) : null,
-      el('a', { className: 'srw-btn srw-btn-sm', href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview', title: 'Open the page in a new tab' }),
-      el('button', {
-        className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Create group',
-        title: "Stash's group scraper reads this page; the group is created with that data and the scene(s) go in it",
+      providerPageLink(url),
+      window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group', {
+        className: 'srw-btn srw-btn-sm srw-btn-primary',
+        title: "Create group: Stash's group scraper reads this page; the group is created with that data and the scene(s) go in it",
         onClick: (e) => confirmInline(e.currentTarget, title ? `Create the group "${title}" from this page?` : 'Create the group from this page? Name and data come from the scraper.',
           () => onCreate({ scrape_url: url })),
       }),
@@ -4535,8 +4547,8 @@
       results.appendChild(movieHits(res.results, (c) => [movieCover(c),
         el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
         el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${Math.round((seconds || 0) / 60)} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
-        c.url ? el('a', { className: 'srw-btn srw-btn-sm', href: c.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Preview' }) : null,
-        el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Reset the scene + ${verb} from this movie`,
+        c.url ? providerPageLink(c.url) : null,
+        el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: `Reset the scene + ${verb} from this movie`,
           onClick: (e) => confirmInline(e.currentTarget, `${groupName ? `Complete the group "${groupName}" with` : 'Make the group from'} "${c.title}" (${c.year || '?'}) of ThePornDB? ${resetText}`, () => run({ tpdb_id: c.id })) }),
       ].filter(Boolean)));
     }
@@ -4544,10 +4556,10 @@
     const nameInput = el('input', { type: 'text', className: 'srw-input', value: guess });
     root.append(...[
       el('p', { className: 'srw-hint', textContent: `The file is the whole film, not the scene whose id it carries. ${groupName ? `It is in the group "${groupName}" already: reset the scene, or pick the film at ThePornDB to complete the group too.` : 'Pick the film at ThePornDB (StashDB has no movies), or use a name.'}` }),
-      groupName ? el('div', { className: 'srw-toolbar' }, [el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: `Reset the scene (it stays in "${groupName}")`,
+      groupName ? el('div', { className: 'srw-toolbar' }, [el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: `Reset the scene (it stays in "${groupName}")`,
         onClick: (e) => confirmInline(e.currentTarget, `Reset the scene? ${resetText}`, () => run({ name: groupName })) })]) : null,
-      el('span', {}, [input, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Go', onClick: search }), searchStatus]), results,
-      groupName ? null : el('div', { className: 'srw-toolbar' }, [nameInput, el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Reset the scene + make the group from this name',
+      el('span', {}, [input, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: search }), searchStatus]), results,
+      groupName ? null : el('div', { className: 'srw-toolbar' }, [nameInput, el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Reset the scene + make the group from this name',
         onClick: (e) => confirmInline(e.currentTarget, `Make the group "${nameInput.value}" (name only) and put this file in it? ${resetText}`, () => run({ name: nameInput.value })) })]),
       status].filter(Boolean));
     search();
@@ -4583,18 +4595,18 @@
     };
     const ask = (button, text, body) => confirmInline(button, text(sceneIds().length), () => doCreate(body()));
     suggestions.replaceChildren(...groups.map((g) => {
-      const add = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Add to that group',
+      const add = window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to that group', { className: 'srw-btn srw-btn-sm srw-btn-primary',
         onClick: (e) => ask(e.currentTarget, (n) => `Add ${n} scene(s) to the existing group "${g.name}"?`, () => ({ group_id: g.id })) });
       return el('div', { className: 'srw-toolbar' }, [el('span', { className: 'srw-history-category', textContent: `existing group "${g.name}" (${g.date || 'no date'}, ${g.scenes} scene(s))` }),
-        el('a', { href: `/groups/${g.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: 'open ↗' }), add]);
+        window.SRW.buildStashLink('group', g.id), add]);
     }));
     // A group of the same name can be ANOTHER film (a remake, a reused title): then a new group is created instead of joining it (v0.212.3).
     actions.append(
-      el('button', { className: 'srw-btn srw-btn-sm', textContent: groups.length ? 'Create new group' : 'Create group',
-        title: groups.length ? 'The suggested groups are other films: create a separate group for these videos' : '',
+      window.SRW.iconButton('button', ['faFilm', 'faPlus'], groups.length ? 'Create new group' : 'Create group', { className: 'srw-btn srw-btn-sm',
+        title: groups.length ? 'Create new group: the suggested groups are other films, create a separate group for these videos' : '',
         onClick: (e) => ask(e.currentTarget, (n) => `Create the group "${titleInput.value}" with ${n} scene(s)?`, () => ({ title: titleInput.value, group_id: null })) }),
-      el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Scrape…',
-        title: 'Find the film at a source (title search or a page address), look at what Stash scrapes from it, and create the group with that data',
+      window.SRW.iconButton('button', 'faWandMagicSparkles', 'Scrape…', { className: 'srw-btn srw-btn-sm',
+        title: 'Scrape: find the film at a source (title search or a page address), look at what Stash scrapes from it, and create the group with that data',
         onClick: () => { if (scrapePanel.childNodes.length) { scrapePanel.replaceChildren(); return; } scrapePanel.replaceChildren(buildGroupScrape(titleInput.value, doCreate)); } }));
     return el('div', { className: 'srw-group-tools' }, [
       ...picks.map((p) => el('div', { className: 'srw-group-video' }, [el('label', {}, [p.box, ` ${p.v.file} `]), el('span', { className: 'srw-release-date', textContent: `${p.v.minutes} min` }),
@@ -4671,7 +4683,7 @@
     let libLoaded = false;
     const libStatus = el('span', { className: 'srw-key-status' });
     const libSummary = el('span', { className: 'srw-hint' });
-    const applyClearBtn = el('button', { className: 'srw-btn srw-btn-primary', textContent: 'Use the existing file for the clear ones' });
+    const applyClearBtn = window.SRW.iconButton('button', 'faCheckDouble', 'Use the existing file for the clear ones', { className: 'srw-btn srw-btn-primary' });
     applyClearBtn.hidden = true;
     const libView = window.SRW.buildFilteredPagedList({
       filters: ['search'], perPage: 25, emptyText: 'Nothing to show.',
@@ -4694,10 +4706,10 @@
           el('div', { className: 'srw-hint', textContent: `${v.verdict === 'clear' ? 'Length fits' : `ThePornDB says ${v.expected_min ? Math.round(v.expected_min) : '?'} min, the file has ${Math.round(v.minutes)} min`}; the file ${what}.${window.SRW.whisparrOn() ? ` Whisparr entry ${v.whisparr_entry}.` : ''}` }),
           window.SRW.buildStashLink('scene', v.scene_id),
           group ? window.SRW.buildStashLink('group', group.id, 'Open group') : null,
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Use the existing file',
+          window.SRW.iconButton('button', 'srwFileCheck', 'Use the existing file', { className: 'srw-btn srw-btn-sm',
             onClick: (e) => confirmInline(e.currentTarget, v.verdict === 'clear' ? `Use the existing file for "${v.title}"? Nothing is downloaded, moved or deleted.`
               : `The length does not fit. Use the existing file for "${v.title}" anyway? Nothing is downloaded, moved or deleted.`, () => act(v.verdict !== 'clear')) }),
-          el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Keep searching', title: 'The file is not good enough (e.g. 480p): the movie stays on the wishlist and leaves this list',
+          window.SRW.iconButton('button', 'faHeart', 'Keep on the wishlist', { className: 'srw-btn srw-btn-sm', title: 'Keep on the wishlist: the file is not good enough (e.g. 480p), the movie stays on the wishlist and leaves this list',
             onClick: async () => { await window.SRW.runOp('films_library_keep', { id: v.film_id }); libItems = libItems.filter((x) => x.film_id !== v.film_id); keepLibrary(); libView.reload(); } }),
           rowStatus,
         ]);
@@ -4721,7 +4733,7 @@
         ? `${clear} clear, ${(r.manual || []).length} to decide, ${r.other || 0} wanted movie(s) without a file known in Stash.`
         : `Nothing to decide: no wanted movie has a file in the library (${r.other || 0} wanted movie(s) without a file known in Stash).`;
       applyClearBtn.hidden = !clear;
-      applyClearBtn.textContent = `Use the existing file for the ${clear} clear one(s)`;
+      setButtonCount(applyClearBtn, clear, `Use the existing file for the ${clear} clear one(s)`);
       libView.reset();
     }
     applyClearBtn.addEventListener('click', (e) => confirmInline(e.currentTarget, 'Use the existing file for all clear movies? Nothing is downloaded, moved or deleted; the movies become imported.', async () => {
@@ -4782,8 +4794,8 @@
           el('div', { className: 'srw-review-box' }, [
             el('span', { className: 'srw-history-message', textContent: `${base(x.path)}  →  ${base(x.new_path)}` }),
           ]),
-          el('button', {
-            className: 'srw-btn srw-btn-sm', textContent: 'Rename',
+          window.SRW.iconButton('button', 'faPen', 'Rename', {
+            className: 'srw-btn srw-btn-sm',
             onClick: async (e) => {
               e.target.disabled = true;
               window.SRW.setBusy(rowStatus, ' renaming…');
@@ -4806,8 +4818,8 @@
       status.textContent = ` ${items.length} file(s)`;
       view.reset();
     }
-    const renameAllBtn = el('button', {
-      className: 'srw-btn srw-btn-primary', textContent: 'Rename all',
+    const renameAllBtn = window.SRW.iconButton('button', ['faPen', 'faList'], 'Rename all', {
+      className: 'srw-btn srw-btn-primary',
       onClick: (e) => confirmInline(e.currentTarget, `Rename all ${items.length} file(s)? Stash keeps each scene.`,
         async () => {
           window.SRW.setBusy(status, ` renaming ${items.length} file(s) and rescanning -- can take a few minutes…`);
@@ -4827,7 +4839,7 @@
           + 'the folders are rescanned afterwards. Every rename is logged in History.',
       }),
       el('div', { className: 'srw-toolbar' }, [
-        el('button', { className: 'srw-btn', textContent: 'Find files', onClick: () => load() }), renameAllBtn, status,
+        window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Find files', { className: 'srw-btn', onClick: () => load() }), renameAllBtn, status,
       ]),
       listSlot,
     ]);
@@ -5681,7 +5693,7 @@
         });
         if (c.provider_scene_id) {
           if (dryRunButton) {
-            actions.push(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faEye'], 'Dry run', {
+            actions.push(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faCircleInfo'], 'Dry run', {
               className: 'srw-btn', title: 'Dry run: search and show what would be grabbed -- nothing is downloaded',
               onClick: async (e) => {
                 const b = e.currentTarget; b.disabled = true; window.SRW.setBusy(result, 'searching…');
@@ -6287,13 +6299,13 @@
       reviewStatus.textContent = ` ${reviewScenes.length} shown`;
       const identified = active.filter((x) => x.provider_ids > 0).length;
       closeIdentifiedBtn.hidden = !identified || reviewTab !== 'scene'; // not for films: an id alone does not finish a film (it needs its Group)
-      closeIdentifiedBtn.textContent = `Close the ${identified} identified one(s)`;
+      setButtonCount(closeIdentifiedBtn, identified, `Close the ${identified} identified one(s): takes the review tag off every scene of this list that has a provider id now`);
       if (reviewView) reviewView.reload();
     };
 
     // Scenes that were identified some other way (they carry a provider id now) can leave the list in one go: the same "Review done" as in the viewer,
     // one scene after the other (each is backed up first).
-    const closeIdentifiedBtn = el('button', { className: 'srw-btn', textContent: 'Close the identified ones', hidden: true,
+    const closeIdentifiedBtn = window.SRW.iconButton('button', 'faCheckDouble', 'Close the identified ones', { className: 'srw-btn', hidden: true,
       title: 'Takes the review tag off every scene of this list that has a provider id now' });
     closeIdentifiedBtn.addEventListener('click', () => {
       const todo = allReview.filter((x) => (x.kind || 'scene') === reviewTab && x.provider_ids > 0 && x.status !== 'dismissed');
@@ -6442,7 +6454,7 @@
       const dismissed = x.status === 'dismissed';
       const exact = (x.hit || []).some((m) => m.kind === 'exact');
       const action = dismissed
-        ? el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Restore', onClick: async () => { if (await setReviewStatus(x.id, 'restore')) loadReview(); } })
+        ? window.SRW.iconButton('button', 'faRotateLeft', 'Restore', { className: 'srw-btn srw-btn-sm', onClick: async () => { if (await setReviewStatus(x.id, 'restore')) loadReview(); } })
         : el('button', { className: 'btn btn-outline-danger srw-btn-fit srw-btn-dismiss', textContent: 'Dismiss',
           title: 'No provider will ever know it: leaves every list but “Dismissed”; the scene and its file stay as they are',
           onClick: async () => {
@@ -6465,7 +6477,7 @@
         reviewCompare(x),
         x.hit ? reviewHit(x) : null,
         el('div', { className: 'srw-hint srw-maintenance-file-path', textContent: x.path || '' }),
-        el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Review', onClick: () => openReview(x.id) }),
+        window.SRW.iconButton('button', 'faCodeCompare', 'Review', { className: 'srw-btn srw-btn-sm srw-btn-primary', onClick: () => openReview(x.id) }),
         action,
       ].filter(Boolean)), {});
     }
@@ -6516,11 +6528,11 @@
             if (r.error) { window.SRW.notify('Movies', r.error, 'error'); return; }
             window.SRW.notify('Movies', text, 'success'); closeReview(); loadReview();
           };
-          const setBtn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Set studio' });
+          const setBtn = window.SRW.iconButton('button', 'faCheck', 'Set studio', { className: 'srw-btn srw-btn-sm srw-btn-primary' });
           setBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
             `Set the studio of the Group(s) to “${studioIn.value}”? A studio of that exact name is used, otherwise it is created.`,
             async () => finish(await window.SRW.runOp('compare_group_studio', { scene_id: s.id, name: studioIn.value }), `Studio set to ${studioIn.value}.`)));
-          const clearBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Remove the studio from the Group' });
+          const clearBtn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-danger', textContent: 'Remove the studio from the Group' });
           clearBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget, 'Remove the studio from the Group(s) of this film?',
             async () => finish(await window.SRW.runOp('compare_group_studio', { scene_id: s.id, clear: true }), 'Studio removed from the Group.')));
           box.replaceChildren(el('h5', { textContent: 'Movie / Group' }),
@@ -6533,7 +6545,7 @@
           closeReview(); loadReview();
         };
         const candidateRow = (c) => {
-          const btn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Create group from this movie' });
+          const btn = window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group from this movie', { className: 'srw-btn srw-btn-sm srw-btn-primary' });
           btn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
             `Create the Group “${c.title}” (${c.year || '?'}) from ThePornDB and put ${info.scene_ids.length} scene(s) of this folder in it? Group data only; the studio is set only when a local one exists.`,
             async () => {
@@ -6559,7 +6571,7 @@
         const sameGroups = el('div', {}, (info.same_title_groups || []).length ? [
           el('div', { className: 'srw-hint', textContent: 'A Group with this title already exists -- put the film into it:' }),
           ...info.same_title_groups.map((g) => {
-            const btn = el('button', { className: 'srw-btn srw-btn-sm srw-btn-primary', textContent: 'Add to this group' });
+            const btn = window.SRW.iconButton('button', ['faLayerGroup', 'faPlus'], 'Add to this group', { className: 'srw-btn srw-btn-sm srw-btn-primary' });
             btn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
               `Put ${info.scene_ids.length} scene(s) of this folder into the existing Group “${g.name}”?`,
               async () => {
@@ -6599,7 +6611,7 @@
         const lastMovies = window.SRW.recallResult(`moviehits:${s.id}`);
         if (lastMovies && lastMovies.value) { q.value = lastMovies.value.q || q.value; showMovieResults(lastMovies.value.r); results.prepend(window.SRW.keptNote(lastMovies.at)); }
         const nameInput = el('input', { type: 'text', value: info.title, style: 'width: 20rem', title: 'Name of the Group' });
-        const manualBtn = el('button', { className: 'srw-btn srw-btn-sm', textContent: 'Create group from the folder name' });
+        const manualBtn = window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group from the folder name', { className: 'srw-btn srw-btn-sm' });
         manualBtn.addEventListener('click', (e) => window.SRW.confirmInline(e.currentTarget,
           `Create the Group “${nameInput.value}” without provider data and put ${info.scene_ids.length} scene(s) of this folder in it?`,
           async () => {
@@ -6668,7 +6680,7 @@
       if (reviewOpenId !== id) return;
       const back = () => { stopReviewPlayers(); openReview(id); };
       if (r.error || !r.a || r.a.missing || !r.b || r.b.missing) {
-        reviewViewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error || 'one of the scenes is gone'}` }), el('button', { className: 'srw-btn', textContent: 'Back', onClick: back }));
+        reviewViewer.replaceChildren(el('p', { className: 'srw-hint', textContent: `error: ${r.error || 'one of the scenes is gone'}` }), window.SRW.iconButton('button', 'faArrowLeft', 'Back', { className: 'srw-btn', onClick: back }));
         return;
       }
       const column = (heading, name, sc) => {
