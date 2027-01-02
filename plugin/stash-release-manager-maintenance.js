@@ -2617,7 +2617,7 @@
       ]));
     }
 
-    async function analyse(root, keepStatus) {
+    async function analyse(root) {
       // It takes minutes (measured: 4:44 for about 100 files): a spinner and the running time show that it is working (v0.266.5).
       const text = el('span');
       const clock = el('strong');
@@ -2633,7 +2633,7 @@
         clock.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
       };
       tick();
-      if (keepStatus) resultSlot.prepend(busy); else resultSlot.replaceChildren(busy); // an update keeps the old result visible below
+      resultSlot.replaceChildren(busy);
       const timer = window.setInterval(tick, 1000);
       analysing = true;
       let r;
@@ -3064,8 +3064,7 @@
               window.SRW.setBusy(rowStatus, ' linking…');
               const r = await window.SRW.runOp('movies_link_tpdb', { group_id: x.group_id, tpdb_id: c.id });
               if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
-              window.SRW.setBusy(rowStatus, `linked${(r.filled || []).length ? ` (filled: ${r.filled.join(', ')})` : ''} -- analysing again…`);
-              analyse(root, true);
+              await afterGroupLink(root, x, rowStatus, `linked${(r.filled || []).length ? ` (filled: ${r.filled.join(', ')})` : ''}`);
             }),
           }),
         ].filter(Boolean)));
@@ -3156,6 +3155,16 @@
       shown.r.items = shown.r.items.filter((i) => !gone.has(String(i.scene_id))).concat(again.items || []);
       redraw();
       return true;
+    }
+
+    // A Group was linked to its movie: only the files of that Group are looked at again. (Until 0.336.1 the whole source was analysed: minutes for
+    // one row, and with no folder ticked nothing ran at all while the row kept its spinner.)
+    async function afterGroupLink(root, x, rowStatus, text) {
+      window.SRW.setBusy(rowStatus, `${text} -- checking this file again…`);
+      const ids = shown.r.items.filter((i) => String(i.group_id) === String(x.group_id)).map((i) => i.scene_id);
+      let ok = false;
+      try { ok = await reanalyseRow(root, ids, rowStatus); } catch (e) { rowStatus.textContent = ` ${text}, but the new check failed: ${e.message}`; }
+      if (ok) window.SRW.notify('Import folder', `"${x.title}": ${text}. The file was checked again; it can be in another tab now.`, 'success');
     }
 
     // The releases of one film (v0.270.13): this file next to the other files of its Group -- resolution, codec, bit rate, size, length --

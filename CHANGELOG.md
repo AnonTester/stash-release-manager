@@ -6,6 +6,11 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.336.2
+
+- Import folder, "Link this movie": only the files of that Group are checked again, which takes seconds. Before, the whole folder was analysed again, and when no folder was ticked the row said "analysing again…" for ever although nothing ran.
+- Plugin reload is enough.
+
 ## 0.336.1
 
 - "Scrape..." for a group: when the site no longer has the page (some shops send you to their start page instead), the message says so. Before, Stash's own "Internal system error ... index out of range" was shown.
