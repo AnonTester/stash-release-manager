@@ -2793,7 +2793,7 @@
         tab('ready', 'Ready', group('Ready to import', of('ready'), 'ready', root,
           'The scene already has a provider id and the fingerprints match. Import = apply the provider\'s metadata (title, date, studio, performers; VR tag for VR files), move to the naming scheme, keep .funscript/.srt/.vtt, junk to the recycle bin.')),
         tab('movie', 'Movies', group('Movie scenes (grouped)', of('movie'), 'movie', root,
-          'The scene is in one Stash group that has a ThePornDB movie link (or you marked the scene Organized). It goes to Movies/<Title> (<Year>)/<Title> (<Year>) [- part N] <Quality> -- the layout of the film import; title and year come from the group. Nothing is looked up at the providers and the scene keeps the metadata you gave it. A scene in a group without a link stays under Unknown until you mark it Organized in Stash.')),
+          'The scene is in one Stash group that has a ThePornDB movie link or a page you chose with "Complete this group" (or you marked the scene Organized). It goes to Movies/<Title> (<Year>)/<Title> (<Year>) [- part N] <Quality> -- the layout of the film import; title and year come from the group. Nothing is looked up at the providers and the scene keeps the metadata you gave it. A scene in a group without a link stays under Unknown until you mark it Organized in Stash.')),
         tab('identify', 'Identified', group('Identified by fingerprint', of('identify'), 'identify', root,
           'No id yet, but the provider knows this exact file.')),
         tab('review', 'Needs a look', group('Needs a look', of('review'), 'review', root,
@@ -3034,53 +3034,20 @@
       return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'), ...deleteTools, useGroupBtn, manyGroups, entryBtn, tpdbBtn, makeBtn, identBtn, parkBtn, doneSlot, panel, tpdbPanel];
     }
 
-    // A file whose Group exists (e.g. scraped from a shop page) but has no ThePornDB movie link yet (v0.227.0): search the movie at ThePornDB and
-    // link it -- the link makes the Group a confirmed film for the import; the Group's empty fields are filled from it, nothing that is set changes.
-    function tpdbTools(x, rowStatus, root) {
-      const { confirmInline } = window.SRW;
-      const panel = el('div', { className: 'srw-manual-search-panel' });
-      const input = el('input', { type: 'search', className: 'srw-search-input', value: x.title || '' });
-      const results = el('div');
-      const searchStatus = el('span', { className: 'srw-key-status' });
-      async function search(fresh = false) {
-        const q = input.value.trim();
-        if (!q) return;
-        window.SRW.setBusy(searchStatus, 'searching…');
-        results.replaceChildren();
-        const kept = fresh ? null : window.SRW.recallResult(`tpdb2:${x.group_id}:${q}`);
-        const res = kept ? kept.value : await window.SRW.runOp('movies_tpdb_search', { q, minutes: x.minutes });
-        if (res.error) { searchStatus.textContent = ` error: ${res.error}`; return; }
-        if (!kept) window.SRW.keepResult(`tpdb2:${x.group_id}:${q}`, res);
-        searchStatus.textContent = kept ? `kept from ${new Date(kept.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : '';
-        if (!(res.results || []).length) { results.appendChild(el('p', { className: 'srw-hint', textContent: 'ThePornDB found nothing. Try fewer words.' })); return; }
-        results.appendChild(movieHits(res.results, (c) => [movieCover(c),
-          el('span', { className: 'srw-release-title', textContent: c.title || '?' }),
-          el('span', { className: 'srw-review-candidate-meta', textContent: [c.year || '?', c.site, c.minutes ? `${c.minutes} min` : 'no length', `file ${x.minutes} min`, c.length_ok ? '✓ length matches' : null].filter(Boolean).join(' · ') }),
-          c.url ? providerPageLink(c.url) : null,
-          window.SRW.iconButton('button', 'faLink', 'Link this movie', {
-            className: 'srw-btn srw-btn-sm srw-btn-primary',
-            title: 'Link this movie: adds the ThePornDB page to the Group and fills the Group fields that are empty; nothing that is set changes',
-            onClick: (e) => confirmInline(e.currentTarget, `Link the Group "${x.title}" to the ThePornDB movie "${c.title}" (${c.year || '?'})?`, async () => {
-              window.SRW.setBusy(rowStatus, ' linking…');
-              const r = await window.SRW.runOp('movies_link_tpdb', { group_id: x.group_id, tpdb_id: c.id });
-              if (r.error) { rowStatus.textContent = ` error: ${r.error}`; return; }
-              await afterGroupLink(root, x, rowStatus, `linked${(r.filled || []).length ? ` (filled: ${r.filled.join(', ')})` : ''}`);
-            }),
-          }),
-        ].filter(Boolean)));
-      }
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(true); });
-      const btn = window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete via ThePornDB…', {
+    // A file whose Group exists but is not confirmed as its movie yet: "Complete this group" (v0.337.0; before only a ThePornDB search, v0.227.0).
+    function groupTools(x, rowStatus, root) {
+      const btn = window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete this group', {
         className: 'srw-btn srw-btn-sm',
-        title: 'Complete via ThePornDB: search the movie there and link it to this Group; the import then takes the Group for a confirmed film',
+        title: 'Complete this group: fill it from its own page, ThePornDB, AdultDVDEmpire or any page address; that also confirms the movie for the import',
         onClick: () => {
-          if (panel.childNodes.length) { panel.replaceChildren(); return; }
-          panel.replaceChildren(el('span', {}, [input, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: () => search(true) }), searchStatus]), results);
-          search();
+          const modal = window.SRW.openModal('Complete this group', buildCompleteGroup({ groupId: x.group_id, name: x.title, minutes: x.minutes, onDone: (r) => {
+            modal.close();
+            return afterGroupLink(root, x, rowStatus, (r.filled || []).length ? `filled: ${r.filled.join(', ')}` : 'linked');
+          } }), { size: 'modal-lg', subtitle: (x.groups || [])[0] || x.title });
         },
       });
       return [window.SRW.buildStashLink('scene', x.scene_id, 'Play in Stash'),
-        window.SRW.buildStashLink('group', x.group_id, 'Open group'), order(btn, 40), panel];
+        window.SRW.buildStashLink('group', x.group_id, 'Open group'), order(btn, 40)];
     }
 
     // The provider has this id but cannot confirm the FILE by fingerprint (no fingerprints stored there, or they differ): after looking at it
@@ -3341,7 +3308,7 @@
           if (picks[x.scene_id]) rowStatus.textContent = ` picked: ${picks[x.scene_id].title} -- press "Import picked" above`;
         }
         if (x.can_trust) parts.push(order(trustButton(x, rowStatus, root), 12));
-        if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? tpdbTools(x, rowStatus, root) : []) : manualTools(x, rowStatus, root)));
+        if (x.file_id) parts.push(...(x.group_id ? (x.kind === 'unknown' ? groupTools(x, rowStatus, root) : []) : manualTools(x, rowStatus, root)));
       }
       // The shared row layout (v0.272.1): text on the left, the buttons in one column on the right in a fixed order; what they open
       // (search panels, suggestions) spans the row below.
@@ -4500,7 +4467,8 @@
     rel: 'noopener noreferrer', title: 'Provider page: the page of this film at its source (new tab)' });
 
   let groupSourcesCache = null;
-  function buildGroupScrape(initial, onCreate) {
+  // `action` (v0.337.0) = the button of a result when it is not "Create group": {icon, label, title, ask(title)}.
+  function buildGroupScrape(initial, onCreate, action = null) {
     const { el, confirmInline } = window.SRW;
     const PAGE = '__page';
     const select = el('select', { className: 'srw-filter-preset-select' });
@@ -4517,7 +4485,8 @@
       el('span', { className: 'srw-release-title', textContent: title || url }),
       type ? el('span', { className: 'srw-review-candidate-meta', textContent: type }) : null,
       providerPageLink(url),
-      window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group', {
+      action ? window.SRW.iconButton('button', action.icon, action.label, { className: 'srw-btn srw-btn-sm srw-btn-primary', title: action.title,
+        onClick: (e) => confirmInline(e.currentTarget, action.ask(title), () => onCreate({ scrape_url: url })) }) : window.SRW.iconButton('button', ['faFilm', 'faPlus'], 'Create group', {
         className: 'srw-btn srw-btn-sm srw-btn-primary',
         title: "Create group: Stash's group scraper reads this page; the group is created with that data and the scene(s) go in it",
         onClick: (e) => confirmInline(e.currentTarget, title ? `Create the group "${title}" from this page?` : 'Create the group from this page? Name and data come from the scraper.',
@@ -4605,6 +4574,48 @@
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') search(true); });
     search();
     return el('div', {}, [el('span', {}, [input, window.SRW.iconButton('button', 'faMagnifyingGlass', 'Search', { className: 'srw-btn srw-btn-sm', onClick: () => search(true) }), status]), results]);
+  }
+
+  // "Complete this group" (v0.337.0), for Import folder and the group window: what the group lacks comes from a page of its own links, from ThePornDB, or
+  // from a page found at a shop / pasted. Only empty fields are filled; the choice confirms the movie for the import. `onDone(result)` after a success.
+  function buildCompleteGroup({ groupId, name, minutes, onDone }) {
+    const { el, confirmInline, notify } = window.SRW;
+    const status = el('div', { className: 'srw-key-status' });
+    const own = el('div');
+    const run = async (op, args) => {
+      window.SRW.setBusy(status, op === 'movies_complete_group' ? 'reading the page…' : 'linking…');
+      let r;
+      try { r = await window.SRW.runOp(op, { group_id: groupId, ...args }); } catch (e) { r = { error: e.message }; }
+      status.textContent = r.error ? `Error: ${r.error}` : '';
+      if (r.error) return;
+      notify('Complete this group', `"${r.name}": ${(r.filled || []).length ? `filled: ${r.filled.join(', ')}` : 'nothing was empty'}.${r.page_title && r.page_title !== r.name ? ` The page calls it "${r.page_title}".` : ''}`, 'success');
+      await onDone(r);
+    };
+    const fill = { icon: 'faLink', label: 'Fill from this page', title: 'Fill from this page: adds it to the links of the group and fills what is empty; what is set stays',
+      ask: (title) => `Fill the empty fields of "${name}" from ${title ? `"${title}"` : 'this page'}? What is set stays.` };
+    const fromPage = ({ scrape_url: url }) => run('movies_complete_group', { url });
+    (async () => {
+      const r = await window.SRW.runOp('movies_group_pages', { group_id: groupId });
+      if (r.error) { own.replaceChildren(el('p', { className: 'srw-hint', textContent: `Error: ${r.error}` })); return; }
+      own.replaceChildren(...[
+        el('p', { className: 'srw-hint', textContent: r.missing.length ? `Empty in this group: ${r.missing.join(', ')}.` : 'Date, duration, director, synopsis, studio and cover are set.' }),
+        ...r.pages.map((p) => el('div', { className: 'srw-manual-search-result' }, [
+          el('span', { className: 'srw-release-title', textContent: p.url.replace(/^https?:\/\/(www\.)?/, '') }),
+          el('span', { className: 'srw-review-candidate-meta', textContent: `link of this group, read by ${p.scraper}` }), providerPageLink(p.url),
+          window.SRW.iconButton('button', fill.icon, fill.label, { className: 'srw-btn srw-btn-sm srw-btn-primary', title: fill.title,
+            onClick: (e) => confirmInline(e.currentTarget, fill.ask(null), () => fromPage({ scrape_url: p.url })) }),
+        ])),
+      ]);
+    })();
+    const pane = (make) => { const node = el('div'); return { pane: node, onShow: () => { if (!node.childNodes.length) node.appendChild(make()); } }; };
+    const panes = [
+      { key: 'theporndb', label: 'ThePornDB', ...pane(() => buildMovieSearch({ initial: name, minutes, action: (c) => window.SRW.iconButton('button', 'faLink', 'Link this movie', {
+        className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Link this movie: its page is added to the links of the group, its data fills what is empty; what is set stays',
+        onClick: (e) => confirmInline(e.currentTarget, `Link "${name}" to the ThePornDB movie "${c.title}" (${c.year || '?'}) and fill what is empty? What is set stays.`,
+          () => run('movies_link_tpdb', { tpdb_id: c.id })) }) })) },
+      { key: 'pages', label: 'AdultDVDEmpire / page address', ...pane(() => buildGroupScrape(name, fromPage, fill)) },
+    ];
+    return el('div', {}, [own, status, window.SRW.buildPaneTabs(panes, 'srw:complete-group-tab'), ...panes.map((p) => p.pane)]);
   }
 
   // "This is the whole film" -- a file that is a whole film but carries the id of ONE of its scenes: the scene is reset and the film's Group made (or
@@ -7083,5 +7094,5 @@
     return section;
   }
 
-  window.SRW_Maintenance = { render, buildMovieSearch, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { refreshAreas(); return AREAS.filter((a) => areaShown(a, contentScope)).map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
+  window.SRW_Maintenance = { render, buildMovieSearch, buildCompleteGroup, openCompare: (pairId) => buildCompareSection('viewer').openPair(pairId), get areas() { refreshAreas(); return AREAS.filter((a) => areaShown(a, contentScope)).map((a) => ({ key: a.key, label: a.label, hint: a.hint, group: (AREA_GROUPS.find((g) => g.key === a.group) || {}).label })); } };
 })();

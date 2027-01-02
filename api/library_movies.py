@@ -49,6 +49,25 @@ def has_cover(group):
     return bool(path) and "default=true" not in path
 
 
+def _same_url(url):
+    return (url or "").strip().rstrip("/").lower()
+
+
+def confirm_group(db, group_id, url):
+    """The user chose this page for the group: its movie is confirmed (v0.337.0)."""
+    with db.connect() as conn:
+        conn.execute("INSERT INTO group_confirmed (group_id, url) VALUES (?, ?) ON CONFLICT(group_id) DO UPDATE SET url = excluded.url", (str(group_id), url))
+
+
+def is_confirmed(db, group):
+    """Did the user choose a page for this group, and does the group still have it among its links?"""
+    if db is None:
+        return False
+    with db.connect() as conn:
+        row = conn.execute("SELECT url FROM group_confirmed WHERE group_id = ?", (str(group["id"]),)).fetchone()
+    return bool(row) and _same_url(row["url"]) in {_same_url(u) for u in group.get("urls") or []}
+
+
 def _local_path(url):
     """Stash hands out picture links with the address the sidecar reaches it by (an internal host). The browser must load them from the address
     it opened Stash with, so only the path and query are kept: /performer/12/image?t=...."""
@@ -182,7 +201,7 @@ class Movies:
             groups.append({"group_id": group_id, "scene_index": index})
             self.stash._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }",
                                 {"i": {"id": sid, "groups": groups}})
-        return {"group_id": group_id, "title": title, "scenes": len(scene_ids)}
+        return {"group_id": group_id, "title": title, "scenes": len(scene_ids), **({"page": scraped["urls"][0]} if scraped else {})}
 
     # ---------- Groups from a scraped page (v0.212.0) ----------
     # Like the Edit Group page of Stash: the page is read by whichever of Stash's installed GROUP scrapers handles its address
@@ -442,29 +461,68 @@ class Movies:
 
     def link_group_to_tpdb(self, movie, group_id, link_needle="theporndb.net/movies/"):
         """Adds the ThePornDB movie page to the Group's links (the import takes a Group with that link for a confirmed film) and
-        fills what the Group lacks: date, length, director, synopsis, studio (only a local one). Nothing that is set is changed, the name
-        stays, no cover is touched. Returns {"group_id", "name", "link", "filled", "notes"}."""
-        g = self.stash._graphql("query($id: ID!) { findGroup(id: $id) { id name date duration director synopsis urls studio { id } } }",
-                                {"id": str(group_id)})["findGroup"]
-        if not g:
-            raise ValueError("group not found")
-        inp, notes = self.tpdb_group_input(movie, self.local_studio_index(), images=False)
+        fills what the Group lacks: date, length, director, synopsis, studio (only a local one), cover when it has none. Nothing that is set
+        is changed, the name stays. Returns {"group_id", "name", "link", "filled", "notes"}."""
+        g = self._group_to_fill(group_id)
+        inp, notes = self.tpdb_group_input(movie, self.local_studio_index(), images=self._cover_missing(g))
         link = next((u for u in inp["urls"] if link_needle in u), None)
         if not link:
             raise ValueError("ThePornDB gave no page for this movie")
-        upd = {"id": str(group_id)}
-        have = {u.rstrip("/").lower() for u in g.get("urls") or []}
-        upd["urls"] = list(g.get("urls") or []) + ([] if link.rstrip("/").lower() in have else [link])
-        filled = []
-        for field in ("date", "duration", "director", "synopsis"):
-            if inp.get(field) and not g.get(field):
-                upd[field] = inp[field]
-                filled.append(field)
-        if inp.get("studio_id") and not g.get("studio"):
-            upd["studio_id"] = inp["studio_id"]
-            filled.append("studio")
-        self.stash._graphql("mutation($i: GroupUpdateInput!) { groupUpdate(input: $i) { id } }", {"i": upd})
+        filled = self._fill_group(g, inp, link)
         return {"group_id": str(group_id), "name": g["name"], "link": link, "filled": filled, "notes": notes}
+
+    # ---------- complete an existing Group from any page a group scraper reads (v0.337.0) ----------
+
+    _FILL_QUERY = ("query($id: ID!) { findGroup(id: $id) { id name aliases date duration director synopsis urls studio { id } tags { id } "
+                   "front_image_path back_image_path } }")
+    _FILL_FIELDS = (("date", "date"), ("duration", "duration"), ("director", "director"), ("synopsis", "synopsis"), ("studio", "studio_id"))  # group, input
+
+    def _group_to_fill(self, group_id):
+        g = self.stash._graphql(self._FILL_QUERY, {"id": str(group_id)})["findGroup"]
+        if not g:
+            raise ValueError("group not found")
+        return g
+
+    @staticmethod
+    def _cover_missing(g, side="front"):
+        """Stash answers with a stand-in picture ("default=true") for a front cover that is not there, and with nothing for the back."""
+        path = g.get(f"{side}_image_path")
+        return "default=true" in (path or "") or (side == "back" and "back_image_path" in g and not path)
+
+    def _fill_group(self, g, inp, link):
+        """Adds the link, and from `inp` (GroupCreateInput) only what the group lacks. Returns the words for what was filled."""
+        have = {_same_url(u) for u in g.get("urls") or []}
+        upd, filled = {"id": str(g["id"]), "urls": list(g.get("urls") or []) + ([] if _same_url(link) in have else [link])}, []
+        for field, key in self._FILL_FIELDS:
+            if inp.get(key) and not g.get(field):
+                upd[key] = inp[key]
+                filled.append(field)
+        for field, key in (("aliases", "aliases"), ("tags", "tag_ids")):
+            if field in g and inp.get(key) and not g[field]:
+                upd[key] = inp[key]
+                filled.append(field)
+        for side in ("front", "back"):
+            if inp.get(f"{side}_image") and self._cover_missing(g, side):
+                upd[f"{side}_image"] = inp[f"{side}_image"]
+                filled.append("cover" if side == "front" else "back cover")
+        self.stash._graphql("mutation($i: GroupUpdateInput!) { groupUpdate(input: $i) { id } }", {"i": upd})
+        return filled
+
+    def group_pages(self, group_id):
+        """What "Complete this group" starts from: the links of the group an installed group scraper reads, and what the group lacks."""
+        g = self._group_to_fill(group_id)
+        pages = [{"url": u, "scraper": self.scraper_for_url(u)} for u in g.get("urls") or [] if "theporndb.net/" not in u.lower()]
+        return {"name": g["name"], "pages": [p for p in pages if p["scraper"]],
+                "missing": [field for field, _ in self._FILL_FIELDS if not g.get(field)] + (["cover"] if self._cover_missing(g) else [])}
+
+    def complete_group_from_page(self, group_id, url):
+        """Reads the page with Stash's group scraper, adds it to the links of the group and fills what the group lacks. Nothing that is set is
+        changed, the name stays. Returns {"group_id", "name", "page_title", "link", "filled"}."""
+        url = (url or "").strip()
+        g = self._group_to_fill(group_id)
+        inp = self.scrape_group_input(url)
+        link = url if _same_url(url) in {_same_url(u) for u in g.get("urls") or []} else inp["urls"][0]
+        return {"group_id": str(group_id), "name": g["name"], "page_title": inp["name"], "link": link, "filled": self._fill_group(g, inp, link)}
 
     # ---------- performers without scenes ----------
 

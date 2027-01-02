@@ -30,6 +30,7 @@ import shared_fingerprint
 import studio_coupling
 import library_check
 import library_check_repo
+import library_movies
 import own_ids
 import quality_profile_repo
 import release_repo
@@ -878,6 +879,8 @@ def movies_create_group(body: dict):
             return {"group_id": res["group_id"], "title": res["name"], "scenes": len(ids), "notes": res["notes"]}
         result = _movies().create_group(body.get("title"), body.get("scene_ids") or [], group_id=body.get("group_id"),
                                         scrape_url=body.get("scrape_url"))
+        if result.get("page"):
+            library_movies.confirm_group(_db, result["group_id"], result["page"])
         kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)  # the video has a group now, a group has a scene
         return result
     except ValueError as e:
@@ -886,7 +889,7 @@ def movies_create_group(body: dict):
 
 @router.post("/movies/tpdb-search")
 def movies_tpdb_search(body: dict):
-    """ThePornDB movie search for a Group that still lacks the link (Import folder > "Complete via ThePornDB")."""
+    """ThePornDB movie search for a Group that still lacks the link ("Complete this group")."""
     client = _get_provider_client("theporndb") if _get_provider_client else None
     if client is None:
         raise HTTPException(status_code=400, detail="ThePornDB is not configured")
@@ -957,6 +960,31 @@ def movies_compare_groups_ignore(body: dict):
 def movies_group_sources():
     """The title-search sources and the installed Stash group scrapers (which page addresses work)."""
     return _movies().group_sources()
+
+
+@router.get("/movies/group-pages/{group_id}")
+def movies_group_pages(group_id: int):
+    """The links of a group that a group scraper reads, and what the group lacks ("Complete this group")."""
+    try:
+        return _movies().group_pages(group_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/movies/complete-group")
+def movies_complete_group(body: dict):
+    """The chosen page fills the empty fields of the group, becomes one of its links and confirms the movie for the import."""
+    if not body.get("group_id") or not body.get("url"):
+        raise HTTPException(status_code=400, detail="group_id and url are required")
+    try:
+        res = _movies().complete_group_from_page(body["group_id"], body["url"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    library_movies.confirm_group(_db, res["group_id"], res["link"])
+    history.add("info", "history", "movies", f"Group {res['name']!r} completed from the page of {res['page_title']!r}"
+                + (f" (filled: {', '.join(res['filled'])})" if res["filled"] else ""), details={"group": res["group_id"], "url": res["link"]})
+    kept_lists.invalidate(_db, *kept_lists.MOVIE_LISTS)
+    return res
 
 
 @router.get("/movies/group-search")

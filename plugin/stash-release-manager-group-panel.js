@@ -75,19 +75,6 @@
     ]), { size: 'modal-xl', onClose: () => { if (changed) onChange(); } });
   }
 
-  // ThePornDB data for a group that has its files (v0.334.0). Not "Link ThePornDB movie": that puts the movie on the wishlist, it would be downloaded again.
-  function buildCompleteFromTpdb(info, onDone) {
-    const { el, notify, confirmInline } = window.SRW;
-    return window.SRW_Maintenance.buildMovieSearch({ initial: info.name, minutes: info.file_minutes, action: (c) => window.SRW.iconButton('button', 'faLink', 'Link this movie', {
-      className: 'srw-btn srw-btn-sm srw-btn-primary', title: 'Link this movie: its page is added to the links of the group, its data fills what is empty',
-      onClick: (e) => confirmInline(e.currentTarget, `Fill the empty fields of "${info.name}" (date, length, director, synopsis, studio) from "${c.title}" and add the link? What is set stays.`, async () => {
-        const r = await window.SRW.runOp('movies_link_tpdb', { group_id: info.id, tpdb_id: c.id });
-        if (r.error) { notify('ThePornDB data', r.error, 'error'); return; }
-        notify('ThePornDB data', `"${r.name}": link added${r.filled.length ? `, filled: ${r.filled.join(', ')}` : ', nothing was empty'}.`, 'success');
-        await onDone();
-      }) }) });
-  }
-
   // A movie in parts (v0.335.0): per part its title, its performers and -- when StashDB knows the scenes of the movie -- what lies in it.
   function buildPartsTool(info, groupId, { onApplied, onClose }) {
     const { el, notify, confirmInline } = window.SRW;
@@ -115,7 +102,7 @@
       const hints = [
         res.scenes.length ? `StashDB knows ${res.scenes.length} scene(s) of this movie: tick what lies in each part. Their performers are added, the scenes count as owned.${res.suggested ? ' The ticks are a guess from the lengths, please check them.' : ''}`
           : (res.people_source ? `StashDB has no scenes of this movie. The performers come from "${res.people_source}" on ThePornDB; which of them are in which part is not known, tick them yourself.`
-            : 'StashDB has no scenes of this movie, and it is not certain which movie on ThePornDB it is. "Complete via ThePornDB" links it, then its performers are offered here.'),
+            : 'StashDB has no scenes of this movie, and it is not certain which movie on ThePornDB it is. "Complete this group" links it, then its performers are offered here.'),
         res.people_missing.length ? `Not in Stash: ${res.people_missing.join(', ')}.` : null, ...res.notes].filter(Boolean);
       holder.replaceChildren(
         ...hints.map((t) => el('p', { className: 'srw-hint', textContent: t })),
@@ -252,9 +239,9 @@
           onClick: () => panelSlot.replaceChildren(window.SRW_Films.buildSceneAssign(info, { onApplied: () => load(), onClose: () => panelSlot.replaceChildren() })) }));
       }
       if (hasFiles && !(movie && movie.tpdb_id)) {
-        actions.appendChild(window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete via ThePornDB', { className: 'srw-btn',
-          title: 'Complete via ThePornDB: find the movie there; its page is added to the links, its data fills what is empty. Nothing goes on the wishlist',
-          onClick: () => panelSlot.replaceChildren(buildCompleteFromTpdb({ ...info, id: groupId }, () => load())) }));
+        actions.appendChild(window.SRW.iconButton('button', ['faLayerGroup', 'faMagnifyingGlass'], 'Complete this group', { className: 'srw-btn',
+          title: 'Complete this group: fill what is empty from its own page, ThePornDB, AdultDVDEmpire or any page address. Nothing goes on the wishlist',
+          onClick: () => panelSlot.replaceChildren(window.SRW_Maintenance.buildCompleteGroup({ groupId, name: info.name, minutes: info.file_minutes, onDone: () => load() })) }));
       }
 
       // 2) the whole movie as ONE file (in the window only for a group without files: it puts the movie on the wishlist)

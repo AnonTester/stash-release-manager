@@ -788,6 +788,10 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
     elif mode == "movies_compare_groups_ignore":
         result = _post(sidecar_url, "/maintenance/movies/compare-groups/ignore",
                        {"folder_key": args.get("folder_key"), "group_id": args.get("group_id"), "undo": bool(args.get("undo"))}, timeout=30)
+    elif mode == "movies_group_pages":
+        result = _get(sidecar_url, f"/maintenance/movies/group-pages/{quote(str(args.get('group_id')))}", timeout=60)
+    elif mode == "movies_complete_group":
+        result = _post(sidecar_url, "/maintenance/movies/complete-group", {"group_id": args.get("group_id"), "url": args.get("url")}, timeout=180)
     elif mode == "movies_group_sources":
         result = _get(sidecar_url, "/maintenance/movies/group-sources", timeout=60)
     elif mode == "movies_group_search":

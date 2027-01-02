@@ -31,6 +31,7 @@ import file_naming
 import film_names
 import history
 import library_check
+import library_movies
 import own_ids
 import quality_detect
 from library_organize import Organizer, VIDEO_EXT, _FP_BATCH, _older_than_release
@@ -656,8 +657,9 @@ class Importer(Organizer):
         tpdb_link = any(re.search(r"theporndb\.net/(?:movies|scenes)/", u or "") for u in group.get("urls") or [])
         item["group_id"] = group["id"]
         item["minutes"] = round((file.get("duration") or 0) / 60, 1)
-        if not (tpdb_link or scene.get("organized")):
-            item["how"] += " has no ThePornDB movie link and the scene is not marked Organized -- mark it Organized to confirm"
+        page = not tpdb_link and library_movies.is_confirmed(self.db, group)  # the user chose its page with "Complete this group" (v0.337.0)
+        if not (tpdb_link or page or scene.get("organized")):
+            item["how"] += " has no ThePornDB movie link and no page you chose -- \"Complete this group\" confirms the movie, or mark the scene Organized"
             return
         item["title"] = group["name"]
         count = group.get("scene_count") or 1
@@ -675,7 +677,7 @@ class Importer(Organizer):
         rel = film_names.render_movie_path(self.setting("movie_folder_format"), self.setting("movie_naming_format"), tokens, os.path.splitext(name)[1])
         item["new_path"] = f"{self._root()}/{rel.lstrip('/')}"
         item["kind"] = "movie"
-        item["how"] += " (ThePornDB movie link)" if tpdb_link else " (marked Organized)"
+        item["how"] += " (ThePornDB movie link)" if tpdb_link else " (the page you chose)" if page else " (marked Organized)"
         if item["new_path"] == file["path"]:
             item["how"] += " -- already in place"
         elif self._moved_unscanned(file, item["new_path"]):
@@ -1184,6 +1186,8 @@ class Importer(Organizer):
         # mode "dry" (v0.249.0): the same decision for a scene that is NOT marked yet -- nothing is written, nothing moved (organized_plan)
         if scene is None or (mode != "dry" and not scene.get("organized")):
             return {"skipped": "not organized"}
+        if mode == "dry":
+            scene = {**scene, "organized": True}  # the question is what happens once it is marked (v0.337.0: a movie said "was not moved")
         title = scene.get("title") or f"scene {scene_id}"
         if len(scene["files"]) != 1:
             return self._hook_note(scene, "has several files -- not moved", mode)

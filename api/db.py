@@ -669,6 +669,7 @@ class Database:
         self._migrate_group_match_ignore(conn)
         self._migrate_movie_folder_ignore(conn)
         self._migrate_group_parts(conn)
+        self._migrate_group_confirmed(conn)
         self._migrate_downloaded_release(conn)
         self._migrate_studio_dismiss_streak(conn)
         self._migrate_torrent_health(conn)
@@ -1173,6 +1174,11 @@ class Database:
             stashdb_id TEXT NOT NULL,
             PRIMARY KEY (group_id, scene_id, stashdb_id)
         )""")
+
+    def _migrate_group_confirmed(self, conn):
+        """v0.337.0: the page (a shop, IAFD, ...) the user chose for a group: it confirms the movie for the import like a ThePornDB link does, as
+        long as the group still has that link (library_movies.confirm_group)."""
+        conn.execute("CREATE TABLE IF NOT EXISTS group_confirmed (group_id TEXT NOT NULL PRIMARY KEY, url TEXT NOT NULL)")
 
     def _migrate_upgrade_profile(self, conn):
         """`upgrade_candidate.quality_profile_id` (v0.237.0): a quality profile for THIS candidate (set in bulk on Upgrade wanted); NULL = the

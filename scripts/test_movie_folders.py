@@ -62,8 +62,10 @@ g = {**GROUPS[0], "scenes": [{"id": "1", "title": "", "stash_ids": [], "files": 
 check("a multi-file group says whether it has a cover", film_groups._entry(g)["cover"] is True)
 
 panel = open(os.path.join(here, "..", "plugin", "stash-release-manager-group-panel.js"), encoding="utf8").read()
+page = open(os.path.join(here, "..", "plugin", "stash-release-manager-maintenance.js"), encoding="utf8").read()
+tool = page[page.index("function buildCompleteGroup"):page.index('// "This is the whole film" --')]  # "Complete this group" asks nothing of the wishlist (films_*)
 part = panel[panel.index("const mayWant"):panel.index("// 4) the ThePornDB data")]
 check("the window offers what puts a movie on the wishlist only for a group without files", "!(inWindow && hasFiles)" in part and len(re.findall(r"if \(mayWant && ", part)) == 2
-      and "ensureMovie()" not in panel[panel.index("function buildCompleteFromTpdb"):panel.index("function buildMoviePanel")])
+      and "films_" not in tool and "buildCompleteGroup(" in panel)
 print("ALL OK" if not FAILS else f"{len(FAILS)} FAILED")
 sys.exit(1 if FAILS else 0)

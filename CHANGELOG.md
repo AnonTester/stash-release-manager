@@ -6,6 +6,13 @@ Version rules (from 0.199.0 on; before, almost every change raised the MINOR num
 MINOR = a new capability a user can use, or a change that needs the user to act; MAJOR = something that worked breaks. 1.0.0 comes when the
 install guide has been proven on other machines. Documentation only gets no version.
 
+## 0.337.0
+
+- NEW "Complete this group" (Import folder, and the tools window of a movie; it replaces "Complete via ThePornDB"): what the group lacks (date, duration, director, synopsis, studio, tags, covers) comes from a page that is already among its links, from ThePornDB, from a title search at AdultDVDEmpire, or from any page address one of your Stash group scrapers reads (IAFD, for example). Only empty fields are filled.
+- The page you choose confirms the movie: Import folder then offers the file under "Movies" without a ThePornDB link and without marking the scene Organized. The same goes for a group you create from a page.
+- The preview of "Mark organized" said "was not moved" for a movie scene although marking it does move the file. It now shows the new place.
+- Rebuild the sidecar and reload the plugin.
+
 ## 0.336.2
 
 - Import folder, "Link this movie": only the files of that Group are checked again, which takes seconds. Before, the whole folder was analysed again, and when no folder was ticked the row said "analysing again…" for ever although nothing ran.
