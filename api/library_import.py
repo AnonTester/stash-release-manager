@@ -27,6 +27,7 @@ import re
 import time
 from collections import defaultdict
 
+import file_identity
 import file_naming
 import film_names
 import history
@@ -205,10 +206,14 @@ class Importer(Organizer):
     def _cleanup_roots(self):
         return [self.to_local(r) for r in [*self.roots(), *self._single_from]]
 
-    def recycle(self, local_path):
+    def recycle(self, local_path, ref=None):
+        """`ref` (v0.339.1): the Stash file record of the file; the recycle bin confirms the file at the path IS that file before it moves it."""
         if self._recycle is None:
             raise RuntimeError("no recycle bin configured")
-        self._recycle(local_path)
+        if ref:
+            self._recycle(local_path, {"ref": ref})
+        else:
+            self._recycle(local_path)
 
     # ---------- what happens to the files next to a video ----------
 
@@ -928,7 +933,7 @@ class Importer(Organizer):
             return {"error": f"provider {row['provider']} is not set up"}
         backup = self._backup_scene(scene_id, "shared-fingerprint")
         try:
-            library_check.apply_fix(self.stash, scene_id, candidate_id, create_missing_performers=True, endpoint=endpoint, keep_other_endpoints=True)
+            library_check.apply_fix(self.stash, scene_id, candidate_id, create_missing_performers=True, create_missing_studios=True, endpoint=endpoint, keep_other_endpoints=True)
         except Exception as e:  # noqa: BLE001
             return {"error": f"{type(e).__name__}: {e}", "backup": backup}
         own_ids.record(self.db, scene_id, candidate_id, "several matches")
@@ -943,7 +948,7 @@ class Importer(Organizer):
         scene_id = item["scene_id"]
         item["backup"] = self._backup_scene(scene_id, "import-trusted" if item.get("trusted_reason") else "import")
         endpoint = self.endpoint_of(item["provider"])
-        library_check.apply_fix(self.stash, scene_id, item["provider_id"], create_missing_performers=True,
+        library_check.apply_fix(self.stash, scene_id, item["provider_id"], create_missing_performers=True, create_missing_studios=True,
                                 endpoint=endpoint, keep_other_endpoints=True)
         if item.get("trusted_reason") or str(item.get("how") or "").startswith(("confirmed by you", "chosen by you")):
             own_ids.record(self.db, scene_id, item["provider_id"], "import")
@@ -956,7 +961,7 @@ class Importer(Organizer):
                 self.stash._graphql("mutation($i: SceneUpdateInput!) { sceneUpdate(input: $i) { id } }",
                                     {"i": {"id": str(scene_id), "tag_ids": ids + [str(tag_id)]}})
 
-    def apply(self, root, scene_ids, picks=None, force=False, ignore_renamers=False, trust=None):
+    def apply(self, root, scene_ids, picks=None, force=False, trust=None):
         """Analyses the requested files again (never trusts the browser; only these, v0.269.0), then adopts + moves the requested
         ready/identify scenes. `picks` = {scene_id: {"provider", "provider_id"}}: matches YOU
         confirmed from the name suggestions for files no fingerprint identified. Returns
@@ -966,7 +971,7 @@ class Importer(Organizer):
         busy = self.queue_guard(force)
         if busy:
             return busy
-        conflict = self.renamer_guard(ignore_renamers)
+        conflict = self.move_guard()
         if conflict:
             return conflict
         wanted = {str(i) for i in scene_ids or []}
@@ -1035,7 +1040,10 @@ class Importer(Organizer):
         if not os.path.isfile(local):
             return {"error": f"file not found on disk: {path}"}
         backup = self._backup_scene(scene_id, "import-discard")
-        self.recycle(local)
+        try:
+            self.recycle(local, self.file_ref(scene_id, path))
+        except file_identity.RecycleRefused as e:
+            return {"error": f"{e} -- nothing was changed"}
         self.stash.destroy_scene(str(scene_id), delete_file=False)
         self._cleanup_dirs([os.path.dirname(local)])
         history.add("warning", "history", "import", f"File deleted (recycle bin): {path.rsplit('/', 1)[1]}", scene_id=str(scene_id),
@@ -1044,7 +1052,7 @@ class Importer(Organizer):
 
     # ---------- the file of a scene you already have (v0.268.0) ----------
 
-    def resolve_held(self, root, scene_id, action, force=False, ignore_renamers=False, match=None):
+    def resolve_held(self, root, scene_id, action, force=False, match=None):
         """A file of the folder whose provider scene a library scene holds already. `keep`: the new file goes to the recycle bin and its
         scene entry is removed. `replace`: merged into the library scene (Stash sceneMerge keeps its id, metadata and history, like an
         upgrade), the old file goes to the recycle bin, the new one is moved to the naming scheme. Only this file is analysed again.
@@ -1054,7 +1062,7 @@ class Importer(Organizer):
         if busy:
             return busy
         if action == "replace":
-            conflict = self.renamer_guard(ignore_renamers)
+            conflict = self.move_guard()
             if conflict:
                 return conflict
         if action not in ("keep", "replace", "both"):
@@ -1083,7 +1091,10 @@ class Importer(Organizer):
         if not os.path.isfile(self.to_local(new)):
             return {"error": f"file not found on disk: {new}"}
         if action == "keep":
-            self.recycle(self.to_local(new))
+            try:
+                self.recycle(self.to_local(new), self.file_ref(scene_id, new))
+            except file_identity.RecycleRefused as e:
+                return {"error": f"{e} -- nothing was changed"}
             self.stash.destroy_scene(str(scene_id), delete_file=False)
             self._cleanup_dirs([os.path.dirname(self.to_local(new))])
             history.add("info", "history", "import", f"Library file kept, the other one is in the recycle bin: {new.rsplit('/', 1)[1]}",
@@ -1095,13 +1106,17 @@ class Importer(Organizer):
         if not target or (target != old and os.path.exists(self.to_local(target))):
             return {"error": f"the target name is taken: {target}"}
         self._backup_scene(held_id, "import-replace")
+        old_ref = self.file_ref(held_id, old)  # before the merge: the file is known by its id and hash, whatever a rename plugin does to its name
         self.stash.merge_scene_into(str(scene_id), str(held_id))
         new_file = next((f for f in self.stash.scene_files(held_id) or [] if f["path"] == new), None)
         if not new_file:
             return {"error": f"merged into scene {held_id}, but Stash does not show the new file there -- look at it in Stash"}
         self.stash.set_primary_file(str(held_id), new_file["id"])
         # the old entry has to be gone before the new file may take its name, or the scan would mix the two
-        self.recycle(self.to_local(old))
+        try:
+            self.recycle(self.to_local(old), old_ref)
+        except file_identity.RecycleRefused as e:
+            return {"error": f"merged into scene {held_id}, but the old file was not recycled: {e}"}
         try:
             self.stash.wait_for_job(self.stash.clean_paths([old.rsplit("/", 1)[0]]), poll_interval=2, timeout=3600)
         except Exception:  # noqa: BLE001
@@ -1214,13 +1229,13 @@ class Importer(Organizer):
         if not item["new_path"] or item["new_path"] == path:
             return self._hook_note(scene, "is already where it belongs", mode)
         if mode == "dry":
-            conflict = self.renamer_guard(False)
+            conflict = self.move_guard()
             return {"preview": item, "blocked": conflict["error"] if conflict else None}
         if mode == "preview":
             history.add("info", "history", "import", f"Organized preview (nothing moved): {path[len(self._root()):]} -> {item['new_path'][len(self._root()):]}",
                         scene_title=title, details={"stash_scene": scene_id, "old": path, "new": item["new_path"], "kind": item["kind"]})
             return {"preview": item}
-        conflict = self.renamer_guard(False)
+        conflict = self.move_guard()
         if conflict:  # another renamer is enabled: the automatic move is held back, the plan stays visible in History
             history.add("warning", "history", "import", f"Organized preview (NOT moved, another renamer is enabled): {path[len(self._root()):]} -> "
                         f"{item['new_path'][len(self._root()):]}", scene_title=title,
@@ -1270,14 +1285,14 @@ class Importer(Organizer):
         out = {sid: {"old": rel(s["files"][0]["path"]) if s["files"] else "", "new": rel(good[sid]["new_path"]) if sid in good else None,
                      "note": notes.get(sid)} for sid, s in scenes.items()}
         out.update({sid: {"old": "", "new": None, "note": note} for sid, note in notes.items() if sid not in out})
-        conflict = self.renamer_guard(False) if good else None
+        conflict = self.move_guard() if good else None
         return {"results": out, "blocked": conflict["error"] if conflict else None}
 
     def single_scenes(self, scene_ids):
         """Moves these videos out of the movie folders into their studio's folder and marks them Organized. Planned again here (the page may be old);
         what cannot be verified stays. {"done": [scene id], "failed": {scene id: why}} or {"error"}. Moved first, marked afterwards: the Organized
         hook finds the file in its place."""
-        stop = self.queue_guard(False) or self.renamer_guard(False)
+        stop = self.queue_guard(False) or self.move_guard()
         if stop:
             return stop
         self.link_studios = True

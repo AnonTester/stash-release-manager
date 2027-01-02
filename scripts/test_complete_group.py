@@ -67,7 +67,7 @@ def importer(db_, organized=False):
     i = object.__new__(Importer)
     i.db, i.stashdb, i.theporndb, i.get_whisparr, i.extra_providers, i.stash = db_, None, None, None, [], Stash(scene=sc)
     i._root, i.roots, i.to_local = (lambda: "/data"), (lambda: ["/data/Scenes"]), (lambda p: p.replace("/data", TMP, 1))
-    i._is_vr, i._identify, i._verify, i.renamer_guard = (lambda s, f, r: False), (lambda s: {}), (lambda p: {}), (lambda force: None)
+    i._is_vr, i._identify, i._verify, i.renamer_guard = (lambda s, f, r: False), (lambda s: {}), (lambda p: {}), (lambda: None)
     conf = {"movie_folder_format": film_names.DEFAULT_FOLDER_FORMAT, "movie_naming_format": film_names.DEFAULT_FILE_FORMAT, "organized_hook": "on"}
     i.setting = lambda key: conf.get(key, "")
     return i

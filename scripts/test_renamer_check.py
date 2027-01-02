@@ -1,6 +1,6 @@
 """Tests (v0.197.0): the sanity check for moving/renaming -- other renaming plugins in Stash, library folders, formats, the hook held back, the guard on
 Organize library / Import folder, the "moved again" watch. Fake Stash, no network. Run:  venv/bin/python scripts/test_renamer_check.py"""
-import os
+import json, os
 import sys
 import tempfile
 
@@ -50,11 +50,25 @@ def levels(report): return [i["level"] for i in report["issues"]]  # noqa: E704
 def texts(report): return " | ".join(i["text"] for i in report["issues"])  # noqa: E704
 
 r = rc.sanity(FakeStash(PLUGINS), lambda k: SETTINGS.get(k, ""))
-check("hook off + an enabled renamer: NO warning about renamers at all (v0.202.2), the check is ok", "warning" not in levels(r) and "error" not in levels(r) and "info" not in levels(r)
-      and "renam" not in texts(r).lower() and r["ok"])
-r_forced = rc.sanity(FakeStash(PLUGINS), lambda k: SETTINGS.get(k, ""), show_renamers=True)
-check("hook off, but a manual move was held back (show_renamers): the warning is shown, not an error", "warning" in levels(r_forced) and "error" not in levels(r_forced) and r_forced["ok"])
-check("a DISABLED renamer is never mentioned", "Scene Mover" not in texts(r_forced) and "info" not in levels(r_forced))
+check("an enabled renamer is always reported (v0.338.0), as a warning while the hook is off; the check stays ok", "warning" in levels(r) and "error" not in levels(r) and r["ok"]
+      and "renamerOnUpdate" in texts(r) and r["override"]["covers"] is False)
+check("a DISABLED renamer is never mentioned", "Scene Mover" not in texts(r))
+OV = {**SETTINGS, "renamer_override": json.dumps({"ids": ["renamerOnUpdate"], "confirmed_at": "2027-01-02 10:00"})}
+r = rc.sanity(FakeStash(PLUGINS), lambda k: OV.get(k, ""))
+check("confirmed for that renamer: an info line with the date, no warning", "warning" not in levels(r) and "info" in levels(r) and "2027-01-02 10:00" in texts(r) and r["override"]["covers"] is True)
+OV2 = {**SETTINGS, "renamer_override": json.dumps({"ids": ["someOtherPlugin"], "confirmed_at": "x"})}
+r = rc.sanity(FakeStash(PLUGINS), lambda k: OV2.get(k, ""))
+check("confirmed for ANOTHER plugin: warns again", "warning" in levels(r) and r["override"]["covers"] is False)
+check("unreadable override = none", rc.override_of(lambda k: "{not json") == {} and rc.override_of(lambda k: "") == {} and rc.override_of(lambda k: '{"ids": []}') == {})
+check("blocking: all enabled renamers without the confirmation, none with it", [x["id"] for x in rc.blocking(FakeStash(PLUGINS), lambda k: SETTINGS.get(k, ""))] == ["renamerOnUpdate"]
+      and rc.blocking(FakeStash(PLUGINS), lambda k: OV.get(k, "")) == [] and len(rc.blocking(FakeStash(PLUGINS), lambda k: OV2.get(k, ""))) == 1)
+store = {}
+out = rc.confirm_override(FakeStash(PLUGINS), store.__setitem__, "2027-01-02 10:00")
+check("confirm stores the ids enabled right now", out["ids"] == ["renamerOnUpdate"] and json.loads(store["renamer_override"])["ids"] == ["renamerOnUpdate"])
+rc.revoke_override(store.__setitem__)
+check("revoke clears it", store["renamer_override"] == "")
+store.clear()
+check("confirm with no other renamer enabled stores nothing", rc.confirm_override(FakeStash([PLUGINS[1]]), store.__setitem__, "x") == {} and store["renamer_override"] == "")
 r = rc.sanity(FakeStash(PLUGINS), lambda k: {**SETTINGS, "organized_hook": "on"}.get(k, ""))
 check("hook ON + an enabled renamer: an error that says the hook is held back", "error" in levels(r) and not r["ok"] and "held back" in texts(r))
 r = rc.sanity(FakeStash([PLUGINS[1]]), lambda k: SETTINGS.get(k, ""))
@@ -88,7 +102,8 @@ def organizer(cls, stash):  # noqa: E302
 o = organizer(Organizer, FakeStash(PLUGINS))
 g = o.renamer_guard()
 check("renamer_guard: an enabled renamer -> error with its id", g and g["renamers"] == ["renamerOnUpdate"] and "back and forth" in g["error"])
-check("renamer_guard: ignored when the user confirmed", o.renamer_guard(True) is None)
+o_ov = organizer(Organizer, FakeStash(PLUGINS)); o_ov.setting = lambda k: OV.get(k, "")
+check("renamer_guard: not held back when the user confirmed that renamer (permanent, server side)", o_ov.renamer_guard() is None)
 check("renamer_guard: nothing enabled -> None", organizer(Organizer, FakeStash([PLUGINS[1]])).renamer_guard() is None)
 o.queue_guard = lambda force=False: None
 check("Organize library apply refuses with the conflict (before any plan)", "renamers" in o.apply("s1", [1]))

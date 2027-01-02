@@ -51,7 +51,7 @@ settings = {"whisparr_root_folder_path": "/data", "scene_folder_format": "scenes
             "scene_naming_format": "{Scene Title} - {Release Date} {Quality Full}"}
 stash = Stash()
 org = library_organize.Organizer(db, stash, None, None, local, settings.get)
-org.renamer_guard = lambda ignore=False: None
+org.renamer_guard = lambda *a: None
 org._scan_then_confirm = org._watch_drift = lambda *a, **k: None
 fi.move_by_own_data_hook = org.move_by_own_data
 fi.duplicate_of = lambda *a: None

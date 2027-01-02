@@ -1463,7 +1463,7 @@ class SceneCompare:
         if err:
             return {"error": err}
         imp = self.get_importer()
-        busy = imp.queue_guard()
+        busy = imp.queue_guard() or imp.move_guard_file_handling()
         if busy:
             return busy
         full = self.scene(scene_id, with_provider=False)

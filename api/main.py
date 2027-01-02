@@ -60,7 +60,9 @@ import library_import
 import stash_events
 import library_movies
 import file_naming
+import file_handling
 import library_organize
+import renamer_check
 import history
 import library_check_repo
 import verification
@@ -148,8 +150,11 @@ from routers.indexer_search import router as indexer_search_router, init_indexer
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
+_db_is_new = not os.path.exists(settings.db_path)
 db = Database(settings.db_path)
 history.init(db)
+if _db_is_new:  # v0.339.1: a new installation starts with file handling off (downloads go to the inbox); an existing one keeps what it had
+    file_handling.seed_new_install(db)
 
 
 # Every client below is built fresh per call rather than as a shared
@@ -759,7 +764,7 @@ def _organizer():
                                       extra_providers=_extra_stashboxes())
 def _organize_scene(scene_id):
     """Renames / moves ONE tagged scene to the naming scheme (fingerprint-verified plan of library_organize), for file_importer.place_file_for_other_scene()."""
-    active = _organizer().renamer_guard(False)
+    active = _organizer().move_guard()
     if active:  # another plugin names the files of this Stash: it names this one too (v0.285.0)
         return {"done": [], "failed": [], "not_organized": [], "left_to_renamer": active["renamers"]}
     plan = _organizer().plan(None, scene_id=scene_id)
@@ -883,6 +888,14 @@ def _upgrade_search_mark_run():
 
 
 def run_upgrade_search(cand_id, dry_run=True):
+    cand = upgrades.get_candidate(db, cand_id)
+    if cand and cand.get("scene_id") and cand["status"] != "grabbed":  # v0.339.1: no search for a scene Stash does not have any more
+        try:
+            alive = get_stash_client().existing_scene_ids([cand["scene_id"]])
+        except Exception:
+            alive = None
+        if alive is not None and str(cand["scene_id"]) not in alive:
+            return {"error": "the scene is not in Stash any more (its file is gone too): remove this entry"}
     profile, vr_enabled = resolve_quality_profiles(db)
     return upgrades.search_one(db, cand_id, get_provider_client, get_search_source(), profile, vr_enabled,
                                dry_run=dry_run)
@@ -1196,8 +1209,15 @@ def _wait_for_sabnzbd_job_done(nzo_id, step=10, max_wait=300):
         logger.exception("waiting for SABnzbd job %s failed, importing anyway", nzo_id)
 
 
+def _srm_setting(key):
+    """A stored setting with its default (and the env fallbacks of the path settings): the getter the file_handling helpers take."""
+    fallback = {"whisparr_root_folder_path": settings.whisparr_root_folder_path, "local_media_mount": settings.local_media_mount}.get(key, DEFAULTS.get(key, ""))
+    return get_setting_value(db, key, fallback)
+
+
 def _film_cfg():
     return {
+        "setting": _srm_setting,
         "sab_remote_root": get_setting_value(db, "sabnzbd_downloads_root_path", settings.sabnzbd_downloads_root_path),
         "sab_local_mount": get_setting_value(db, "local_downloads_mount", settings.local_downloads_mount),
         "stash_root": get_setting_value(db, "whisparr_root_folder_path", settings.whisparr_root_folder_path),
@@ -1393,7 +1413,7 @@ def kick_film_whisparr(film_ids=()):
 def run_film_import():
     """One pass of the film wishlist's import (film_import.py). Called from run_file_import()."""
     return film_import.run(db, get_stash_client(), _movies(), get_provider_client, _film_cfg(),
-                           file_tools=(lambda p: _recycle_library_file(_stash_path_to_local(p)), _stash_path_to_local))
+                           file_tools=(lambda p, info=None: _recycle_library_file((info or {}).get("local") or _stash_path_to_local(p), info), _stash_path_to_local))
 
 
 def run_file_import():
@@ -1727,7 +1747,8 @@ init_releases_router(db, get_whisparr_client, get_stash_client, get_stashdb_clie
                       get_provider_client=get_provider_client)
 init_scan_router(sync_and_scan)
 init_settings_router(
-    db, watchlist_guard=lambda key, value: watchlist_source.switch_guard(db, get_stash_client(), key, value))
+    db, watchlist_guard=lambda key, value: watchlist_source.switch_guard(db, get_stash_client(), key, value),
+    renamer_gate=lambda: renamer_check.blocking(get_stash_client(), lambda k: get_setting_value(db, k, DEFAULTS.get(k, ""))))
 init_stashdb_favorites_router(run_stashdb_favorites_import)
 init_whisparr_blocklist_sync_router(run_whisparr_blocklist_sync)
 init_theporndb_identify_router(run_theporndb_identify)
@@ -2297,6 +2318,23 @@ async def _recycle_bin_cleanup_loop():
         await asyncio.sleep(max(interval_hours, 0.1) * 3600)
 
 
+def sweep_inbox_now():
+    """Removes the empty folders of the inbox (v0.339.0): a download's folder is empty once something else moved its file out. Only while the inbox exists."""
+    inbox = file_handling.inbox_local(_srm_setting, _srm_setting("local_media_mount"))
+    return file_handling.sweep_inbox(inbox) if inbox else []
+
+
+async def _inbox_sweep_loop():
+    while True:
+        try:
+            gone = await asyncio.to_thread(sweep_inbox_now)
+            if gone:
+                logger.info("inbox: %d empty folder(s) removed", len(gone))
+        except Exception:
+            logger.exception("inbox sweep failed")
+        await asyncio.sleep(600)
+
+
 async def _history_prune_loop():
     """Daily: drops History/Events entries older than
     history_retention_days (2026-09-28, v0.79.0)."""
@@ -2397,7 +2435,7 @@ async def lifespan(app: FastAPI):
         tasks += [asyncio.create_task(loop()) for loop in (
             _scan_loop, _safety_sweep_loop, _stashdb_favorites_loop, _box_favorites_loop, _whisparr_blocklist_sync_loop, _theporndb_identify_loop,
             _inactive_check_loop, _duplicate_check_loop, _film_search_loop, _film_feed_loop, _import_check_loop, _file_import_loop, _torrent_health_loop, _download_watch_loop,
-            _indexer_search_loop, _recycle_bin_cleanup_loop, _review_recheck_loop)]
+            _indexer_search_loop, _recycle_bin_cleanup_loop, _review_recheck_loop, _inbox_sweep_loop)]
     app.state.job_tasks = tasks
     yield
     for task in tasks:
@@ -2445,7 +2483,7 @@ init_muted_studios_router(db, get_provider_client)
 film_seed_job = film_match.SeedJob(db, lambda: get_provider_client("theporndb"))
 app.include_router(films_router)
 init_films_router(db, get_provider_client, settings.data_dir, _movies, film_seed_job, get_stash_client, get_film_search_source,
-                  file_tools=(lambda p: _recycle_library_file(_stash_path_to_local(p)), _stash_path_to_local),
+                  file_tools=(lambda p, info=None: _recycle_library_file((info or {}).get("local") or _stash_path_to_local(p), info), _stash_path_to_local),
                   whisparr={"kick": kick_film_whisparr, "start": start_film_whisparr_sync, "status": lambda: dict(_film_whisparr_state),
                   "start_files": start_film_whisparr_files, "files_status": lambda: dict(_film_files_state),
                   "start_history": start_film_whisparr_history, "history_status": lambda: dict(_film_history_state)},

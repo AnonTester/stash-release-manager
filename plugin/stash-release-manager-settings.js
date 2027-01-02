@@ -337,16 +337,42 @@
       panels.import_naming.appendChild(importParts.Fingerprints);
       scopeState.add(importParts.Fingerprints, ['full_whisparr'], 'Not used: with “Full Whisparr management” Whisparr imports scenes itself, so there is no “Import failed” check here.');
     }
+    const fileHandling = buildFileHandlingSection(settings);
+    panels.import_naming.appendChild(fileHandling.node);
+    const inboxSection = buildInboxSection(settings);
+    panels.import_naming.appendChild(inboxSection);
     panels.import_naming.appendChild(el('div', { className: 'srw-settings-section' }, [
       el('h4', { textContent: 'Safety check' }),
-      el('p', { className: 'srw-hint', textContent: 'Looks for what could go wrong when files are moved or renamed: another plugin that renames files when a scene is updated '
-        + '(renamerOnUpdate and relatives would move every file again after each move), target folders that are not in a Stash library, formats that give every file the same name, '
-        + (window.SRW.whisparrOn() ? 'the Whisparr scope, ' : '') + 'and files that were moved again by something else. Nothing is changed. Import folder, Organize library and the Organized hook refuse to move files '
-        + 'while another renamer is enabled (you can continue anyway for a browser session).' }),
+      el('p', { className: 'srw-hint', textContent: 'Looks for what could go wrong when files are moved or renamed: another plugin that renames files, target folders outside a Stash library, '
+        + 'formats that give every file the same name, ' + (window.SRW.whisparrOn() ? 'the Whisparr scope, ' : '') + 'and files moved again by something else. Nothing is changed.' }),
       window.SRW.buildSafetyPanel(),
     ]));
-    panels.import_naming.appendChild(buildOrganizedHookSection(settings));
-    panels.import_naming.appendChild(buildFileNamingSection(settings));
+    const hookSection = buildOrganizedHookSection(settings);
+    panels.import_naming.appendChild(hookSection);
+    const namingSection = buildFileNamingSection(settings);
+    panels.import_naming.appendChild(namingSection);
+    panels.import_naming.appendChild(buildFileTransferSection(settings));
+    // Exactly one of the two is shown: File handling on = Naming and the Organized hook, no inbox; off = the inbox settings only. While file handling is on but
+    // another renamer is enabled and the Safety check has not been ticked ("unconfirmed"), Naming and the hook are greyed out AND inert, with the reason under the heading.
+    const handlingState = window.SRW.createScopeStateRegistry();
+    handlingState.add(hookSection, ['unconfirmed'], 'Not available until you tick "I know the risk" in the Safety check: another plugin that renames files is enabled in Stash.');
+    handlingState.add(namingSection, ['unconfirmed'], 'Not used until you tick "I know the risk" in the Safety check: another plugin that renames files is enabled in Stash.');
+    let unconfirmed = [];
+    const gate = () => {
+      const on = fileHandling.isOn();
+      hookSection.hidden = namingSection.hidden = !on;
+      inboxSection.hidden = on;
+      handlingState.apply(on && unconfirmed.length ? 'unconfirmed' : 'on');
+    };
+    fileHandling.onChange(gate);
+    const readRenamers = async () => {
+      const r = await window.SRW.runOp('sanity_check');
+      unconfirmed = r.error ? [] : (r.renamers || []).filter((x) => x.enabled && !((r.override && r.override.ids) || []).includes(x.id)).map((x) => x.name || x.id);
+      fileHandling.setLock(unconfirmed);
+      gate();
+    };
+    window.addEventListener('srw:renamer-override', readRenamers);
+    readRenamers();
 
     panels.jobs = el('div');
     const scheduleSection = buildScheduleSection(settings);
@@ -3480,8 +3506,7 @@
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Recycle bin' }));
     section.appendChild(el('p', {
       className: 'srw-hint',
-      textContent: 'A file this pipeline is about to replace is moved here first, instead of being '
-        + 'overwritten outright — the safety net the 2026-09-19 data-loss incident didn’t have.',
+      textContent: 'A file this pipeline is about to replace is moved here first, instead of being overwritten outright, so you can put it back.',
     }));
     const recycleBinPathInput = el('input', { type: 'text', value: settings.recycle_bin_path || '.recycle-bin' });
     section.appendChild(el('label', { 'data-setting-key': 'recycle_bin_path' }, ['Path (relative to the library mount): ', recycleBinPathInput]));
@@ -3631,6 +3656,62 @@
   // and grouping it with Permissions (both are "how a file ends up on
   // disk" concerns, unlike the rest of File Import's scheduling/source/
   // recycle-bin settings) reads more coherently on its own page.
+  // File handling (v0.339.0): does this plugin name and move files (on), or do downloads only land in an inbox (off)? See api/file_handling.py.
+  function buildFileHandlingSection(settings) {
+    const { el } = window.SRW;
+    const listeners = [];
+    const sw = el('input', { type: 'checkbox' });
+    sw.checked = (settings.file_handling || 'on') !== 'off';
+    const state = el('span', { className: 'srw-key-status' });
+    const lockNote = el('p', { className: 'srw-hint', hidden: true });
+    let lockedBy = [];
+    // another renamer that the Safety check has not confirmed: this plugin may not name and move files (the server refuses 'on' too); turning it off stays possible
+    const applyLock = () => {
+      lockNote.hidden = !lockedBy.length;
+      lockNote.textContent = lockedBy.length ? `${lockedBy.join(', ')} is enabled in Stash. Tick "I know the risk" in the Safety check below to let this plugin name and move files.` : '';
+      sw.disabled = lockedBy.length > 0 && !sw.checked;
+    };
+    const show = () => {
+      state.textContent = sw.checked ? ' On: downloads are named after the scene and moved into your folder scheme. The inbox is not used.'
+        : ' Off: downloads go to the inbox (set below) and keep their own names. Naming, Import folder, Organize library and the Organized hook are not available.';
+      applyLock();
+      listeners.forEach((f) => f(sw.checked));
+    };
+    sw.addEventListener('change', show);
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h4', { textContent: 'File handling' }),
+      el('p', { className: 'srw-hint', textContent: 'Choose who names and moves your files. Switch this off if another tool, such as a renamer plugin, does that.' }),
+      el('label', { 'data-setting-key': 'file_handling' }, [sw, ' This plugin names and moves files']), state, lockNote,
+    ]);
+    saveSetting(section, { key: 'file_handling', label: 'File handling', controls: [sw], autoSave: true, read: () => (sw.checked ? 'on' : 'off'),
+      write: (v) => { sw.checked = v !== 'off'; show(); }, onSaved: (v) => { settings.file_handling = v; show(); } });
+    show();
+    return { node: section, isOn: () => sw.checked, setLock: (names) => { lockedBy = names; applyLock(); }, onChange: (f) => { listeners.push(f); f(sw.checked); } };
+  }
+
+  // The inbox (v0.339.0; its own card since v0.339.1): the folder downloads are delivered to while this plugin does not name and move files, and where an upgrade goes.
+  function buildInboxSection(settings) {
+    const { el } = window.SRW;
+    const inbox = el('input', { type: 'text', className: 'srw-input', value: settings.inbox_folder || '', placeholder: 'default: <library root>/srm-inbox', size: 48 });
+    const placement = el('select', {}, [el('option', { value: 'target', textContent: 'Next to the file it replaces (recommended)' }),
+      el('option', { value: 'inbox', textContent: 'Stay in the inbox' })]);
+    placement.value = settings.upgrade_placement === 'inbox' ? 'inbox' : 'target';
+    window.SRW.runOp('sanity_check').then((r) => { if (r && r.file_handling && !settings.inbox_folder) inbox.placeholder = `default: ${r.file_handling.default_inbox}`; });
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h4', { textContent: 'Inbox' }),
+      el('p', { className: 'srw-hint', textContent: 'Used while File handling is off: the folder downloads are delivered to instead of being named and moved into your library. '
+        + 'Each download gets a folder of its own, named after the release, with the original file name; only the video and its subtitles are kept. '
+        + 'The folder has to be inside a Stash library, by default beside your scenes folder. The upgrade setting says where a downloaded upgrade goes.' }),
+      el('label', {}, ['Inbox folder (as Stash sees it): ', inbox]),
+      el('label', {}, ['An upgrade goes: ', placement]),
+    ]);
+    saveSetting(section, { key: 'inbox_folder', label: 'Inbox folder', controls: [inbox], autoSave: true, read: () => inbox.value.trim(), write: (v) => { inbox.value = v || ''; },
+      onSaved: (v) => { settings.inbox_folder = v; } });
+    saveSetting(section, { key: 'upgrade_placement', label: 'Upgrade placement', controls: [placement], autoSave: true, read: () => placement.value,
+      write: (v) => { placement.value = v === 'inbox' ? 'inbox' : 'target'; }, onSaved: (v) => { settings.upgrade_placement = v; } });
+    return section;
+  }
+
   // "Organized" hook (v0.191.0, own switch since v0.198.0): the mark in Stash as the trigger. A deliberate decision: off until switched on here.
   function buildOrganizedHookSection(settings) {
     const { el } = window.SRW;
@@ -3642,6 +3723,7 @@
     mode.value = initial === 'on' ? 'on' : 'preview';
     const state = el('span', { className: 'srw-key-status' });
     const modeRow = el('div', { className: 'srw-toolbar' }, [el('span', { textContent: 'Mode: ' }), mode]);
+    // the whole section is inert (with the reason) while file handling is off or another renamer is unconfirmed: see the gate in the Import & Naming panel
     const show = () => {
       modeRow.hidden = !sw.checked;
       state.textContent = !sw.checked ? ' off' : (mode.value === 'on' ? ' ON: scenes you mark Organized are moved' : ' ON, preview only: nothing is moved');
@@ -3653,8 +3735,7 @@
       el('h4', { textContent: 'Organized hook' }),
       el('p', { className: 'srw-hint', textContent: 'Off by default -- you decide whether to use it. When it is on, marking a scene Organized in Stash moves/renames it: a movie scene (in ONE group of Stash) '
         + 'goes to the movie template (Naming > Movies/Groups), a scene in an import source folder with a matching provider id goes to the naming scheme -- the same plan as Library > Import folder, '
-        + 'for that one scene, and a scene with a provider id in the library folder scenes/ is brought to the naming scheme the way Organize library does it (fingerprint-checked, title and date from the provider, the studio in its provider spelling). Other scenes are left alone and History says why. Start with Preview. While another plugin that renames files (renamerOnUpdate ...) is enabled in Stash '
-        + 'the hook is held back, see the Safety check above. The plugin has to be reloaded once for Stash to know the hook.' }),
+        + 'for that one scene, and a scene with a provider id in the library folder scenes/ is brought to the naming scheme the way Organize library does it (fingerprint-checked, title and date from the provider, the studio in its provider spelling). Other scenes are left alone and History says why. Start with Preview. The plugin has to be reloaded once for Stash to know the hook.' }),
       el('label', { 'data-setting-key': 'organized_hook' }, [sw, ' Move / rename a scene when I mark it Organized in Stash']), state, modeRow,
     ]);
     // one value: off / preview / on
@@ -3664,6 +3745,52 @@
       onSaved: (v) => { settings.organized_hook = v; show(); } });
     return hookSection;
   }
+
+  // Copy mode and permissions (v0.339.1, own card): they apply to every file a download puts in place, in the library (File handling on) and in the inbox (off),
+  // so they are not part of Naming and never hidden.
+  function buildFileTransferSection(settings) {
+    const { el } = window.SRW;
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h4', { textContent: 'Copying and permissions' }),
+    ]);
+
+    const hardlinksInput = el('input', { type: 'checkbox' });
+    hardlinksInput.checked = (settings.use_hardlinks || 'true') === 'true';
+    const hardlinksLabel = el('label', {}, [hardlinksInput, ' Use hardlinks instead of copy']);
+    hardlinksLabel.dataset.settingKey = 'use_hardlinks';
+    section.appendChild(hardlinksLabel);
+    saveSetting(section, { key: 'use_hardlinks', label: 'Use hardlinks instead of copy', controls: [hardlinksInput], autoSave: true,
+      read: () => (hardlinksInput.checked ? 'true' : 'false'), write: (v) => { hardlinksInput.checked = v === 'true'; } });
+
+    // Whisparr's own Media Management > Permissions section (Set
+    // Permissions / chmod Folder / chown Group), added 2026-09-19 --
+    // third of the four re-prioritized Milestone 2 file-handling gaps.
+    // Off by default, same reasoning as Whisparr's own default -- most
+    // setups don't need this. See file_importer._apply_permissions().
+    section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Permissions' }));
+    section.appendChild(el('p', { className: 'srw-hint', textContent: 'Applies to every file a download puts in place: files named and moved into your library (File handling on) '
+      + 'as well as files delivered to the inbox (File handling off). The file and its folder get the mode; only the group is changed, never the owner.' }));
+    const setPermissionsInput = el('input', { type: 'checkbox' });
+    setPermissionsInput.checked = (settings.set_permissions || 'false') === 'true';
+    const setPermissionsLabel = el('label', {}, [setPermissionsInput, ' Set permissions on import']);
+    setPermissionsLabel.dataset.settingKey = 'set_permissions';
+    section.appendChild(setPermissionsLabel);
+    saveSetting(section, { key: 'set_permissions', label: 'Set permissions on import', controls: [setPermissionsInput], autoSave: true,
+      read: () => (setPermissionsInput.checked ? 'true' : 'false'), write: (v) => { setPermissionsInput.checked = v === 'true'; } });
+    section.appendChild(el('br'));
+
+    const chmodInput = el('input', { type: 'text', value: settings.chmod_folder || '755', style: 'width: 5rem;' });
+    section.appendChild(el('label', { 'data-setting-key': 'chmod_folder' }, ['Chmod folder: ', chmodInput]));
+    saveSetting(section, { key: 'chmod_folder', label: 'Permissions: chmod folder', controls: [chmodInput], read: () => chmodInput.value, write: (v) => { chmodInput.value = v; } });
+
+    const chownGroupInput = el('input', { type: 'text', value: settings.chown_group || '', placeholder: '(not set)' });
+    section.appendChild(el('br'));
+    section.appendChild(el('label', { 'data-setting-key': 'chown_group' }, ['Chown group: ', chownGroupInput]));
+    saveSetting(section, { key: 'chown_group', label: 'Permissions: chown group', controls: [chownGroupInput], read: () => chownGroupInput.value, write: (v) => { chownGroupInput.value = v; } });
+
+    return section;
+  }
+
 
   function buildFileNamingSection(settings) {
     const { el } = window.SRW;
@@ -3678,7 +3805,7 @@
       ])));
     section.appendChild(el('p', {
       className: 'srw-hint',
-      textContent: 'Available tokens for both format fields below (the usual scene-naming '
+      textContent: 'Available tokens for the scene formats below (the usual scene-naming '
         + 'tokens, so an existing format string produces the same filenames):',
     }));
     section.appendChild(tokenList);
@@ -3690,13 +3817,19 @@
         + 'In the folder format a path segment can be just an optional part: scenes/<{Tag Folder}>/{Studio Title}/… (an optional part must stay inside one segment, not span a "/"). '
         + 'Illegal characters of file names are replaced by a space; a name longer than the file system allows has its title shortened.',
     }));
-    const sceneFormatInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.scene_naming_format || '' });
-    section.appendChild(el('label', { 'data-setting-key': 'scene_naming_format', className: 'srw-wide' }, ['Scene Format: ', sceneFormatInput]));
-    saveSetting(section, { key: 'scene_naming_format', label: 'Naming: scene file format', controls: [sceneFormatInput], read: () => sceneFormatInput.value, write: (v) => { sceneFormatInput.value = v; } });
-
+    // Folder first, then file, for scenes as for movies (v0.338.0: "Scene Format" was the file name, listed before the folder; the movie fields were the other way round)
+    section.appendChild(el('p', {
+      className: 'srw-hint',
+      textContent: 'The folder format is the path below the library root (slashes make sub-folders); the file format is the name of the file itself, without its extension (the extension '
+        + 'of the video is kept). Together they are where a file ends up. They do not change the scene\'s title or any other data of the scene in Stash, only where its file is and what it is called.',
+    }));
     const folderFormatInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.scene_folder_format || '' });
     section.appendChild(el('label', { 'data-setting-key': 'scene_folder_format', className: 'srw-wide' }, ['Scene Folder Format: ', folderFormatInput]));
     saveSetting(section, { key: 'scene_folder_format', label: 'Naming: scene folder format', controls: [folderFormatInput], read: () => folderFormatInput.value, write: (v) => { folderFormatInput.value = v; } });
+
+    const sceneFormatInput = el('input', { type: 'text', style: 'width: 100%;', value: settings.scene_naming_format || '' });
+    section.appendChild(el('label', { 'data-setting-key': 'scene_naming_format', className: 'srw-wide' }, ['Scene File Format: ', sceneFormatInput]));
+    saveSetting(section, { key: 'scene_naming_format', label: 'Naming: scene file format', controls: [sceneFormatInput], read: () => sceneFormatInput.value, write: (v) => { sceneFormatInput.value = v; } });
 
     // Movies (v0.194.0): the same template language for films -- downloads of the Movies wishlist, Import folder / "Organized" hook for grouped scenes.
     section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Movies/Groups' }));
@@ -3788,38 +3921,6 @@
       fields: [{ name: 'tag', placeholder: 'tag (e.g. VR)', width: '14rem' }, { name: 'folder', placeholder: 'folder name (optional)', width: '14rem' }],
     }));
     refreshPreview();
-
-    const hardlinksInput = el('input', { type: 'checkbox' });
-    hardlinksInput.checked = (settings.use_hardlinks || 'true') === 'true';
-    const hardlinksLabel = el('label', {}, [hardlinksInput, ' Use hardlinks instead of copy']);
-    hardlinksLabel.dataset.settingKey = 'use_hardlinks';
-    section.appendChild(hardlinksLabel);
-    saveSetting(section, { key: 'use_hardlinks', label: 'Use hardlinks instead of copy', controls: [hardlinksInput], autoSave: true,
-      read: () => (hardlinksInput.checked ? 'true' : 'false'), write: (v) => { hardlinksInput.checked = v === 'true'; } });
-
-    // Whisparr's own Media Management > Permissions section (Set
-    // Permissions / chmod Folder / chown Group), added 2026-09-19 --
-    // third of the four re-prioritized Milestone 2 file-handling gaps.
-    // Off by default, same reasoning as Whisparr's own default -- most
-    // setups don't need this. See file_importer._apply_permissions().
-    section.appendChild(el('p', { className: 'srw-subsection-heading', textContent: 'Permissions' }));
-    const setPermissionsInput = el('input', { type: 'checkbox' });
-    setPermissionsInput.checked = (settings.set_permissions || 'false') === 'true';
-    const setPermissionsLabel = el('label', {}, [setPermissionsInput, ' Set permissions on import']);
-    setPermissionsLabel.dataset.settingKey = 'set_permissions';
-    section.appendChild(setPermissionsLabel);
-    saveSetting(section, { key: 'set_permissions', label: 'Set permissions on import', controls: [setPermissionsInput], autoSave: true,
-      read: () => (setPermissionsInput.checked ? 'true' : 'false'), write: (v) => { setPermissionsInput.checked = v === 'true'; } });
-    section.appendChild(el('br'));
-
-    const chmodInput = el('input', { type: 'text', value: settings.chmod_folder || '755', style: 'width: 5rem;' });
-    section.appendChild(el('label', { 'data-setting-key': 'chmod_folder' }, ['Chmod folder: ', chmodInput]));
-    saveSetting(section, { key: 'chmod_folder', label: 'Permissions: chmod folder', controls: [chmodInput], read: () => chmodInput.value, write: (v) => { chmodInput.value = v; } });
-
-    const chownGroupInput = el('input', { type: 'text', value: settings.chown_group || '', placeholder: '(not set)' });
-    section.appendChild(el('br'));
-    section.appendChild(el('label', { 'data-setting-key': 'chown_group' }, ['Chown group: ', chownGroupInput]));
-    saveSetting(section, { key: 'chown_group', label: 'Permissions: chown group', controls: [chownGroupInput], read: () => chownGroupInput.value, write: (v) => { chownGroupInput.value = v; } });
 
     return section;
   }

@@ -203,6 +203,16 @@ DEFAULTS = {
     # Whisparr's own "Use Hardlinks instead of Copy" setting.
     "use_hardlinks": "true",
     "organized_hook": "off",
+    # The permanent confirmation that another enabled renamer may be ignored (renamer_check.py): JSON {"ids": [...], "confirmed_at": "..."}, empty = none.
+    # Only written by Maintenance > renamer-override (the tick box of the safety check), not by the generic settings call.
+    "renamer_override": "",
+    # File handling (v0.339.0, file_handling.py): "on" = this sidecar names and moves files as always; "off" = downloads stay in the inbox, nothing here renames /
+    # moves library files. Empty = not answered yet = behaves as "on" (the plugin asks once). inbox_folder empty = <library root>/srm-inbox.
+    "file_handling": "",
+    "inbox_folder": "",
+    # While file handling is off: an upgrade goes "target" (next to the file it replaces) or stays in the "inbox"
+    "upgrade_placement": "target",
+    "file_handling_prompt_done": "",
     "name_replacements": "[]",
     "movie_folder_format": "Movies/{Movie Title}< ({Movie Year})>",
     "movie_naming_format": "{Movie Title}< ({Movie Year})>< - part {Part Number}> {Quality Full}",
@@ -431,10 +441,28 @@ DEFAULTS = {
 }
 
 
-def init_settings_router(db, watchlist_guard=None):
-    global _db, _watchlist_guard
+def init_settings_router(db, watchlist_guard=None, renamer_gate=None):
+    """`renamer_gate` () -> [enabled renamers that are not confirmed]: the Organized hook cannot be set to "on" while there are any (v0.338.0)."""
+    global _db, _watchlist_guard, _renamer_gate
     _db = db
     _watchlist_guard = watchlist_guard
+    _renamer_gate = renamer_gate
+
+
+_renamer_gate = None
+
+
+def _setting_now(key):
+    return get_setting_value(_db, key, DEFAULTS.get(key, ""))
+
+
+def set_setting_value(db, key, value):
+    """Writes one setting without the checks of the generic call (for the server's own writers) and logs the change."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT value FROM setting WHERE key = ?", (key,)).fetchone()
+        old = row["value"] if row else DEFAULTS.get(key)
+        conn.execute("INSERT INTO setting (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, value))
+    _log_setting_change(key, old, value)
 
 
 def get_setting_value(db, key, env_fallback):
@@ -703,6 +731,28 @@ def set_one(key: str, body: dict):
                 raise HTTPException(400, f"tag_folders: the folder name {r.get('folder')!r} contains characters a folder name cannot have")
     if key == "organized_hook" and value not in ("off", "preview", "on"):
         raise HTTPException(400, f"organized_hook must be 'off', 'preview' or 'on', got {value!r}")
+    if key == "organized_hook" and value == "on" and _renamer_gate is not None:
+        import renamer_check
+        blocked = _renamer_gate()
+        if blocked:  # v0.338.0: two renamers moving the same files is the ping-pong the safety check exists for: confirm it first (Safety check) or disable the other one
+            raise HTTPException(400, renamer_check.conflict_text(blocked))
+    if key == "file_handling" and value not in ("", "on", "off"):
+        raise HTTPException(400, f"file_handling must be 'on' or 'off', got {value!r}")
+    if key == "file_handling" and value == "on" and _renamer_gate is not None:  # v0.339.1: naming and moving files needs the Safety check confirmation when another renamer is enabled
+        import renamer_check
+        blocked = _renamer_gate()
+        if blocked:
+            raise HTTPException(400, renamer_check.conflict_text(blocked))
+    if key == "upgrade_placement" and value not in ("target", "inbox"):
+        raise HTTPException(400, f"upgrade_placement must be 'target' or 'inbox', got {value!r}")
+    if key == "inbox_folder" and value.strip():
+        path = value.strip().rstrip("/")
+        if not path.startswith("/") or ".." in path.split("/") or len(path.split("/")) < 3:
+            raise HTTPException(400, "inbox_folder must be an absolute folder inside a Stash library (as Stash sees it), e.g. /data/srm-inbox")
+    if key == "organized_hook" and value == "on" and (_setting_now("file_handling") or "").strip() == "off":
+        raise HTTPException(400, "The Organized hook cannot move files while file handling is off (Settings > Import & Naming > File handling): switch file handling on first.")
+    if key == "renamer_override":
+        raise HTTPException(400, "renamer_override is set with the confirmation box of the Safety check, not directly")
     if key == "search_mode" and value not in ("polling", "rss"):
         raise HTTPException(400, f"search_mode must be 'polling' or 'rss', got {value!r}")
     if key == "max_grabs_per_day" and not (value.isdigit() and 1 <= int(value) <= 1000):

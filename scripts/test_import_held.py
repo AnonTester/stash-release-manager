@@ -42,8 +42,9 @@ def setup(old_name, new_name="new.mp4"):  # noqa: E302
     imp.stash, binned = Stash(old, new), []
     imp.to_local = lambda p: p
     imp.queue_guard = lambda force: None
-    imp.renamer_guard = lambda ignore: None
-    imp.recycle = lambda p: (binned.append(open(p).read()), os.remove(p))
+    imp.renamer_guard = lambda *a: None
+    imp.setting = lambda k: ""
+    imp.recycle = lambda p, ref=None: (binned.append(open(p).read()), os.remove(p))
     imp._scenes_in = lambda root: [{"id": "2"}]
     item = {"scene_id": "2", "held_id": "1", "path": new, "new_path": target, "title": "Scene", "how": "held", "stashdb_id": None}
     imp._analyse_scenes = lambda root, scenes: {"items": [dict(item)]}

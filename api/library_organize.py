@@ -38,10 +38,12 @@ import threading
 import time
 from collections import defaultdict
 
+import file_identity
 import file_naming
 import film_names
 import history
 import quality_detect
+import file_handling
 import renamer_check
 import shared_fingerprint
 
@@ -176,12 +178,24 @@ class Organizer:
 
     # ---------- sanity: other renamers, files moved again ----------
 
-    def renamer_guard(self, ignore=False):
+    def move_guard(self):
+        """The gate of EVERY function that renames or moves library files (Apply of Organize library / Import folder, the Organized hook, a chosen rename,
+        a kept file's name; v0.339.0): None when it may go ahead, else {"error", "renamers"}. File handling off refuses first; then another enabled
+        renamer that is not confirmed (see renamer_guard). Plans (dry runs) do not call it and stay possible."""
+        off = file_handling.refusal(self.setting)
+        if off:
+            return {"error": off["error"], "renamers": []}
+        return self.renamer_guard()
+
+    def move_guard_file_handling(self):
+        """Only the file-handling part of move_guard(): for a move that no other renamer would repeat (parking a file in _UNMATCHED)."""
+        return file_handling.refusal(self.setting)
+
+    def renamer_guard(self):
         """None when it is fine to move files; else {"error", "renamers"}: another ENABLED renaming plugin would move them again after the scan
-        (see renamer_check.py). `ignore` = the user confirmed it knows (the warning banner's checkbox)."""
-        if ignore:
-            return None
-        active = renamer_check.active_renamers(self.stash)
+        (see renamer_check.py). A renamer the user confirmed permanently (Settings > Safety check, stored on the server: v0.338.0) does not count --
+        for the hook too, which runs without a browser."""
+        active = renamer_check.blocking(self.stash, self.setting)
         if not active:
             return None
         return {"error": renamer_check.conflict_text(active), "renamers": [r["id"] for r in active]}
@@ -254,7 +268,7 @@ class Organizer:
         if len(scene["files"]) != 1:
             return {"error": f"the Stash scene has {len(scene['files'])} files: only a scene with one file is renamed here"}
         path = scene["files"][0]["path"]  # where the file is NOW (a rename plugin may have moved it since the path was recorded, v0.285.0)
-        active = self.renamer_guard(False)
+        active = self.move_guard()
         if active:
             # Another plugin names files whenever a scene is saved: it names this one too. Moving it here as well would only start the back-and-forth
             # (renamer_check.py), and refusing leaves the user with no way to keep the file -- so the file stays and the other plugin names it.
@@ -274,7 +288,7 @@ class Organizer:
         new_path = f"{self._root()}/{rel.lstrip('/')}"
         if new_path == path:
             return {"new_path": path}
-        blocked = self.renamer_guard(False) or self.queue_guard(False)
+        blocked = self.move_guard() or self.queue_guard(False)
         if blocked:
             return {"error": blocked["error"]}
         item = {"scene_id": str(scene["id"]), "title": scene["title"], "path": path, "new_path": new_path, "duplicate": False,
@@ -835,12 +849,12 @@ class Organizer:
                     break
                 cur = os.path.dirname(cur)
 
-    def movies_apply(self, file_ids, kinds=("rename", "move"), force=False, ignore_renamers=False):
+    def movies_apply(self, file_ids, kinds=("rename", "move"), force=False):
         """Recomputes the movie plan (never trusts the browser's paths) and applies the requested items, like apply() does for scenes."""
         busy = self.queue_guard(force)
         if busy:
             return busy
-        conflict = self.renamer_guard(ignore_renamers)
+        conflict = self.move_guard()
         if conflict:
             return conflict
         wanted = {str(i) for i in file_ids or []}
@@ -889,13 +903,13 @@ class Organizer:
             return {"handled": True, "note": f"was not moved: {why}" if why else "is already where it belongs"}
         rel = lambda p: p[len(self._root()):]  # noqa: E731
         if mode == "dry":  # v0.249.0: the preview of "Mark organized" -- writes nothing
-            conflict = self.renamer_guard(False)
+            conflict = self.move_guard()
             return {"handled": True, "preview": item, "blocked": conflict["error"] if conflict else None}
         if mode == "preview":
             history.add("info", "history", "organize", f"Organized preview (nothing moved): {rel(path)} -> {rel(item['new_path'])}",
                         scene_title=title, details={"stash_scene": scene["id"], "old": path, "new": item["new_path"], "kind": "library"})
             return {"handled": True, "preview": item}
-        conflict = self.renamer_guard(False)
+        conflict = self.move_guard()
         if conflict:
             history.add("warning", "history", "organize", f"Organized preview (NOT moved, another renamer is enabled): {rel(path)} -> {rel(item['new_path'])}",
                         scene_title=title, details={"stash_scene": scene["id"], "old": path, "new": item["new_path"], "renamers": conflict["renamers"]})
@@ -916,6 +930,12 @@ class Organizer:
             raise FileExistsError(f"target already exists: {item['new_path']}")
         if not os.path.exists(old_local):
             raise FileNotFoundError(f"file not found on disk: {item['path']}")
+        # v0.339.1: the file at this path has to be the file Stash has there (size + hash), not just a file of that name
+        ref = item.get("file_ref") or file_identity.ref_for_path(self.stash, item.get("scene_id"), item["path"])
+        if ref:
+            good, why = file_identity.confirm(old_local, ref, hash_optional=True)
+            if not good:
+                raise FileNotFoundError(f"not moved: the file at {item['path']} is not the file Stash has there ({why})")
         old_dir, old_name = os.path.split(old_local)
         new_dir, new_name = os.path.split(new_local)
         old_stem, new_stem = os.path.splitext(old_name)[0], os.path.splitext(new_name)[0]
@@ -963,8 +983,12 @@ class Organizer:
             return "move"
         return "leave"
 
-    def recycle(self, local_path):  # set by the Importer; the plain Organizer never recycles
+    def recycle(self, local_path, ref=None):  # set by the Importer; the plain Organizer never recycles
         raise NotImplementedError
+
+    def file_ref(self, scene_id, path):
+        """The identity (Stash file id, size, hashes) of the file at `path` in the scene, for recycle(): None when Stash cannot say."""
+        return file_identity.ref_for_path(self.stash, scene_id, path)
 
     def _cleanup_roots(self):
         """Local folders below which empty folders are removed (the roots
@@ -1053,13 +1077,13 @@ class Organizer:
             logger.exception("organize: Whisparr update failed for %s", item["new_path"])
             return f"Whisparr update failed: {e}"
 
-    def apply(self, studio_id, file_ids, kinds=("rename", "move"), force=False, ignore_renamers=False):
+    def apply(self, studio_id, file_ids, kinds=("rename", "move"), force=False):
         """Recomputes the plan (never trusts the browser's paths) and
         applies the requested verified items. Returns {done, failed}."""
         busy = self.queue_guard(force)
         if busy:
             return busy
-        conflict = self.renamer_guard(ignore_renamers)
+        conflict = self.move_guard()
         if conflict:
             return conflict
         wanted = {str(i) for i in file_ids or []}

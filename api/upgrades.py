@@ -34,6 +34,7 @@ sidecar just imported is flat/mono, that release is blocklisted for the
 scene and the scene becomes an upgrade candidate; the file stays as a
 placeholder until the stereo version arrives.
 """
+import file_identity
 import history
 import json
 import logging
@@ -59,14 +60,14 @@ _RESOLUTION_ENUM = {720: "STANDARD_HD", 1080: "FULL_HD", 1440: "QUAD_HD", 2160: 
 _VR_FILES_QUERY = """
 query($t: [ID!]) {
   findScenes(scene_filter: {tags: {value: $t, modifier: INCLUDES, depth: -1}}, filter: {per_page: -1}) {
-    scenes { id title files { path width height size duration } stash_ids { endpoint stash_id } }
+    scenes { id title files { id path width height size duration fingerprints { type value } } stash_ids { endpoint stash_id } }
   }
 }
 """
 _SCENES_BY_IDS_QUERY = """
 query($ids: [ID!]) {
   findScenes(ids: $ids, filter: {per_page: -1}) {
-    scenes { id title files { path width height size duration } stash_ids { endpoint stash_id } }
+    scenes { id title files { id path width height size duration fingerprints { type value } } stash_ids { endpoint stash_id } }
   }
 }
 """
@@ -75,7 +76,7 @@ query($t: [ID!], $r: ResolutionEnum!) {
   findScenes(scene_filter: {resolution: {value: $r, modifier: LESS_THAN},
                             tags: {value: $t, modifier: EXCLUDES, depth: -1},
                             groups: {modifier: IS_NULL}}, filter: {per_page: -1}) {
-    scenes { id title files { path width height size duration } stash_ids { endpoint stash_id } }
+    scenes { id title files { id path width height size duration fingerprints { type value } } stash_ids { endpoint stash_id } }
   }
 }
 """
@@ -124,6 +125,11 @@ def set_candidate(db, cand_id, **fields):
         conn.execute(f"UPDATE upgrade_candidate SET {cols} WHERE id = ?", (*fields.values(), int(cand_id)))
 
 
+def _oshash_of(file):
+    """The oshash Stash has for a file record (None when the query did not ask for fingerprints)."""
+    return file_identity.make_ref({"fingerprints": file.get("fingerprints")})["fingerprints"].get("oshash")
+
+
 def _upsert(db, scene, file, reason, provider, provider_scene_id, provider_duration=None, is_vr=None):
     mbps = (file["size"] * 8 / file["duration"] / 1e6) if file.get("size") and file.get("duration") else None
     with db.connect() as conn:
@@ -134,18 +140,18 @@ def _upsert(db, scene, file, reason, provider, provider_scene_id, provider_durat
             conn.execute(
                 """UPDATE upgrade_candidate SET reason = ?, scene_title = ?, provider = ?, provider_scene_id = ?,
                    cur_width = ?, cur_height = ?, cur_size = ?, cur_mbps = ?, cur_duration = ?, provider_duration = ?, is_vr = ?,
-                   updated_at = ? WHERE id = ?""",
+                   file_id = COALESCE(?, file_id), cur_oshash = COALESCE(?, cur_oshash), updated_at = ? WHERE id = ?""",
                 (reason, scene.get("title") or "", provider, provider_scene_id, file.get("width"), file.get("height"),
                  file.get("size"), mbps, file.get("duration"), provider_duration, None if is_vr is None else int(bool(is_vr)),
-                 _now(), existing["id"]))
+                 None if file.get("id") is None else str(file["id"]), _oshash_of(file), _now(), existing["id"]))
             return existing["id"]
         cur = conn.execute(
             """INSERT INTO upgrade_candidate (scene_id, file_path, scene_title, provider, provider_scene_id, reason,
-                                             cur_width, cur_height, cur_size, cur_mbps, cur_duration, provider_duration, is_vr)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                             cur_width, cur_height, cur_size, cur_mbps, cur_duration, provider_duration, is_vr, file_id, cur_oshash)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (str(scene["id"]), file["path"], scene.get("title") or "", provider, provider_scene_id, reason,
              file.get("width"), file.get("height"), file.get("size"), mbps, file.get("duration"), provider_duration,
-             None if is_vr is None else int(bool(is_vr))))
+             None if is_vr is None else int(bool(is_vr)), None if file.get("id") is None else str(file["id"]), _oshash_of(file)))
         return cur.lastrowid
 
 
@@ -239,7 +245,7 @@ def add_manual_candidate(db, stash_client, stash_scene_id, reason, provider_dura
         return {"error": f"unknown reason {reason}"}
     data = stash_client._graphql(
         "query($ids: [Int!]) { findScenes(scene_ids: $ids) { scenes { id title tags { name } "
-        "files { path width height size duration } stash_ids { endpoint stash_id } } } }", {"ids": [int(stash_scene_id)]})
+        "files { id path width height size duration fingerprints { type value } } stash_ids { endpoint stash_id } } } }", {"ids": [int(stash_scene_id)]})
     scenes = data["findScenes"]["scenes"]
     if not scenes or not scenes[0].get("files"):
         return {"error": "Stash has no file for this scene (any more)"}
@@ -620,6 +626,18 @@ def is_upgrade(db, provider, stash_id):
     return any(r.get("upgrade_of") for r in _scene_rows(db, provider, stash_id))
 
 
+def _candidate_file(db, cand_id, old_path):
+    """What the candidate row recorded of the file to replace, in the shape of a Stash file record (id, path, size, fingerprints): the way to
+    recognise it when Stash itself has nothing to go by (v0.339.1; rows from before that have a size only, which is not enough to confirm)."""
+    row = None
+    if cand_id:
+        with db.connect() as conn:
+            row = conn.execute("SELECT * FROM upgrade_candidate WHERE id = ?", (cand_id,)).fetchone()
+    row = dict(row) if row else {}
+    return {"id": row.get("file_id"), "path": old_path, "size": row.get("cur_size"),
+            "fingerprints": [("oshash", row["cur_oshash"])] if row.get("cur_oshash") else []}
+
+
 def on_upgrade_imported(db, stash_client, to_local_path, recycle, provider, stash_id, new_path, verified,
                         after_import=None):
     """Import-pipeline hook for an upgrade download (called INSTEAD of the
@@ -646,6 +664,19 @@ def on_upgrade_imported(db, stash_client, to_local_path, recycle, provider, stas
                             (stash_id, old_path)).fetchone()
     cand_id = cand["id"] if cand else None
     new_scene = stash_client.find_scene_by_path(new_path)
+    if new_scene is None and old_path != new_path:
+        # v0.339.1: a rename plugin may have changed the new file's name in Stash already: the file is then found by its hash, not by the name
+        try:
+            local_new = to_local_path(new_path)
+            osh = file_identity.oshash(local_new) if os.path.isfile(local_new) else None
+            for hit in (stash_client.other_files_with_oshash(osh) if osh else []):
+                new_scene = stash_client.find_scene_by_path(hit["path"])
+                if new_scene is not None:
+                    logger.info("upgrade for %s: the new file is in Stash as %s (found by its oshash)", stash_id, hit["path"])
+                    new_path = hit["path"]
+                    break
+        except Exception:
+            logger.exception("upgrade: looking the new file up by its hash failed")
     if not verified or (new_scene is None and old_path != new_path):
         # Unverified -- or the new file is not in Stash under its path (a rename plugin moved it, the scan is not done): the old file is never
         # retired without the new one being part of the scene. Both stay for a manual look.
@@ -697,41 +728,61 @@ def on_upgrade_imported(db, stash_client, to_local_path, recycle, provider, stas
             stash_client.set_primary_file(target, new_file_id)
             primary_set = True
             new_now = now[new_file_id]["path"]
-        for f in retire or [{"id": None, "path": old_path}]:  # nothing in Stash to go by: the recorded path
+        retired_ids, unconfirmed = [], []
+        new_folder = os.path.dirname(to_local_path(new_now))
+        for f in retire or [_candidate_file(db, cand_id, old_path)]:  # nothing in Stash to go by: what was recorded of the file (id, size, hash)
             current = (now.get(f["id"]) or f)["path"]
-            local = to_local_path(current)
-            if os.path.exists(local):
-                recycle(local, {"stash_scene_id": target, "stash_file_id": f["id"], "stash_path": current, "provider": provider,
-                                "provider_scene_id": stash_id, "size": f.get("size"), "fingerprints": f.get("fingerprints")})
-                recycled.append(current)
-            else:
+            ref = file_identity.make_ref(f, path=current)
+            # v0.339.1: the file is found by what it IS (id, size, hash), not by its name: a rename plugin renames it on disk within a second of the
+            # merge and Stash keeps the old path for a while. Nothing is recycled that is not confirmed as this file.
+            loc = file_identity.locate(ref, to_local_path, stash_client, extra_dirs=[new_folder, os.path.dirname(to_local_path(old_path))])
+            if loc["ok"]:
+                try:
+                    recycle(loc["local"], {"stash_scene_id": target, "stash_file_id": f["id"], "stash_path": current, "provider": provider,
+                                           "provider_scene_id": stash_id, "size": f.get("size"), "fingerprints": f.get("fingerprints"), "ref": ref})
+                except file_identity.RecycleRefused as e:
+                    loc = {"ok": False, "why": "refused", "detail": str(e)}
+                else:
+                    recycled.append(current)
+                    if f.get("id"):
+                        retired_ids.append(f["id"])
+                    if loc["how"] != "recorded path":
+                        logger.info("upgrade: the old file %s was found as %s (%s)", current, os.path.basename(loc["local"]), loc["how"])
+            if not loc["ok"]:
                 missing.append(current)
+                unconfirmed.append(f"{os.path.basename(current)}: {loc['why']}" + (f" ({loc['detail']})" if loc.get("detail") else ""))
         with db.connect() as conn:  # the replaced file's VR-check result is history now
             for path in {old_path, *recycled, *missing}:
                 conn.execute("DELETE FROM vr_file_check WHERE file_path = ?", (path,))
-        dead = [f["id"] for f in retire if f["id"] in now]
+        dead = [i for i in retired_ids if i in now]  # only the entry of a file that really went: one that was not found stays in the scene for finish_replacements()
         removed = False
         if dead and primary_set:  # the entry of a file that is gone is dropped here, not left to point at nothing (the primary went first)
             try:
                 removed = stash_client.destroy_files(dead)
             except Exception:
                 logger.exception("upgrade: dropping the Stash entries %s of the replaced file failed", dead)
-        if not removed:
+        if not removed and recycled:
             try:
                 stash_client.clean_paths([old_path.rsplit("/", 1)[0]])
             except Exception:
                 logger.exception("upgrade: Stash clean for %s failed (the old file entry stays until the next clean)", old_path)
+        if missing or not os.path.exists(to_local_path(new_now)):  # a path of the scene is stale (a rename plugin): Stash reads the folder again, so the entries follow the files
+            try:
+                stash_client.scan_paths([old_path.rsplit("/", 1)[0]])
+            except Exception:
+                logger.exception("upgrade: Stash scan of %s failed", old_path)
     if cand_id:
         set_candidate(db, cand_id, status="done",
                       detail=json.dumps({"new_path": new_now, "replaced": old_path, "scene_id": target, "recycled": recycled, "missing": missing}))
     logger.info("upgrade done for %s: %s replaced by %s in scene %s (recycled: %s, not found on disk: %s)",
                 stash_id, old_path, new_now, target, recycled, missing)
-    if recycled or old_path == new_path:
+    if (recycled and not missing) or old_path == new_path:
         history.scene("info", "upgrade", "Upgrade done: old file replaced (merged into the existing scene, "
                       "old file in the recycle bin)", provider, stash_id, details={"old": old_path, "new": new_now})
     else:
-        history.scene("warning", "upgrade", f"Upgrade done, but the old file was not found on disk ({', '.join(missing) or old_path}): "
-                      "the new file is in the scene, nothing went to the recycle bin", provider, stash_id, details={"old": old_path, "new": new_now})
+        history.scene("warning", "upgrade", f"Upgrade done, but the old file could not be found and confirmed on disk ({'; '.join(unconfirmed) or ', '.join(missing) or old_path}): "
+                      "the new file is in the scene; the old file was not recycled and stays listed in the scene until it is found (Library > Upgrades > Retire old files)",
+                      provider, stash_id, details={"old": old_path, "new": new_now, "searched_for": [file_identity.describe(file_identity.make_ref(f)) for f in retire]})
     if after_import and target:
         after_import(target, new_now)
     return target
@@ -756,18 +807,28 @@ def replace_scene_file(stash_client, to_local_path, recycle, provider, stash_id,
     stash_client.set_primary_file(old_scene_id, new_file_id)
     current = now[old["id"]]["path"]
     recycled, missing = [], []
-    local = to_local_path(current)
-    if os.path.exists(local):
-        recycle(local, {"stash_scene_id": old_scene_id, "stash_file_id": old["id"], "stash_path": current, "provider": provider,
-                        "provider_scene_id": stash_id, "size": old.get("size"), "fingerprints": old.get("fingerprints")})
-        recycled.append(current)
-    else:
+    ref = file_identity.make_ref(old, path=current)  # v0.339.1: found by id + hash, not by the name (a rename plugin renames it after the merge)
+    loc = file_identity.locate(ref, to_local_path, stash_client, extra_dirs=[os.path.dirname(to_local_path(current))])
+    if loc["ok"]:
+        try:
+            recycle(loc["local"], {"stash_scene_id": old_scene_id, "stash_file_id": old["id"], "stash_path": current, "provider": provider,
+                                   "provider_scene_id": stash_id, "size": old.get("size"), "fingerprints": old.get("fingerprints"), "ref": ref})
+            recycled.append(current)
+        except file_identity.RecycleRefused:
+            logger.exception("replace: the old file of scene %s was not recycled", old_scene_id)
+    if not recycled:
         missing.append(current)
-    try:
-        if not stash_client.destroy_files([old["id"]]):
-            stash_client.clean_paths([current.rsplit("/", 1)[0]])
-    except Exception:
-        logger.exception("replace: dropping the Stash entry of the replaced file %s failed (it goes at the next clean)", current)
+    if recycled:
+        try:
+            if not stash_client.destroy_files([old["id"]]):
+                stash_client.clean_paths([current.rsplit("/", 1)[0]])
+        except Exception:
+            logger.exception("replace: dropping the Stash entry of the replaced file %s failed (it goes at the next clean)", current)
+    else:
+        try:  # the entry stays in the scene (it still stands for the file); Stash reads the folder so it follows a renamed file
+            stash_client.scan_paths([current.rsplit("/", 1)[0]])
+        except Exception:
+            logger.exception("replace: Stash scan of %s failed", current)
     return {"scene": str(old_scene_id), "recycled": recycled, "missing": missing}
 
 
@@ -791,24 +852,93 @@ def finish_replacements(db, stash_client, to_local_path, recycle):
         files = stash_client.scene_files_detail(scene_id)
         if not files or len(files) < 2:
             continue
-        old = [f for f in files if f.get("size") == cand["cur_size"]]
-        keep = [f for f in files if f.get("size") != cand["cur_size"]]
+        # v0.339.1: the old file is the one with the recorded Stash file id or, failing that, the recorded oshash; the size alone tells nothing
+        by_id = [f for f in files if cand.get("file_id") and str(f["id"]) == str(cand["file_id"])]
+        by_hash = [f for f in files if cand.get("cur_oshash") and dict(f.get("fingerprints") or []).get("oshash") == cand["cur_oshash"]]
+        old = by_id or by_hash
+        if not old:
+            same_size = [f for f in files if f.get("size") == cand["cur_size"]]
+            skipped.append({"scene_id": scene_id, "why": "the old file cannot be recognised: no Stash file id or hash was recorded for it"
+                            + (f" ({len(same_size)} file(s) have its size, which is not enough)" if same_size else "")})
+            continue
+        keep = [f for f in files if f["id"] != old[0]["id"]]
         if len(old) != 1 or not keep:
-            skipped.append({"scene_id": scene_id, "why": "the old file cannot be told from the others by its size"})
+            skipped.append({"scene_id": scene_id, "why": "the old file cannot be told from the others"})
             continue
         new = next((f for f in keep if f["path"] == detail.get("new_path")), keep[0])
+        ref = file_identity.make_ref(old[0])
+        loc = file_identity.locate(ref, to_local_path, stash_client, extra_dirs=[os.path.dirname(to_local_path(new["path"]))])
+        if not loc["ok"]:
+            skipped.append({"scene_id": scene_id, "why": f"the old file is not on disk under a name that matches its hash ({loc['why']})"})
+            continue
         stash_client.set_primary_file(scene_id, new["id"])
-        local = to_local_path(old[0]["path"])
-        moved = os.path.exists(local)
-        if moved:
-            recycle(local, {"stash_scene_id": scene_id, "stash_file_id": old[0]["id"], "stash_path": old[0]["path"],
-                            "provider": cand.get("provider"), "provider_scene_id": cand.get("provider_scene_id"),
-                            "size": old[0].get("size"), "fingerprints": old[0].get("fingerprints")})
+        try:
+            recycle(loc["local"], {"stash_scene_id": scene_id, "stash_file_id": old[0]["id"], "stash_path": old[0]["path"],
+                                   "provider": cand.get("provider"), "provider_scene_id": cand.get("provider_scene_id"),
+                                   "size": old[0].get("size"), "fingerprints": old[0].get("fingerprints"), "ref": ref})
+        except file_identity.RecycleRefused as e:
+            skipped.append({"scene_id": scene_id, "why": str(e)})
+            continue
+        moved = True
         stash_client.destroy_files([old[0]["id"]])
         retired.append({"scene_id": scene_id, "file": old[0]["path"], "recycled": moved})
         history.add("info", "history", "upgrade", f"Old file of an upgrade retired afterwards: {os.path.basename(old[0]['path'])} (recycle bin)",
                     scene_id=scene_id, scene_title=cand.get("scene_title"), details=retired[-1])
     return {"checked": len(cands), "retired": retired, "skipped": skipped}
+
+
+def leftover_old_files(db, stash_client, to_local_path):
+    """Old files of finished upgrades that were not recycled (v0.339.1): the upgrade could not find the old file (a rename plugin had renamed it
+    to "<name>.2.<ext>") and left it on disk, detached from the scene. Lists, for every finished upgrade whose detail has `missing` paths, the files
+    of that folder named like the old file plus a counter, with the old file's size, that Stash has no entry for. Nothing is changed.
+    Returns [{candidate, scene_id, scene_title, path (Stash path), size, provider, provider_scene_id}]."""
+    with db.connect() as conn:
+        cands = [dict(r) for r in conn.execute("SELECT * FROM upgrade_candidate WHERE status = 'done' AND detail IS NOT NULL")]
+    items, seen = [], set()
+    for cand in cands:
+        try:
+            detail = json.loads(cand["detail"])
+        except ValueError:
+            continue
+        for missing in detail.get("missing") or []:
+            folder, _, name = missing.rpartition("/")
+            stem, ext = os.path.splitext(name)
+            local_folder = to_local_path(folder)
+            if not folder or not os.path.isdir(local_folder):
+                continue
+            pattern = re.compile(r"^" + re.escape(stem) + r"\.\d+" + re.escape(ext) + r"$", re.I)
+            for entry in os.scandir(local_folder):
+                remote = f"{folder}/{entry.name}"
+                if remote in seen or not entry.is_file() or not pattern.match(entry.name):
+                    continue
+                if cand.get("cur_size") and entry.stat().st_size != cand["cur_size"]:
+                    continue
+                if stash_client.find_scene_by_path(remote) is not None:
+                    continue  # Stash has an entry for it: it belongs to a scene
+                seen.add(remote)
+                items.append({"candidate": cand["id"], "scene_id": detail.get("scene_id") or cand["scene_id"], "scene_title": cand.get("scene_title") or "",
+                              "path": remote, "size": entry.stat().st_size, "provider": cand.get("provider"), "provider_scene_id": cand.get("provider_scene_id")})
+    return items
+
+
+def recycle_leftover_files(db, stash_client, to_local_path, recycle, paths):
+    """The user chose these left-over old files (leftover_old_files()): each goes to the recycle bin (restorable). Only what the list shows now.
+    Returns {"recycled": [path], "failed": [{path, error}]}."""
+    wanted = set(paths or [])
+    recycled, failed = [], []
+    for item in leftover_old_files(db, stash_client, to_local_path):
+        if item["path"] not in wanted:
+            continue
+        try:
+            recycle(to_local_path(item["path"]), {"stash_scene_id": item["scene_id"], "stash_path": item["path"], "provider": item["provider"],
+                                                  "provider_scene_id": item["provider_scene_id"], "size": item["size"]})
+            recycled.append(item["path"])
+            history.add("info", "history", "upgrade", f"Left-over old file of an upgrade recycled: {os.path.basename(item['path'])}",
+                        scene_id=item["scene_id"], scene_title=item["scene_title"], details={"path": item["path"], "by": "your choice"})
+        except Exception as e:  # noqa: BLE001
+            logger.exception("leftover old file %s could not be recycled", item["path"])
+            failed.append({"path": item["path"], "error": str(e)})
+    return {"recycled": recycled, "failed": failed}
 
 
 def flag_2d_import(db, stash_client, scene_id, blocklist, only_path=None):

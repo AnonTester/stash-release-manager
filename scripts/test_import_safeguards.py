@@ -46,19 +46,23 @@ db = Database(os.path.join(os.environ["DATA_DIR"], "t.sqlite3")); history.init(d
 LOCAL = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, LOCAL, True)  # test files can be large, /tmp is a RAM disk
 OLD2, NEW2 = "/data/S/T.720p.2.mp4", "/data/S/T.1080p.mp4"
-os.makedirs(LOCAL + "/data/S"); open(LOCAL + OLD2, "w").close()
+os.makedirs(LOCAL + "/data/S")
+import file_identity
+OLD_DATA = os.urandom(200 * 1024)  # real bytes: a file is confirmed by its size and hash
+with open(LOCAL + OLD2, "wb") as _f: _f.write(OLD_DATA)
+OLD_HASH = file_identity.oshash(LOCAL + OLD2)
 with db.connect() as conn:
-    conn.execute("""INSERT INTO upgrade_candidate (scene_id, file_path, scene_title, provider, provider_scene_id, reason, status, cur_size, detail)
-                    VALUES ('1','/data/S/T.720p.mp4','T','stashdb','A','duration','done',100,?)""", (json.dumps({"scene_id": "1", "new_path": NEW2}),))
+    conn.execute("""INSERT INTO upgrade_candidate (scene_id, file_path, scene_title, provider, provider_scene_id, reason, status, cur_size, detail, file_id)
+                    VALUES ('1','/data/S/T.720p.mp4','T','stashdb','A','duration','done',?,?,'f1')""", (len(OLD_DATA), json.dumps({"scene_id": "1", "new_path": NEW2})))
 class S:
-    def __init__(self): self.log = []; self.files = [{"id": "f1", "path": OLD2, "size": 100, "fingerprints": []}, {"id": "f2", "path": NEW2, "size": 900, "fingerprints": []}]
+    def __init__(self): self.log = []; self.files = [{"id": "f1", "path": OLD2, "size": len(OLD_DATA), "fingerprints": [("oshash", OLD_HASH)]}, {"id": "f2", "path": NEW2, "size": 900, "fingerprints": []}]
     def scene_files_detail(self, sid): return list(self.files)
     def set_primary_file(self, s_, f): self.log.append(("primary", f))
     def destroy_files(self, ids): self.log.append(("destroy", tuple(ids))); self.files = [f for f in self.files if f["id"] not in ids]; return True
 moved = []
 s = S()
 res = upgrades.finish_replacements(db, s, lambda p: LOCAL + p, lambda local, info=None: (moved.append(local[len(LOCAL):]), os.remove(local)))
-check("the leftover old file is found by its recorded size, moved to the bin, its entry dropped", moved == [OLD2] and s.log == [("primary", "f2"), ("destroy", ("f1",))] and res["retired"][0]["recycled"])
+check("the leftover old file is found by its recorded Stash file id and hash, moved to the bin, its entry dropped", moved == [OLD2] and s.log == [("primary", "f2"), ("destroy", ("f1",))] and res["retired"][0]["recycled"])
 res = upgrades.finish_replacements(db, s, lambda p: LOCAL + p, lambda *a, **k: moved.append("again"))
 check("a second run finds nothing to do", not res["retired"] and moved == [OLD2])
 

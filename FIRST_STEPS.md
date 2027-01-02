@@ -90,7 +90,7 @@ On a release in the list view there are two buttons: **Add** puts it on the wish
 1. looks for the scene at your indexers (Prowlarr or direct), with the scene's current title, date and cast from StashDB;
 2. picks the best match for your quality profile -- only a result that really is that scene; anything doubtful is shown for you to decide;
 3. sends it to your download client;
-4. when the download is complete, **moves it into your library** by the naming scheme, and tells Stash to scan it. The scene then shows as **Imported** and has the provider's title, date, studio and performers.
+4. when the download is complete, **moves it into your library** by the naming scheme (or, when you let another tool name your files, into an **inbox** folder: see *File handling* below), and tells Stash to scan it. The scene then shows as **Imported** and has the provider's title, date, studio, performers and cover.
 
 **Activity** shows what is going on:
 
@@ -127,11 +127,13 @@ Maintenance is for your **existing** library. Nothing in it changes a file until
 
 The numbers behind the entries of the menu are what waits for your decision. The results of a check are **kept** (in the sidecar or in your browser) until a change takes an entry out of them: opening a page again does not repeat the work, and the button **Reload** (circular arrow) asks again.
 
-Before the first rename or move, look at *Settings > Import & Naming > Safety check*: another plugin that renames files (renamerOnUpdate ...) must not be active at the same time as the **Organized hook**.
+Before the first rename or move, look at *Settings > Import & Naming > Safety check*: another plugin that renames files (renamerOnUpdate ...) must not be active at the same time. While one is enabled, Import folder, Organize library and the Organized hook refuse to move files; if you know what you are doing, tick **I know the risk** there (saved for that plugin, until you untick it).
+
+**File handling** (*Settings > Import & Naming > File handling*, new installations start with it *off*; an existing installation is asked once when the plugin is opened): *On*: the plugin names your files and moves them into your folder scheme. *Off* is for a library that another tool names: downloads are still checked, tagged and given their cover, but stay in an **inbox** folder (*Settings > Import & Naming > Inbox*) inside a Stash library (default `<library root>/srm-inbox`, next to your scenes folder, not inside it; name and location can be changed; add it to Stash's library folders so Stash scans it), one folder per download named after the release, with the original file name (only the video and its subtitles; the download client keeps its own files). When it is *on* the inbox settings are hidden, when it is *off* Naming and the Organized hook are hidden; copy mode and permissions (*Copying and permissions*) apply in both cases. Import folder and Organize library still show their plans, but Apply is refused, and the Organized hook cannot move files. Empty inbox folders disappear by themselves. An upgrade download goes next to the file it replaces, or stays in the inbox (your choice). Switching does not touch what is already in the library.
 
 ## What is switched off until you switch it on
 
-* The **Organized hook** (move / rename a scene when you mark it *Organized* in Stash): *Settings > Import & Naming > Organized hook*. Start with *Preview only*.
+* The **Organized hook** (move / rename a scene when you mark it *Organized* in Stash): *Settings > Import & Naming > Organized hook*. Start with *Preview only*; "Move for real" needs file handling on and no unconfirmed renamer plugin.
 * **Auto → Wishlist** per performer / studio, and the **upgrade search**.
 * **Whisparr** is optional; without it the plugin does everything itself.
 

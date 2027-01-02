@@ -716,7 +716,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
                                    f"{'&fresh=true' if args.get('fresh') else ''}", timeout=900)
     elif mode == "organize_apply":
         result = _post(sidecar_url, "/maintenance/organize/apply",
-                       {k: args.get(k) for k in ("studio_id", "file_ids", "kinds", "ignore_renamers")}, timeout=3600)
+                       {k: args.get(k) for k in ("studio_id", "file_ids", "kinds")}, timeout=3600)
     elif mode == "organize_recount_start":
         result = _post(sidecar_url, "/maintenance/organize/studios/recount", {}, timeout=30)
     elif mode == "organize_recount_status":
@@ -727,10 +727,13 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _get(sidecar_url, "/maintenance/organize/movies/plan", timeout=900)
     elif mode == "organize_movies_apply":
         result = _post(sidecar_url, "/maintenance/organize/movies/apply",
-                       {k: args.get(k) for k in ("file_ids", "kinds", "ignore_renamers")}, timeout=3600)
+                       {k: args.get(k) for k in ("file_ids", "kinds")}, timeout=3600)
     elif mode == "sanity_check":
         # The safety check of the moving/renaming functions, see api/renamer_check.py.
-        result = _get(sidecar_url, "/maintenance/sanity" + ("?renamers=true" if args.get("renamers") else ""), timeout=60)
+        result = _get(sidecar_url, "/maintenance/sanity", timeout=60)
+    elif mode == "renamer_override":
+        # v0.338.0: the permanent "I know" confirmation for another enabled renamer (stored on the sidecar): args.on true = confirm, false = revoke.
+        result = _post(sidecar_url, "/maintenance/renamer-override", {"on": bool(args.get("on"))}, timeout=60)
     elif mode == "import_sources":
         # Maintenance > Import folder (2026-09-29), see api/library_import.py.
         result = _get(sidecar_url, "/maintenance/import/sources", timeout=120)
@@ -754,7 +757,7 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
         result = _post(sidecar_url, "/maintenance/import/saved/forget", {"root": args.get("root")}, timeout=30)
     elif mode == "import_apply":
         result = _post(sidecar_url, "/maintenance/import/apply",
-                       {k: args.get(k) for k in ("root", "scene_ids", "picks", "ignore_renamers", "trust")}, timeout=3600)
+                       {k: args.get(k) for k in ("root", "scene_ids", "picks", "trust")}, timeout=3600)
     elif mode == "import_resolve":
         result = _post(sidecar_url, "/maintenance/import/resolve",
                        {k: args.get(k) for k in ("root", "scene_id", "action")}, timeout=3600)
@@ -820,6 +823,14 @@ def run_mode(mode, args, sidecar_url, sync_report=None):
     elif mode == "unknown_quality_list":
         # Maintenance: file names with "Unknown" as quality (2026-09-28).
         result = _get(sidecar_url, "/maintenance/unknown-quality", timeout=120)
+    elif mode == "upgrade_leftovers_list":
+        result = _get(sidecar_url, "/maintenance/upgrades/leftovers", timeout=300)
+    elif mode == "upgrade_leftovers_recycle":
+        result = _post(sidecar_url, "/maintenance/upgrades/leftovers/recycle", {"paths": args.get("paths") or []}, timeout=600)
+    elif mode == "incomplete_metadata_list":
+        result = _get(sidecar_url, "/maintenance/incomplete-metadata", timeout=300)
+    elif mode == "incomplete_metadata_repair":
+        result = _post(sidecar_url, "/maintenance/incomplete-metadata/repair", {"scene_ids": args.get("scene_ids") or []}, timeout=1800)
     elif mode == "unknown_quality_apply":
         result = _post(sidecar_url, "/maintenance/unknown-quality/apply", {"paths": args.get("paths") or []},
                        timeout=1800)

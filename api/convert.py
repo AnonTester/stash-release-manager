@@ -15,6 +15,7 @@ import threading
 import time
 
 import events
+import file_identity
 import history
 import quality_detect
 import transcode
@@ -498,6 +499,7 @@ def replace(db, stash_client, to_local, recycle, row):
             if files is None:
                 raise RuntimeError(f"scene {scene_id} no longer exists in Stash")
             old_file_id = next((f["id"] for f in files if f["path"] == old), None)  # a rename plugin may move the file: its id stays
+            old_ref = file_identity.ref_for_path(stash_client, scene_id, old)  # v0.339.1: id + size + hash, to find and confirm it later
             if written not in [f["path"] for f in files]:
                 if not os.path.exists(to_local(written)):
                     raise RuntimeError("the converted file is missing")
@@ -517,7 +519,13 @@ def replace(db, stash_client, to_local, recycle, row):
             old_now = old
             if old_file_id is not None:  # where the old file is NOW (v0.273.4)
                 old_now = next((f["path"] for f in stash_client.scene_files(scene_id) or [] if f["id"] == old_file_id), old)
-            if os.path.exists(to_local(old_now)):
+            if old_ref:  # found by what it is (id, size, hash): a rename plugin may have renamed it on disk while Stash still lists the old name
+                loc = file_identity.locate({**old_ref, "path": old_now}, to_local, stash_client, extra_dirs=[to_local(folder)])
+                if loc["ok"]:
+                    recycle(loc["local"], {"ref": old_ref})
+                else:
+                    raise Retry(f"the original file could not be confirmed on disk ({loc['why']}): it stays where it is; press Convert again to continue")
+            elif os.path.exists(to_local(old_now)):
                 recycle(to_local(old_now))
             _set(db, row_id, new_path=final)  # from here on only the tail is left
         if same_name and os.path.exists(to_local(written)):  # x.srm-convert.mp4 moves onto the freed x.mp4; Stash sees the move by the fingerprint

@@ -35,7 +35,9 @@ class Stash:
         if self.boom: raise RuntimeError("merge failed")
         self.log.append(("merge", s, d))
     def scene_files(self, i): return [{"id": "f1", "path": OLD}, {"id": "f2", "path": NEW}]
-    def scene_files_detail(self, i): return [{"id": "f1", "path": OLD, "size": 1, "fingerprints": []}, {"id": "f2", "path": NEW, "size": 2, "fingerprints": []}]
+    def scene_files_detail(self, i): return [{"id": "f1", "path": OLD, "size": len(OLD_DATA), "fingerprints": [("oshash", OLD_HASH)]},
+                                              {"id": "f2", "path": NEW, "size": len(NEW_DATA), "fingerprints": []}]
+    def scan_paths(self, p): self.log.append(("scan",))
     def destroy_files(self, ids): self.log.append(("destroy", tuple(ids))); return True
     def set_primary_file(self, s, f): self.log.append(("primary", s, f))
     def clean_paths(self, p): self.log.append(("clean",))
@@ -44,9 +46,12 @@ recycled = []
 current = {}
 LOCAL = tempfile.mkdtemp()
 atexit.register(shutil.rmtree, LOCAL, True)  # test files can be large, /tmp is a RAM disk
-for _p in (OLD, NEW):
+import file_identity
+OLD_DATA, NEW_DATA = os.urandom(200 * 1024), os.urandom(200 * 1024)  # real bytes: a file is confirmed by its size and hash
+for _p, _d in ((OLD, OLD_DATA), (NEW, NEW_DATA)):
     os.makedirs(os.path.dirname(LOCAL + _p), exist_ok=True)
-    open(LOCAL + _p, "w").close()
+    with open(LOCAL + _p, "wb") as _f: _f.write(_d)
+OLD_HASH = file_identity.oshash(LOCAL + OLD)
 to_local = lambda p: LOCAL + p
 fi.upgrade_import_hook = lambda prov, sid, path, ok: upgrades.on_upgrade_imported(db, current["s"], to_local, lambda p, info=None: recycled.append(p[len(LOCAL):]), prov, sid, path, ok)
 fi._trigger_generate = lambda *a, **k: None

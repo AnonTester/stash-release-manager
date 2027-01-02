@@ -199,3 +199,14 @@ def render_path(folder_format, filename_format, tokens, extension, title_token="
     folder = "/".join(s for s in folder_segments if s)
     filename = render_fitting(filename_format, tokens, extension, title_token) + extension
     return f"{folder}/{filename}" if folder else filename
+
+
+_RELEASE_EXTENSION_RE = re.compile(r"\.(?:mp4|mkv|avi|wmv|mov|m4v|webm|flv|mpg|mpeg|nzb|torrent)$", re.I)
+
+
+def normalise_release_title(name):
+    """A release name as a readable title (v0.338.0): "Jane.Doe.Some.Studio.-.Some.Scene.4" -> "Jane Doe Some Studio - Some Scene 4".
+    Dots and underscores become spaces (a dot between two digits stays: "Vol.1.5"), a video extension is dropped, runs of spaces are collapsed."""
+    name = _RELEASE_EXTENSION_RE.sub("", (name or "").strip())
+    name = re.sub(r"_+|(?<!\d)\.|\.(?!\d)", " ", name)
+    return re.sub(r"\s+", " ", name).strip()

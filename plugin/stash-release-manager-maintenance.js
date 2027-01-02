@@ -38,6 +38,8 @@
     { key: 'untitled', group: 'identify', icon: 'faTags', label: 'Not organized', hint: 'Identified scenes you have not marked Organized yet', build: (c) => c.appendChild(buildNotOrganizedArea()) },
     { key: 'compare', group: 'identify', icon: 'faCodeCompare', label: 'Compare scenes', hint: 'Two scenes that may be the same video: play them side by side and decide', build: (c) => { addSenseNotice(c); c.appendChild(flatten(buildCompareSection('compare'))); } },
     { key: 'library-check', group: 'identify', icon: 'faClipboardCheck', label: 'Fingerprint check', hint: 'Scenes whose StashDB id is wrong, and files registered at several scenes, found by their fingerprints', build: (c) => renderLibraryCheck(c) },
+    { key: 'incomplete-metadata', group: 'identify', icon: 'faWandMagicSparkles', label: 'Incomplete metadata', hint: 'Identified scenes whose title is still the file name, or that have no studio or date: fill them from the provider', build: (c) => c.appendChild(buildIncompleteMetadataSection()) },
+    { key: 'leftover-files', group: 'quality', icon: 'faBroom', label: 'Left-over old files', hint: 'Old files an upgrade could not move to the recycle bin (a renamer had renamed them): look at them and recycle', build: (c) => c.appendChild(buildLeftoverFilesSection()) },
     { key: 'import', group: 'files', icon: 'faFileImport', label: 'Import folder', hint: 'Bring a folder of videos into the library: identify, rename, move', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildImportSection()); } },
     { key: 'organize', group: 'files', icon: 'faFolderTree', label: 'Organize library', hint: 'Naming check of the scene files, studio by studio', build: (c) => { c.appendChild(window.SRW.buildSafetyPanel({ compact: true })); c.appendChild(buildOrganizeSection()); } },
     { key: 'unknown-quality', group: 'files', icon: 'faQuestion', label: 'Unknown quality', hint: 'Files with "Unknown" in their name (an old naming): rename them properly', build: (c) => { c.appendChild(window.SRW.el('p', { className: 'srw-hint', textContent: unknownQualityReason })); c.appendChild(buildUnknownQualitySection()); } },
@@ -5033,6 +5035,141 @@
     return section;
   }
 
+  // Library > Incomplete metadata (v0.338.0): scenes with a provider id that lack what the provider has. Fill only: nothing anybody chose is replaced.
+  function buildIncompleteMetadataSection() {
+    const { el, confirmInline } = window.SRW;
+    let items = [];
+    const status = el('span', { className: 'srw-key-status' });
+    const listSlot = el('div');
+    const view = window.SRW.buildFilteredPagedList({
+      filters: ['search'],
+      perPage: 50,
+      emptyText: 'No incomplete scenes found (press "Find scenes").',
+      fetchPage: window.SRW.localPageFetcher(() => items, { text: (x) => `${x.title} ${x.studio || ''} ${x.path}` }),
+      reuseRows: true, rowKey: (x) => `scene:${x.id}`,
+      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => {
+        const rowStatus = el('span', { className: 'srw-key-status' });
+        return el('li', { className: 'srw-release-item' }, [
+          el('a', { className: 'srw-release-title', href: `/scenes/${x.id}`, target: '_blank', rel: 'noopener noreferrer', textContent: x.title || `Scene ${x.id}` }),
+          el('span', { className: 'srw-release-date', textContent: `${x.studio || 'no studio'}${x.date ? ` · ${x.date}` : ''}` }),
+          el('div', { className: 'srw-review-box' }, [el('span', { className: 'srw-history-message', textContent: x.reasons.join(', ') })]),
+          window.SRW.iconButton('button', 'faWandMagicSparkles', 'Fill from provider', {
+            className: 'srw-btn srw-btn-sm',
+            onClick: async (e) => {
+              e.currentTarget.disabled = true;
+              window.SRW.setBusy(rowStatus, ' scraping…');
+              const r = await window.SRW.runOp('incomplete_metadata_repair', { scene_ids: [x.id] });
+              const one = (r.results || [])[0] || {};
+              rowStatus.textContent = r.error ? ` error: ${r.error}` : one.error ? ` failed: ${one.error}` : one.ok ? ' done' : ` still missing: ${(one.remaining || []).join(', ')}`;
+              if (!r.error && one.ok) load(); else e.currentTarget.disabled = false;
+            },
+          }),
+          rowStatus,
+        ]);
+      })),
+    });
+    async function load() {
+      window.SRW.setBusy(status, ' looking through the scenes with a provider id…');
+      const r = await window.SRW.runOp('incomplete_metadata_list');
+      if (r.error) { status.textContent = ` error: ${r.error}`; return; }
+      items = r.items || [];
+      status.textContent = ` ${items.length} scene(s)`;
+      view.reset();
+    }
+    const fillAllBtn = window.SRW.iconButton('button', ['faWandMagicSparkles', 'faList'], 'Fill all', {
+      className: 'srw-btn srw-btn-primary',
+      onClick: (e) => confirmInline(e.currentTarget, `Fill ${items.length} scene(s) from the provider? Only what is missing is set.`, async () => {
+        let done = 0; let failed = 0;
+        const ids = items.map((x) => x.id);
+        for (let i = 0; i < ids.length; i += 20) {
+          window.SRW.setBusy(status, ` scraping ${Math.min(i + 20, ids.length)} / ${ids.length}…`);
+          const r = await window.SRW.runOp('incomplete_metadata_repair', { scene_ids: ids.slice(i, i + 20) });
+          if (r.error) { status.textContent = ` error: ${r.error}`; return; }
+          (r.results || []).forEach((x) => { if (x.ok) done += 1; else failed += 1; });
+        }
+        status.textContent = ` filled ${done}, not complete ${failed}`;
+        load();
+      }),
+    });
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h3', { textContent: 'Scenes with incomplete metadata' }),
+      el('p', {
+        className: 'srw-hint',
+        textContent: 'Scenes that carry a StashDB / ThePornDB id but whose title is still the one Stash made of the file name, or that have no studio or no date. '
+          + '"Fill from provider" scrapes the scene again and sets only what is missing (title while it is the file name, date, description, studio, performers, tags, cover); '
+          + 'nothing you entered yourself is replaced. Finding scenes changes nothing.',
+      }),
+      el('div', { className: 'srw-toolbar' }, [
+        window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Find scenes', { className: 'srw-btn', onClick: () => load() }), fillAllBtn, status,
+      ]),
+      listSlot,
+    ]);
+    listSlot.appendChild(view.node);
+    return section;
+  }
+
+  // Old files of finished upgrades that were not recycled (v0.339.1, upgrades.leftover_old_files()): listed, recycled only on your click.
+  function buildLeftoverFilesSection() {
+    const { el, confirmInline } = window.SRW;
+    let items = [];
+    const status = el('span', { className: 'srw-key-status' });
+    const listSlot = el('div');
+    const fmt = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`);
+    const view = window.SRW.buildFilteredPagedList({
+      filters: ['search'],
+      perPage: 50,
+      emptyText: 'No left-over old files (press "Find files").',
+      fetchPage: window.SRW.localPageFetcher(() => items, { text: (x) => `${x.scene_title} ${x.path}` }),
+      reuseRows: true, rowKey: (x) => `file:${x.path}`,
+      renderItems: (page) => el('ul', { className: 'srw-release-list' }, page.map((x) => {
+        const rowStatus = el('span', { className: 'srw-key-status' });
+        return el('li', { className: 'srw-release-item' }, [
+          el('a', { className: 'srw-release-title', href: `/scenes/${x.scene_id}`, target: '_blank', rel: 'noopener noreferrer', textContent: x.scene_title || `Scene ${x.scene_id}` }),
+          el('span', { className: 'srw-release-date', textContent: fmt(x.size) }),
+          el('div', { className: 'srw-review-box' }, [el('span', { className: 'srw-history-message', textContent: x.path })]),
+          window.SRW.iconButton('button', 'faTrash', 'Recycle', {
+            className: 'srw-btn srw-btn-sm',
+            onClick: (e) => confirmInline(e.currentTarget, 'Move this file to the recycle bin?', async () => {
+              const r = await window.SRW.runOp('upgrade_leftovers_recycle', { paths: [x.path] });
+              rowStatus.textContent = r.error ? ` error: ${r.error}` : (r.failed || []).length ? ` failed: ${r.failed[0].error}` : ' in the recycle bin';
+              if (!r.error && !(r.failed || []).length) load();
+            }),
+          }),
+          rowStatus,
+        ]);
+      })),
+    });
+    async function load() {
+      window.SRW.setBusy(status, ' looking at the folders of finished upgrades…');
+      const r = await window.SRW.runOp('upgrade_leftovers_list', {}, { fresh: true });
+      if (r.error) { status.textContent = ` error: ${r.error}`; return; }
+      items = r.items || [];
+      status.textContent = ` ${items.length} file(s)`;
+      view.reset();
+    }
+    const allBtn = window.SRW.iconButton('button', ['faTrash', 'faList'], 'Recycle all', {
+      className: 'srw-btn srw-btn-primary',
+      onClick: (e) => confirmInline(e.currentTarget, `Move ${items.length} file(s) to the recycle bin?`, async () => {
+        const r = await window.SRW.runOp('upgrade_leftovers_recycle', { paths: items.map((x) => x.path) });
+        status.textContent = r.error ? ` error: ${r.error}` : ` ${(r.recycled || []).length} in the recycle bin, ${(r.failed || []).length} failed`;
+        load();
+      }),
+    });
+    const section = el('div', { className: 'srw-settings-section' }, [
+      el('h3', { textContent: 'Left-over old files of upgrades' }),
+      el('p', {
+        className: 'srw-hint',
+        textContent: 'An upgrade retires the old file of the scene. When a renamer plugin had renamed that file at the same moment, older versions of this plugin could not find it and left it on disk, '
+          + 'no longer part of the scene. This lists such files: same folder, the old name with a counter (".2"), the size of the replaced file, and no entry in Stash. '
+          + 'Finding them changes nothing; a file goes to the recycle bin (restorable) only when you press Recycle.',
+      }),
+      el('div', { className: 'srw-toolbar' }, [window.SRW.iconButton('button', 'faMagnifyingGlassChart', 'Find files', { className: 'srw-btn', onClick: () => load() }), allBtn, status]),
+      listSlot,
+    ]);
+    listSlot.appendChild(view.node);
+    return section;
+  }
+
   function buildUnknownQualitySection() {
     const { el, confirmInline } = window.SRW;
     let items = [];
@@ -5895,8 +6032,15 @@
       const durDir = c.reason === 'duration' && c.cur_duration && c.provider_duration ? (c.cur_duration < c.provider_duration ? 'shorter' : 'longer') : null;
       const sceneHref = `/scenes/${c.scene_id}`;
       const result = el('div', { className: 'srw-hint srw-upgrade-note' });
-      const statusText = {
-        wanted: c.last_search_at ? `last searched ${c.last_search_at.slice(0, 16)}: ${c.last_search_result || '—'}` : 'not searched yet',
+      // Already in the pipeline (v0.339.1): a download for this scene runs (the search said so, or the upgrade was grabbed) or it is on the wishlist. The row looks
+      // like a running download and offers nothing to search or grab again.
+      // `in_pipeline` / `scene_gone` come from the server and are true NOW (not what the last search wrote down). A scene that Stash does not have any more (its file
+      // went with it) offers only Remove: there is nothing to search an upgrade for.
+      const gone = !!c.scene_gone;
+      const queued = !gone && c.in_pipeline === true && (c.status === 'wanted' || c.status === 'review' || c.status === 'check');
+      const pipeline = gone ? '' : queued ? 'download running' : c.status === 'grabbed' ? 'downloading' : c.status === 'wishlist' ? 'on the wishlist' : '';
+      const statusText = gone ? 'the scene is not in Stash any more (its file is gone too): nothing to upgrade -- remove this entry' : {
+        wanted: queued ? 'already in the pipeline: a download for this scene is running' : c.last_search_at ? `last searched ${c.last_search_at.slice(0, 16)}: ${c.last_search_result || '—'}` : 'not searched yet',
         grabbed: 'upgrade downloading / importing',
         review: 'possible better file found -- see Queue > Review',
         done: 'replaced (old file in the recycle bin)',
@@ -5955,7 +6099,9 @@
             grab: (candidate) => window.SRW.runOp('upgrades_manual_grab', { id: c.id, candidate }),
           }));
         });
-        if (c.provider_scene_id) {
+        if (queued || gone) {
+          actions.push(dismissBtn);
+        } else if (c.provider_scene_id) {
           if (dryRunButton) {
             actions.push(window.SRW.iconButton('button', ['faMagnifyingGlass', 'faCircleInfo'], 'Dry run', {
               className: 'srw-btn', title: 'Dry run: search and show what would be grabbed -- nothing is downloaded',
@@ -6011,10 +6157,11 @@
           ? `file ${fmtMin(c.cur_duration)} · provider ${fmtMin(c.provider_duration)} (${c.cur_duration < c.provider_duration ? 'shorter' : 'longer'} by ${Math.round(Math.abs(c.cur_duration - c.provider_duration) / c.provider_duration * 100)} %)` : fmtMin(c.cur_duration),
         c.quality_profile_id && profileName(c.quality_profile_id) ? `profile: ${profileName(c.quality_profile_id)}` : null,
         c.studio_name || null, c.scene_date || null].filter(Boolean);
-      return el('li', { className: 'srw-release-item srw-upgrade-row' }, [
+      return el('li', { className: `srw-release-item srw-upgrade-row${pipeline ? ' srw-state-downloading' : ''}` }, [
         cb,
         el('a', { className: 'srw-vr-thumb-link', href: sceneHref, target: '_blank', rel: 'noopener noreferrer' },
-          [el('img', { className: 'srw-vr-thumb', src: `/scene/${c.scene_id}/screenshot`, loading: 'lazy', alt: '' })]),
+          [gone ? el('span', { className: 'srw-vr-thumb srw-thumb-gone', textContent: 'not in Stash', title: 'Stash has no scene with this id any more' })
+            : el('img', { className: 'srw-vr-thumb', src: `/scene/${c.scene_id}/screenshot`, loading: 'lazy', alt: '' })]),
         el('div', { className: 'srw-upgrade-info' }, [
           el('div', { className: 'srw-result-head' }, [
             // A wrong-length file shows its direction in the pill (v0.241.2: "file shorter" / "file longer", the colours of the old Duration page).
@@ -6022,6 +6169,7 @@
               textContent: durDir ? `file ${durDir}` : badge,
               title: durDir ? (durDir === 'shorter' ? 'The file is shorter than the provider\'s length: a cut or partial rip, a sample, or a wrong length at the provider'
                 : 'The file is longer than the provider\'s length (a wrong length at the provider, or a film in one file)') : why }),
+            pipeline ? el('span', { className: 'srw-state-pill', textContent: pipeline, title: 'Already in the pipeline: nothing more to search or grab for this scene' }) : null,
             el('a', { className: 'srw-release-title', href: sceneHref, target: '_blank', rel: 'noopener noreferrer', textContent: c.scene_title || `Scene ${c.scene_id}` }),
           ]),
           el('div', { className: 'srw-result-facts' }, [el('span', { className: 'srw-chips' }, chips.map((t) => el('span', { className: 'srw-chip', textContent: t })))]),

@@ -134,7 +134,7 @@ def find_library_mismatches(stashdb_client, scenes, stashdb_endpoint,
 
 
 def apply_fix(stash_client, scene_id, expected_target_id, create_missing_performers=False, endpoint=None,
-              keep_other_endpoints=False):
+              keep_other_endpoints=False, create_missing_studios=False):
     """Retags `scene_id` onto `expected_target_id` -- the scrape-by-id
     + conflict pre-check + retag sequence proven live 2026-09-16
     against all 17 real mismatches this session found. Raises
@@ -162,9 +162,10 @@ def apply_fix(stash_client, scene_id, expected_target_id, create_missing_perform
     scraped = stash_client.scrape_scene_by_stashdb_id(expected_target_id, endpoint)
     if not scraped:
         raise RuntimeError(f"The metadata provider no longer has scene {expected_target_id}")
-    return stash_client.retag_scene(scene_id, scraped, expected_target_id,
-                                     create_missing_performers=create_missing_performers, endpoint=endpoint,
-                                     keep_other_endpoints=keep_other_endpoints)
+    result = stash_client.retag_scene(scene_id, scraped, expected_target_id,
+                                       create_missing_performers=create_missing_performers, endpoint=endpoint,
+                                       keep_other_endpoints=keep_other_endpoints, create_missing_studios=create_missing_studios)
+    return {**result, "scraped": scraped}  # (the scrape too: the import path reads the scene back and compares, v0.338.0)
 
 
 def recheck_finding(db, stash_client, stashdb_client, finding, endpoint=None, provider_name="StashDB", judge=None):

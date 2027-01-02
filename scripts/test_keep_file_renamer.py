@@ -69,7 +69,8 @@ class Org(library_organize.Organizer):
     def __init__(self): pass
     stash = type("S", (), {"_graphql": lambda self, q, v: {"findScene": {"id": "7", "title": "T", "date": "2020-01-01", "studio": None, "performers": [], "tags": [],
                                                                          "files": [{"path": "/data/scenes/S/Now.mp4", "width": 1, "height": 1}]}}})()
-    def renamer_guard(self, ignore=False): return {"error": "x", "renamers": ["renamerOnUpdate"]}
+    setting = staticmethod(lambda k: "")
+    def renamer_guard(self): return {"error": "x", "renamers": ["renamerOnUpdate"]}
 out = Org().move_by_own_data("7", "/data/scenes/Dl/old.mp4", "S")
 check("organizer: renamer active -> no move, current path returned", out == {"new_path": "/data/scenes/S/Now.mp4", "left_to_renamer": ["renamerOnUpdate"]})
 print("FAILED: " + ", ".join(fails) if fails else "ALL OK")

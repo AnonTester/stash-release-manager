@@ -33,7 +33,8 @@ with open(src, "wb") as fh:
 check("source still there: the target is another file", not imp._moved_unscanned(file, dst))
 
 imp.queue_guard = lambda force: None
-imp.renamer_guard = lambda ignore: None
+imp.renamer_guard = lambda *a: None
+imp.setting = lambda k: ""
 imp._scenes_in = lambda root: [{"id": "1"}]
 imp._analyse_scenes = lambda root, scenes: {"root": root, "items": [{"scene_id": "1", "kind": "review", "how": "target name already exists", "path": src, "new_path": dst}]}
 seen = {}

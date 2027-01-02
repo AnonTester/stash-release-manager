@@ -1698,6 +1698,7 @@ a.srw-ext-title::after { content: ' ↗'; font-size: 0.8em; font-weight: 400; op
   padding: 0.1rem 0.4rem; border-radius: 0.6rem; margin-right: 0.5rem; }
 .srw-vr-verdict-mono { background: #e5534b; color: #fff; }
 .srw-vr-verdict-unclear { background: #d29922; color: #111; }
+.srw-thumb-gone { display: flex; align-items: center; justify-content: center; height: 112px; font-size: 0.85em; opacity: 0.6; background: rgba(128, 128, 128, 0.18); color: inherit; }
 .srw-vr-thumb-link { flex: 0 0 auto; margin-right: 0.6rem; }
 .srw-vr-thumb { width: 200px; height: auto; max-height: 112px; object-fit: contain; background: #000; border-radius: 3px; display: block; }
 .srw-vr-thumb.srw-vr-thumb-frame { outline: 2px solid #2aa198; }
@@ -2802,3 +2803,9 @@ label.srw-changed { display: inline-block; }
   .srw-to-line { border-top: 1px dashed rgba(128, 128, 128, 0.25); }
   .srw-to-cell::before { content: attr(data-column) ": "; opacity: 0.6; }
 }
+
+/* a settings block that is not in use at the moment (file handling off): still editable, clearly secondary */
+
+/* the one-time file handling question: long choices wrap next to their radio button */
+.srw-fh-choice { display: flex; align-items: flex-start; gap: 0.5rem; white-space: normal; margin: 0.5rem 0; }
+.srw-fh-choice input { margin-top: 0.3rem; flex: none; }

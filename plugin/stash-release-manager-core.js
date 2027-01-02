@@ -11,7 +11,7 @@
   // rule and the bug it caused when this drifted). Change this if you
   // install under a different folder name.
   // Must equal `version:` in stash-release-manager.yml (scripts/test_plugin_version.py checks it).
-  const PLUGIN_VERSION = '0.337.1';
+  const PLUGIN_VERSION = '0.339.1';
   const PLUGIN_ID = 'stash-release-manager';
   const PLUGIN_NAME = 'StashReleaseManager';
 
@@ -43,19 +43,8 @@
     }
   }
 
-  // Safety check (v0.197.0): moving functions refuse while ANOTHER renaming plugin (renamerOnUpdate ...) is enabled in Stash; the checkbox of the
-  // warning ("continue anyway") is remembered for this browser session and sent with the apply operations.
-  const RENAMER_APPLY_MODES = new Set(['import_apply', 'organize_apply', 'organize_movies_apply']);
-  // The other-renamer warning is only shown while the Organized hook is on -- or after a manual move was held back by it (flag below, this session).
-  const RENAMER_BLOCKED_KEY = 'srw:renamer-blocked';
-  const renamerBlocked = () => { try { return window.sessionStorage.getItem(RENAMER_BLOCKED_KEY) === '1'; } catch (e) { return false; } };
-  const IGNORE_RENAMERS_KEY = 'srw:ignore-renamers';
-  function ignoreRenamers() {
-    try { return window.sessionStorage.getItem(IGNORE_RENAMERS_KEY) === '1'; } catch (e) { return false; }
-  }
-  function setIgnoreRenamers(on) {
-    try { window.sessionStorage.setItem(IGNORE_RENAMERS_KEY, on ? '1' : '0'); } catch (e) { /* private mode: the warning just stays */ }
-  }
+  // Safety check (v0.197.0): functions that move files refuse while ANOTHER renaming plugin (renamerOnUpdate ...) is enabled in Stash. The "I know"
+  // confirmation is stored on the server (v0.338.0, renamer_override), permanently and per plugin: it also covers the Organized hook, which runs without a browser.
 
   // A page that is being reloaded / left aborts the requests in flight: the browser reports "NetworkError when attempting to fetch resource", which
   // every caller would show as a red error box on a page that is going away (v0.274.0). Such a failure is swallowed: the promise never settles,
@@ -83,7 +72,7 @@
       + 'metadata_providers_registry download_clients_list indexers_list quality_profiles_list muted_studios_list watchlist_list');
     setTtl(20000, 'releases_query releases_library_status releases_local_scenes releases_reviews releases_stuck_reasons '
       + 'indexer_search_stuck_preview films_stuck_preview watchlist_inactive_list watchlist_pending_decisions maintenance_counts '
-      + 'maintenance_counts_slow unknown_quality_list upgrades_list covers');
+      + 'maintenance_counts_slow unknown_quality_list incomplete_metadata_list upgrade_leftovers_list upgrades_list covers');
     const NEUTRAL = new Set(('torrents_health releases_download_progress indexer_search_progress file_import_status sidecar_health health '
       + 'upgrades_library_check_status upgrades_duration_status maintenance_check_status vr_check_status vr_check_frame duration_check_status compare_status '
       + 'organize_recount_status ui_overview connections_check download_clients_check sanity_check history_list films_list films_groups releases_list '
@@ -162,7 +151,25 @@
   const opCache = makeOpCache();
   window.addEventListener('srw:counts-changed', () => opCache.clear());
   window.addEventListener('srw:scan-finished', () => opCache.clear());
-  const runOp = (mode, args = {}, opts = {}) => opCache.run(mode, args, opts, rawRunOp, rawBatch);
+  // Long searches (v0.339.1): a search / hand-off holds its request open until the indexers answered (tens of seconds, minutes when an indexer is slow). The browser
+  // allows only six open connections per host, so six of them in a row left no room for anything else -- the pictures, lists and Stash itself waited. At most
+  // three of these run at a time, the rest wait their turn here; every other operation is sent at once.
+  const LONG_OPS = new Set(['upgrades_search', 'releases_handoff', 'search_handoff_scene', 'search_readd_scene', 'duration_check_readd', 'scene_page_upgrade',
+    'releases_manual_search', 'films_search', 'films_search_tpdb', 'movies_group_search', 'movies_tpdb_search', 'indexer_search_run', 'indexer_search_run_stuck']);
+  const LONG_LIMIT = 3;
+  let longActive = 0;
+  const longWaiting = [];
+  function runLane(mode, args) {
+    if (!LONG_OPS.has(mode)) return rawRunOp(mode, args);
+    return new Promise((resolve, reject) => {
+      const start = () => {
+        longActive += 1;
+        rawRunOp(mode, args).then(resolve, reject).finally(() => { longActive -= 1; const next = longWaiting.shift(); if (next) next(); });
+      };
+      if (longActive < LONG_LIMIT) start(); else longWaiting.push(start);
+    });
+  }
+  const runOp = (mode, args = {}, opts = {}) => opCache.run(mode, args, opts, runLane, rawBatch);
   async function rawBatch(ops) {
     const r = await rawRunOp('batch', { ops });
     if (!r || r.error || !Array.isArray(r.results)) throw new Error((r && r.error) || 'Batch failed');
@@ -190,7 +197,6 @@
               stash_url_suggested: window.location.origin,
               ...args,
               mode, // last: an argument of that name must never replace the operation (v0.330.1)
-              ...(RENAMER_APPLY_MODES.has(mode) && ignoreRenamers() ? { ignore_renamers: true } : {}),
             },
           },
         }),
@@ -228,12 +234,6 @@
     if (!(value && value.error) && (/^(settings_set|settings_set_many|(download_clients|metadata_providers)_(create|update|delete))$/.test(mode)
         || (mode === 'stash_sync' && (args.add || args.overwrite)))) {
       try { window.localStorage.setItem('srw:conn-changed', String(Date.now())); } catch (e) { /* no storage */ }
-    }
-    if (RENAMER_APPLY_MODES.has(mode) && value && value.error && Array.isArray(value.renamers)) {
-      // held back by another enabled renamer: from now on the safety panels show the warning (with its "continue anyway" box)
-      try { window.sessionStorage.setItem(RENAMER_BLOCKED_KEY, '1'); } catch (e) { /* ignore */ }
-      window.dispatchEvent(new CustomEvent('srw:renamer-blocked'));
-      value = { ...value, error: `${value.error} (The safety check above now shows the details and the "continue anyway" box.)` };
     }
     return value;
   }
@@ -1500,12 +1500,14 @@
       onlyWithWhisparr(element) { if (element) whisparrOnly.push(element); },
       apply(preset) {
         whisparrOnly.forEach((element) => { element.hidden = preset === 'no_whisparr'; });
+        // an element can have several entries (one reason each): it is inert when any applies, and shows that reason only
+        const inertOf = new Map();
         entries.forEach(({ element, inertIn, hint }) => {
           const inert = inertIn.includes(preset);
-          element.inert = inert;
-          element.classList.toggle('srw-inert', inert);
+          inertOf.set(element, inertOf.get(element) || inert);
           hint.hidden = !inert;
         });
+        inertOf.forEach((inert, element) => { element.inert = inert; element.classList.toggle('srw-inert', inert); });
       },
     };
   }
@@ -2429,25 +2431,84 @@
     const MARK = { error: '✖', warning: '⚠', info: 'ℹ', ok: '✔' };
     async function load() {
       status.textContent = ' checking…';
-      const r = await runOp('sanity_check', renamerBlocked() ? { renamers: true } : {});
+      const r = await runOp('sanity_check');
       status.textContent = '';
       if (r.error) { box.replaceChildren(el('p', { className: 'srw-hint', textContent: `The safety check could not run: ${r.error}` })); return; }
       const shown = (r.issues || []).filter((i) => !compact || i.level === 'error' || i.level === 'warning');
-      if (compact && !shown.length) { box.replaceChildren(); return; }
-      const parts = [el('ul', { className: 'srw-release-list' }, shown.map((i) => el('li', { className: `srw-safety-${i.level}` }, `${MARK[i.level] || ''} ${i.text}`)))];
-      if ((r.renamers || []).some((x) => x.enabled)) {
+      const parts = [];
+      if (shown.length) parts.push(el('ul', { className: 'srw-release-list' }, shown.map((i) => el('li', { className: `srw-safety-${i.level}` }, `${MARK[i.level] || ''} ${i.text}`))));
+      const enabled = (r.renamers || []).filter((x) => x.enabled);
+      if (enabled.length) {
+        // v0.338.0: the confirmation is permanent and kept by the server (per plugin); it holds for Import folder, Organize library AND the Organized hook
+        const names = enabled.map((x) => x.name || x.id).join(', ');
         const cb = el('input', { type: 'checkbox' });
-        cb.checked = ignoreRenamers();
-        cb.addEventListener('change', () => setIgnoreRenamers(cb.checked));
-        parts.push(el('label', { className: 'srw-provider-filter-item', title: 'Only for this browser session' }, [cb, ' I know: continue anyway (this browser session)']));
+        cb.checked = Boolean(r.override && r.override.covers);
+        cb.addEventListener('change', async () => {
+          cb.disabled = true;
+          setBusy(status, ' saving…');
+          const res = await runOp('renamer_override', { on: cb.checked });
+          if (res.error) notify('Safety check', res.error, 'error');
+          window.dispatchEvent(new CustomEvent('srw:renamer-override'));
+          load();
+        });
+        parts.push(el('label', { className: 'srw-provider-filter-item', title: 'Saved on the server until you untick it' }, [cb,
+          ` I know the risk: allow moving files although ${names} is enabled in Stash`]));
+        if (!compact) {
+          parts.push(el('p', { className: 'srw-hint', textContent: 'Until this is ticked, file handling, Import folder, Organize library and the Organized hook stay unavailable. '
+            + 'Saved for the plugins enabled now; a renamer you enable later asks again.' }));
+        }
+      } else if (compact && !shown.length) { box.replaceChildren(); return; }
+      if (!compact) {
+        parts.push(el('div', { className: 'srw-toolbar' }, [el('button', { type: 'button', className: 'srw-btn', textContent: 'Check again', onClick: load }), status]));
+        status.textContent = ` checked at ${new Date().toLocaleTimeString()}: ${enabled.length ? `${enabled.map((x) => x.name || x.id).join(', ')} is enabled in Stash` : 'no other renamer is enabled in Stash'}`;
       }
-      if (!compact) parts.push(el('div', { className: 'srw-toolbar' }, [el('button', { type: 'button', className: 'srw-btn', textContent: 'Check again', onClick: load }), status]));
       box.replaceChildren(...parts);
     }
     if (!compact) box.appendChild(status);
-    window.addEventListener('srw:renamer-blocked', load);
     load();
     return box;
+  }
+
+  // The one-time question of v0.339.0: should this plugin name and move files (file handling on) or only deliver downloads to an inbox? Asked once: "Decide later"
+  // asks again in the next browser session, saving stores file_handling_prompt_done. Until it is answered, file handling counts as on.
+  let fileHandlingAsked = false;
+  async function askFileHandling() {
+    if (fileHandlingAsked) return;
+    fileHandlingAsked = true;
+    try { if (window.sessionStorage.getItem('srw:file-handling-later') === '1') return; } catch (e) { /* no storage */ }
+    const all = await runOp('settings_get_all');
+    if (!all || all.error || all.file_handling_prompt_done === 'true' || all.file_handling === 'on' || all.file_handling === 'off') return;
+    const sanity = await runOp('sanity_check');
+    const other = !sanity.error && (sanity.renamers || []).filter((x) => x.enabled).map((x) => x.name || x.id);
+    const mk = (value, label) => { const r = el('input', { type: 'radio', name: 'srw-fh', value }); return { r, node: el('label', { className: 'srw-fh-choice' }, [r, el('span', { textContent: label })]) }; };
+    const yes = mk('on', 'Yes: name and move my files (downloads are named after the scene and put into the folder scheme; Import folder and Organize library move files)');
+    const no = mk('off', 'No: I (or another tool) manage the files myself -- downloads stay in an inbox, with their original names');
+    no.r.checked = true;  // the default: downloads go to the inbox
+    const placement = el('select', {}, [el('option', { value: 'target', textContent: 'Next to the file it replaces (recommended)' }), el('option', { value: 'inbox', textContent: 'Stay in the inbox' })]);
+    const placementRow = el('div', { className: 'srw-toolbar' }, [el('span', { textContent: 'An upgrade download goes: ' }), placement]);
+    const status = el('span', { className: 'srw-key-status' });
+    const sync = () => { placementRow.hidden = !no.r.checked; };
+    yes.r.addEventListener('change', sync); no.r.addEventListener('change', sync); sync();
+    let modal = null;
+    const save = async () => {
+      setBusy(status, ' saving…');
+      const res = await runOp('settings_set_many', { items: [
+        { key: 'file_handling', value: no.r.checked ? 'off' : 'on' }, { key: 'upgrade_placement', value: placement.value }, { key: 'file_handling_prompt_done', value: 'true' }] });
+      const failed = (res.results || []).find((x) => x.error);
+      if (res.error || failed) { status.textContent = ` error: ${res.error || failed.error}`; return; }
+      modal.close();
+      notify('File handling', no.r.checked ? 'Off: downloads stay in the inbox.' : 'On: this plugin names and moves files.', 'success');
+    };
+    const later = () => { try { window.sessionStorage.setItem('srw:file-handling-later', '1'); } catch (e) { /* no storage */ } modal.close(); };
+    modal = openModal('Should this plugin name and move your files?', el('div', {}, [
+      el('p', { textContent: 'This plugin can name and move your files, or leave that to you or to another tool (a renamer plugin in Stash, your own scripts) '
+        + 'and only deliver downloads to an inbox folder inside your Stash library, one folder per download, with the original file name.' }),
+      other && other.length ? el('p', { className: 'srw-hint', textContent: `${other.join(', ')} is enabled in Stash and renames files: "No" avoids two tools renaming the same files.` }) : null,
+      yes.node, no.node, placementRow,
+      el('p', { className: 'srw-hint', textContent: 'Nothing in your library is changed by this choice, and you can change it later in Settings > Import & Naming > File handling.' }),
+      el('div', { className: 'srw-toolbar' }, [el('button', { type: 'button', className: 'srw-btn srw-btn-primary', textContent: 'Save', onClick: save }),
+        el('button', { type: 'button', className: 'srw-btn', textContent: 'Decide later', onClick: later }), status]),
+    ]), { size: 'modal-lg' });
   }
 
   function buildSearchActions(r, onGrabbed) {
@@ -4709,10 +4770,10 @@
     getSettings, runOp, invalidateOps: () => opCache.clear(), sidecarWsUrl, stashUrl, imageSrc, coverImage, copyText, sizeText,
     getRoute, onNavigate, initNavigationWatcher, createSettingsDraft, leaveGuard,
     el, waitForElement, entityIcon, buildPageHeader,
-    watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, setRunning, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
+    watchKind, whisparrOn, keepResult, recallResult, forgetResult, keptNote, searchStatusLabel, cleanReleaseTitle, setBusy, setRunning, openModal, sceneSubtitle, iconButton, busyIcon, ageWords, ageWarning, confirmInline, buildManagedList, buildSearchActions, askFileHandling, whenNoOpenPanel, buildManualSearch, getSearchCapabilities,
     rememberOpen, storedOpen, storeOpen, statusesFor, buildFilterShell, iconToggle, applyThemeColors, bulkAddActions, markInWhisparr, markOnWishlist, icon, mismatchWarning, buildPagedList, buildPager, releaseTitleNode, notify, dismissedNotice, releaseDismissedNotice, dismissRelease, buildWishlistDismiss, buildFilmDismissButtons, notifyHandoff, buildAddOnlyButton,
     sceneUrl, entityUrl, clockText, manualSearchHeading, notifyReadd, loadMetadataProviderUrls, loadProviders, resetProviders, providerInfo, providerLabel, providerKeys, providerOn, providersAllOn, providersSelected, isLateAdditionNew, buildLateAdditionBadge,
-    buildFilteredPagedList, barOf, listToolbar, undoFilmDismiss, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, ignoreRenamers, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
+    buildFilteredPagedList, barOf, listToolbar, undoFilmDismiss, markRowBusy, buildBulkDismissBar, buildSelect, buildSafetyPanel, pairingOptionsFor, pairingOptionsFromCounts, castOptionsFor, maybeOwnedBadge, buildPairingBadge, localPageFetcher, releaseQueryArgs, filterLocally, isFilterActive,
     describeProgress, applyProgress, formatSeconds, formatWaited, attachLive, buildLiveHint,
     buildEntityIcons, buildLocalEntityLink, buildReleaseThumb, buildStudioContext, fillCast, groupByScene,
     SENT_STATUS_LABEL, SENT_STATUS_LABEL_LONG,

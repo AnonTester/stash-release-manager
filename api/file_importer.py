@@ -22,6 +22,8 @@ rather than assuming which source produced the item; main.py picks the
 right pair based on the active `file_import_source` setting.
 `_to_local_path()` does the one-prefix-swap translation itself.
 """
+import file_handling
+import file_identity
 import history
 import known_release
 import grp
@@ -305,6 +307,14 @@ def _recycle_existing_target(target_path, local_media_mount, recycle_bin_path, i
     actually get deleted for good."""
     if not os.path.exists(target_path):
         return None
+    ref = (info or {}).get("ref")
+    if ref:  # v0.339.1: the file at this path has to be the one Stash has (id, size, hash) -- a name is not enough
+        good, why = file_identity.confirm(target_path, ref)
+        if not good:
+            raise file_identity.RecycleRefused(f"not recycled: {os.path.basename(target_path)} is not confirmed as the file Stash has "
+                                               f"({file_identity.describe(ref)}): {why}")
+    else:
+        logger.info("_recycle_existing_target: %s recycled by its path only (no Stash file record given)", target_path)
     root = recycle_bin.recycle_bin_root(local_media_mount, recycle_bin_path)
     os.makedirs(root, exist_ok=True)
     dest = os.path.join(root, f"{os.path.basename(target_path)}.{int(time.time())}")
@@ -463,36 +473,53 @@ def _import_one(db, stash_client, stashdb_client, source_item, source_remote_roo
     rows = release_repo.list_rows_for_scene(db, provider, stash_id)
     release_name = (rows[0].get("grabbed_title") if rows else None) or os.path.basename(source_file)
     is_vr = bool(rows and rows[0].get("is_vr"))
-    quality_full = quality_detect.detect_quality(source_file, release_name, is_vr=is_vr)
-    naming_studio = _studio_name_for_naming(stash_client, stashdb_client, provider, provider_client, scene_detail)
-    if naming_studio:
-        scene_detail = {**scene_detail, "studio": {**(scene_detail.get("studio") or {}), "name": naming_studio}}
     from routers.settings import get_setting_value  # (here, not at the top: routers.settings imports half the app)
-    scene_tags = [t for t in str((rows[0].get("tags") if rows else "") or "").split("|") if t] + (["VR"] if is_vr else [])
-    tokens = file_naming.build_tokens(scene_detail, quality_full, tags=scene_tags,
-                                      options=file_naming.naming_options(lambda key: get_setting_value(db, key, "[]")))
-    extension = os.path.splitext(source_file)[1]
-    relative_target = file_naming.render_path(scene_folder_format, scene_format, tokens, extension)
-    target_path = os.path.join(local_media_mount.rstrip("/"), relative_target.lstrip("/"))
+    setting = lambda key: get_setting_value(db, key, "")  # noqa: E731
+    inbox_only = not file_handling.enabled(setting)
+    if inbox_only:
+        # v0.339.0: file handling is off -- the download is verified and tagged as usual but not named or placed by this sidecar: it goes to the inbox
+        # (one folder per download, named after the release, the file keeps its name) or, for an upgrade, next to the file it replaces
+        planned = _inbox_target(db, setting, rows, source_file, local_output_path, local_media_mount, release_name,
+                                original_name=os.path.basename(original_file if reencoded is not None else source_file))
+        if planned.get("error"):
+            release_repo.set_import_error_for_scene(db, provider, stash_id, "inbox_invalid", planned["error"])
+            history.scene("error", "import", f"Not imported: {planned['error']}", provider, stash_id)
+            return {"stash_id": stash_id, "status": "failed", "error": planned["error"]}
+        target_path = planned["target"]
+        history.scene("info", "import", f"File handling is off: the file is kept as {planned['shown']} ({planned['where']})", provider, stash_id)
+    else:
+        quality_full = quality_detect.detect_quality(source_file, release_name, is_vr=is_vr)
+        naming_studio = _studio_name_for_naming(stash_client, stashdb_client, provider, provider_client, scene_detail)
+        if naming_studio:
+            scene_detail = {**scene_detail, "studio": {**(scene_detail.get("studio") or {}), "name": naming_studio}}
+        scene_tags = [t for t in str((rows[0].get("tags") if rows else "") or "").split("|") if t] + (["VR"] if is_vr else [])
+        tokens = file_naming.build_tokens(scene_detail, quality_full, tags=scene_tags,
+                                          options=file_naming.naming_options(lambda key: get_setting_value(db, key, "[]")))
+        extension = os.path.splitext(source_file)[1]
+        relative_target = file_naming.render_path(scene_folder_format, scene_format, tokens, extension)
+        target_path = os.path.join(local_media_mount.rstrip("/"), relative_target.lstrip("/"))
 
-    # v0.325.4: the name comes from this scene's own data, so every download for it aims at the same path. A file that sits there as the library
-    # file of another scene (kept from an earlier wrong download) is not ours to replace: the new file gets the next free name instead. Before, it
-    # went to the recycle bin and its scene was left with the new video.
-    if os.path.exists(target_path):
-        remote_existing = whisparr_root_folder_path.rstrip("/") + target_path[len(local_media_mount.rstrip("/")):]
-        holder = _target_of_another_scene(stash_client, remote_existing, stash_id)
-        if holder is not None:
-            free = _free_name_next_to(target_path)
-            history.scene("warning", "import", f"The file name {os.path.basename(target_path)!r} is the library file of the scene {holder.get('title') or holder.get('id')!r}"
-                          f" (Stash scene {holder.get('id')}): the new file is named {os.path.basename(free)!r} instead of replacing it", provider, stash_id)
-            target_path = free
-    _recycle_existing_target(target_path, local_media_mount, recycle_bin_path)
+        # v0.325.4: the name comes from this scene's own data, so every download for it aims at the same path. A file that sits there as the library
+        # file of another scene (kept from an earlier wrong download) is not ours to replace: the new file gets the next free name instead. Before, it
+        # went to the recycle bin and its scene was left with the new video.
+        if os.path.exists(target_path):
+            remote_existing = whisparr_root_folder_path.rstrip("/") + target_path[len(local_media_mount.rstrip("/")):]
+            holder = _target_of_another_scene(stash_client, remote_existing, stash_id)
+            if holder is not None:
+                free = _free_name_next_to(target_path)
+                history.scene("warning", "import", f"The file name {os.path.basename(target_path)!r} is the library file of the scene {holder.get('title') or holder.get('id')!r}"
+                              f" (Stash scene {holder.get('id')}): the new file is named {os.path.basename(free)!r} instead of replacing it", provider, stash_id)
+                target_path = free
+        _recycle_existing_target(target_path, local_media_mount, recycle_bin_path)
+
     if reencoded is not None:  # marked BEFORE the move: the verification that follows must not compare fingerprints of a new encode
         release_repo.set_import_error_for_scene(db, provider, stash_id, "reencoded", reencoded["detail"])
     copy_started = time.time()
     _move_file(source_file, target_path, use_hardlinks,
                progress=lambda done, total: import_progress.update_copy(provider, stash_id, done, total, copy_started),
                keep_source=False if reencoded is not None else keep_source)  # the encoded copy is ours; a torrent's original stays
+    if inbox_only:
+        _copy_subtitles(local_output_path, source_file, target_path, use_hardlinks, keep_source)
     if reencoded is not None:
         _forget_encode(stash_id)
         if not keep_source:  # the 2160p original is not needed any more: the encode replaced it (a torrent's original stays for seeding)
@@ -527,6 +554,42 @@ def _import_one(db, stash_client, stashdb_client, source_item, source_remote_roo
     # import run stays the safety net for anything the hook missed.
     stash_client.scan_paths([remote_target_path])
     return {"stash_id": stash_id, "status": "moved_unverified", "path": remote_target_path}
+
+
+def _inbox_target(db, setting, rows, source_file, local_output_path, local_media_mount, release_name, original_name):
+    """Where a finished download goes while file handling is off (v0.339.0): {"target", "shown", "where"} or {"error"}.
+    An upgrade goes next to the file it replaces (setting upgrade_placement = target, the default); everything else into the inbox: a folder of its
+    own named after the release (" (2)" when that name is taken), the file under its own name -- or the release title when its name is obfuscated."""
+    title = next((r.get("grabbed_title") for r in rows or [] if r.get("grabbed_title")), None)
+    name = file_handling.file_name_for(original_name, title)
+    root = (setting("whisparr_root_folder_path") or "/data").rstrip("/")
+    old_remote = next((r.get("upgrade_of") for r in rows or [] if r.get("upgrade_of")), None)
+    if old_remote and file_handling.upgrade_placement(setting) == "target" and old_remote.startswith(root + "/"):
+        folder = os.path.dirname(local_media_mount.rstrip("/") + old_remote[len(root):])
+        if os.path.isdir(folder):
+            target = os.path.join(folder, name)
+            if os.path.exists(target):
+                target = _free_name_next_to(target)
+            return {"target": target, "shown": os.path.basename(target), "where": "next to the file it replaces"}
+    inbox = file_handling.inbox_local(setting, local_media_mount)
+    if inbox is None:
+        return {"error": f"the inbox folder ({file_handling.inbox_remote(setting)}) is not below the library root ({root}): set it in Settings > Import & Naming > File handling"}
+    folder = file_handling.unique_folder(inbox, title, os.path.splitext(original_name)[0])
+    return {"target": os.path.join(folder, name), "shown": f"{os.path.basename(folder)}/{name}", "where": "in the inbox"}
+
+
+def _copy_subtitles(local_output_path, source_file, target_path, use_hardlinks, keep_source):
+    """Subtitle files of a download folder go next to the video in the inbox (nothing else of the download does). Best effort."""
+    if not os.path.isdir(local_output_path):
+        return
+    for sub in file_handling.subtitle_files(local_output_path):
+        try:
+            name = file_handling.subtitle_target_name(os.path.basename(sub), os.path.basename(source_file), os.path.basename(target_path))
+            destination = os.path.join(os.path.dirname(target_path), name)
+            if not os.path.exists(destination):
+                _move_file(sub, destination, use_hardlinks, keep_source=keep_source)
+        except Exception:
+            logger.exception("couldn't copy the subtitle file %s into the inbox", sub)
 
 
 # Serializes the verify -> tag -> status-update step between the hook
@@ -1062,7 +1125,7 @@ def _finalize_verification(db, stash_client, provider_client, provider, stash_id
     verified, found_title = verify_downloaded_file(stash_client, provider_client, stash_id, path,
                                                    phash_tolerance=PHASH_TOLERANCE if reencoded else 0)
     if reencoded and verified in (True, "unverified"):
-        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint)
+        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint, provider=provider)
         if scene_id is not None:
             _trigger_generate(stash_client, scene_id)
             _after_import(scene_id, path)
@@ -1087,7 +1150,7 @@ def _finalize_verification(db, stash_client, provider_client, provider, stash_id
         history.scene("info", "import", "Upgrade imported and verified", provider, stash_id, details={"path": path})
         return {"stash_id": stash_id, "status": "imported", "path": path, "upgrade": True}
     if verified is True:
-        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint)
+        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint, provider=provider)
         if scene_id is not None:
             _trigger_generate(stash_client, scene_id)
             _after_import(scene_id, path)
@@ -1112,7 +1175,7 @@ def _finalize_verification(db, stash_client, provider_client, provider, stash_id
         # pending_import_path so recheck_unverified_imports() can
         # verify it once fingerprints show up. Tagged normally -- the
         # pre-download title/date/performer checks already chose it.
-        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint)
+        scene_id = _tag_imported_scene(stash_client, stash_id, path, endpoint, provider=provider)
         if scene_id is not None:
             _trigger_generate(stash_client, scene_id)
             _after_import(scene_id, path)
@@ -1503,7 +1566,7 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
             target = library_scene
         else:
             try:
-                library_check.apply_fix(stash_client, scene["id"], other, create_missing_performers=True,
+                library_check.apply_fix(stash_client, scene["id"], other, create_missing_performers=True, create_missing_studios=True,
                                         endpoint=endpoint, keep_other_endpoints=True)
             except Exception as e:
                 logger.exception("place_file_for_other_scene: tagging scene %s failed", scene["id"])
@@ -1553,6 +1616,32 @@ def place_file_for_other_scene(db, stash_client, stashdb_client, provider, stash
 move_by_own_data_hook = None
 
 
+def _title_is_automatic(title, basename):
+    """True when `title` is empty or just what Stash made of the file name: the whole name without its extension, minus a short tail (Stash drops the
+    resolution, "1080p", and a " (2)"). A real title that only STARTS the name ("Play With Me" of "Play With Me - 2013-08-05 WEBDL-1080p") is not."""
+    t = " ".join((title or "").lower().split())
+    b = " ".join(os.path.splitext(basename or "")[0].lower().split())
+    return not t or (b.startswith(t) and len(b) - len(t) <= 8)
+
+
+def _name_kept_file_after_release(stash_client, scene_id, release_name):
+    """A kept file nobody could identify took the name of the scene it was downloaded for (v0.338.0): the Stash scene gets the release's own name instead
+    (dots and underscores as spaces), unless its title was changed by hand. Returns the new title or None. Best effort."""
+    title = file_naming.normalise_release_title(release_name)
+    if not title:
+        return None
+    try:
+        scene = stash_client._graphql("query($id: ID!) { findScene(id: $id) { title files { basename } } }", {"id": str(scene_id)}).get("findScene") or {}
+        basename = (scene.get("files") or [{}])[0].get("basename") or ""
+        if not _title_is_automatic(scene.get("title"), basename):
+            return None
+        stash_client.update_scene({"id": str(scene_id), "title": title})
+        return title
+    except Exception:
+        logger.exception("keep_as_other_video: naming scene %s after the release failed", scene_id)
+        return None
+
+
 def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, get_provider_client=None):
     """"Other video, keep file" on an Import-failed row (v0.272.0, v0.273.0): the download is not the scene that was wanted. The file is kept as the
     scene it really is: the one its hashes (or, failing that, the release name) point to, looked up here when the row has no answer yet -- the Stash scene
@@ -1595,6 +1684,7 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
             # one thing per sentence: that the file is a known scene which could not take it is one fact, why it cannot be named is another
             return {"error": (f"The file looks like {scene_ref(found)}, but it cannot be used for that scene ({refused}). " if found and refused else "")
                     + moved["error"]}
+        named = None if found else _name_kept_file_after_release(stash_client, scene["id"], row.get("grabbed_title"))  # nobody knows the file: its own name
         # the scan after the move is not waited for: the hashes are still found under the old path
         if not stored_found(row):
             known_release.record(db, stash_client, provider, stash_id, path, row.get("grabbed_title"), "wrong", _grab_info_of(db, provider, stash_id))
@@ -1612,10 +1702,10 @@ def keep_as_other_video(db, stash_client, stashdb_client, provider, stash_id, ge
         status = "upgrade_wanted" if upgrades.return_to_upgrade_list(db, provider, stash_id) else "sent_to_whisparr"
         history.scene("info", "wishlist", "Other video, file kept" + (" (named by another renamer plugin)" if moved.get("left_to_renamer") else "")
                       + ": download blocklisted, " + ("the upgrade is wanted again" if status == "upgrade_wanted" else "back on the wishlist"),
-                      provider, stash_id, details={"stash_scene": scene["id"], "old": path, "new": moved["new_path"]})
+                      provider, stash_id, details={"stash_scene": scene["id"], "old": path, "new": moved["new_path"], **({"title": named} if named else {})})
         _trigger_generate(stash_client, scene["id"])
     return {"ok": True, "scene": scene["id"], "new_path": moved["new_path"], "blocklisted_title": title, "status": status,
-            "left_to_renamer": moved.get("left_to_renamer") or [], "identified": bool(found)}
+            "left_to_renamer": moved.get("left_to_renamer") or [], "identified": bool(found), "title": named}
 
 
 def _reject_same_candidate(db, title, except_scene):
@@ -1657,7 +1747,7 @@ def confirm_mismatched_file(db, stash_client, stashdb_client, provider, stash_id
         provider_client = _provider_client(provider, stashdb_client, get_provider_client)
         endpoint = _provider_endpoint(provider, stash_client, provider_client)
         try:
-            library_check.apply_fix(stash_client, scene["id"], stash_id, create_missing_performers=True,
+            library_check.apply_fix(stash_client, scene["id"], stash_id, create_missing_performers=True, create_missing_studios=True,
                                     endpoint=endpoint, keep_other_endpoints=True)
         except Exception as e:
             logger.exception("confirm_mismatched_file: tagging scene %s failed", scene["id"])
@@ -1910,7 +2000,27 @@ def verify_created_scene(db, stash_client, stashdb_client, scene_id, get_provide
     return {"matched": True, "result": result["status"] if result else "pending"}
 
 
-def _tag_imported_scene(stash_client, stash_id, remote_target_path, endpoint=None):
+TAG_READBACK_DELAY = 3.0  # seconds to wait before the tagged scene is read back (set to 0 by the tests)
+
+
+def _metadata_problems(stash_client, scene_id, scraped):
+    """What of the scraped metadata the Stash scene does not carry (read back now): [] when it is complete (v0.338.0). The cover cannot be read back."""
+    d = stash_client._graphql("query($id: ID!) { findScene(id: $id) { title date studio { id } performers { id } } }", {"id": str(scene_id)}).get("findScene") or {}
+    problems = []
+    want = (scraped.get("title") or "").strip()
+    if want and (d.get("title") or "").strip() != want:
+        problems.append(f"the title is still {d.get('title')!r}, not {want!r}")
+    if scraped.get("date") and d.get("date") != scraped["date"]:
+        problems.append("the date is missing")
+    if (scraped.get("studio") or {}).get("name") and not d.get("studio"):
+        problems.append(f"the studio {scraped['studio']['name']!r} is not linked")
+    wanted = len(scraped.get("performers") or [])
+    if wanted and len(d.get("performers") or []) < wanted:
+        problems.append(f"{wanted - len(d.get('performers') or [])} of {wanted} performers are not linked")
+    return problems
+
+
+def _tag_imported_scene(stash_client, stash_id, remote_target_path, endpoint=None, provider=None):
     """Applies full StashDB metadata (title/date/details/studio/
     performers/stash_ids) to a freshly-imported scene -- added
     2026-09-19 after a real gap found live: this pipeline only ever
@@ -1945,13 +2055,36 @@ def _tag_imported_scene(stash_client, stash_id, remote_target_path, endpoint=Non
                         "skipping tagging", remote_target_path)
         return None
     try:
-        library_check.apply_fix(stash_client, scene["id"], stash_id, create_missing_performers=True,
-                                endpoint=endpoint, keep_other_endpoints=True)
-        return scene["id"]
+        result = library_check.apply_fix(stash_client, scene["id"], stash_id, create_missing_performers=True, create_missing_studios=True,
+                                         endpoint=endpoint, keep_other_endpoints=True)
     except Exception:
         logger.exception("_tag_imported_scene: failed to tag newly-imported scene %s (stashdb %s)",
                           scene["id"], stash_id)
+        if provider:
+            history.scene("warning", "import", "Imported, but the metadata could not be applied (see the log): the scene keeps the name of its file",
+                          provider, stash_id, details={"path": remote_target_path})
         return scene["id"]
+    # v0.338.0: read the scene back and compare with the scrape. 34 of 62 scenes tagged this way kept the title Stash made of the file name although the
+    # rest of the same update was there; History said "Imported and verified" all the same. One more try, then the warning says what is missing.
+    scraped = (result or {}).get("scraped")
+    if scraped:
+        try:
+            time.sleep(TAG_READBACK_DELAY)
+            problems = _metadata_problems(stash_client, scene["id"], scraped)
+            logger.info("tagged scene %s: title sent %r, answer %r, read back %s", scene["id"], scraped.get("title"), (result or {}).get("title"),
+                        problems or "complete")
+            if problems:
+                logger.warning("_tag_imported_scene: scene %s is not complete after the update (%s): applying it again", scene["id"], "; ".join(problems))
+                library_check.apply_fix(stash_client, scene["id"], stash_id, create_missing_performers=True, create_missing_studios=True,
+                                        endpoint=endpoint, keep_other_endpoints=True)
+                time.sleep(TAG_READBACK_DELAY)
+                problems = _metadata_problems(stash_client, scene["id"], scraped)
+            if problems and provider:
+                history.scene("warning", "import", "Imported, but the metadata is incomplete: " + "; ".join(problems), provider, stash_id,
+                              details={"path": remote_target_path, "scene": scene["id"]})
+        except Exception:
+            logger.exception("_tag_imported_scene: reading scene %s back failed", scene["id"])
+    return scene["id"]
 
 
 def _trigger_generate(stash_client, scene_id):

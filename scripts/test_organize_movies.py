@@ -81,7 +81,7 @@ stash.new_paths = {x["scene_id"]: x["new_path"] for k in ("rename", "move") for 
 ed = [x for x in plan["move"] if x["file_id"] == "f15"]
 check("edition note in the folder name: offered as its own kind, target without it",
       len(ed) == 1 and ed[0]["diff"] == "edition note in the name" and ed[0]["new_path"] == "/data/Movies/Edition Film (2010)/Edition Film (2010) WEBDL-480p.mp4")
-res = org.movies_apply(["f11", "f13"], ignore_renamers=True)
+res = org.movies_apply(["f11", "f13"])
 check("apply done", len(res.get("done", [])) == 2 and not res.get("failed"))
 check("files on disk moved", os.path.exists(local("/data/Movies/Other Film (2001)/Other Film (2001) WEBDL-1080p.mp4"))
       and not os.path.exists(local("/data/Movies/Anal/some.mp4")))

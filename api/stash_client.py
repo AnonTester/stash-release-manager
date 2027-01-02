@@ -926,6 +926,17 @@ class StashClient:
                 logger.exception("alias lookup failed (ignored)")
         return result
 
+    def existing_scene_ids(self, local_scene_ids):
+        """The ids (str) of those local scene ids that Stash still has. `findScenes(scene_ids:)` fails as a whole when one id is unknown, so every id is asked
+        as its own `findScene` (null when missing), 200 to a request."""
+        ids = sorted({int(i) for i in local_scene_ids if str(i).isdigit()})
+        found = set()
+        for n in range(0, len(ids), 200):
+            chunk = ids[n:n + 200]
+            data = self._graphql("query { " + " ".join(f"s{i}: findScene(id: {i}) {{ id }}" for i in chunk) + " }", {})
+            found.update(str(v["id"]) for v in data.values() if v)
+        return found
+
     def heights_by_scene_ids(self, local_scene_ids):
         """{local scene id (str): highest file height} for Stash scene ids (only scenes with a file)."""
         ids = [int(i) for i in local_scene_ids if str(i).isdigit()]
@@ -989,6 +1000,15 @@ class StashClient:
             return None
         file = next((f for f in scene["files"] if str(f.get("id")) == str(file_id) or f["path"] == found["path"]), None)
         return {"scene": scene, "file": file}
+
+    def file_path_by_id(self, file_id):
+        """The path Stash has for this file id right now, or None (v0.339.1). It can be stale: a rename plugin writes Stash's database directly and
+        renames the file on disk, so the path is a hint, confirmed by file_identity.confirm()."""
+        if not file_id:
+            return None
+        data = self._graphql("query($id: ID!) { findFile(id: $id) { id path } }", {"id": str(file_id)})
+        found = data.get("findFile")
+        return found.get("path") if found else None
 
     def scene_card(self, scene_id):
         """What the compare dialog shows of a Stash scene: {id, title, date, studio, performers, file: {id, path, width, height, duration, size,
@@ -1377,7 +1397,7 @@ class StashClient:
         return data["performerCreate"]["id"]
 
     def retag_scene(self, scene_id, scraped, stashdb_id, create_missing_performers=False, endpoint=None,
-                    keep_other_endpoints=False):
+                    keep_other_endpoints=False, create_missing_studios=False, fill_only=None):
         """Applies a scrape_scene_by_stashdb_id() result to a LOCAL
         scene that audit_library_fingerprints.py found mismatched --
         full retag (title/date/details/stash_ids), not just an id
@@ -1405,6 +1425,10 @@ class StashClient:
         dropped. Best-effort per performer: one creation failing (a
         malformed field, a transient error) logs and skips that
         performer rather than failing the whole retag."""
+        # `fill_only` (v0.338.0, the repair of old scenes): {"title_is_auto", "date", "details", "has_studio", "has_performers", "has_tags"} -- what the scene
+        # carries now. Then only what is MISSING is set: the title when it is still the one Stash made of the file name, the date / description when empty, studio,
+        # performers and tags when there are none, the cover when the title was automatic. Nothing anybody chose is replaced.
+        fo = fill_only
         update = {
             "id": scene_id,
             "title": scraped.get("title"),
@@ -1418,7 +1442,7 @@ class StashClient:
             # was verified): ids of OTHER stash-boxes stay, only this
             # endpoint's id is (re)set.
             update["stash_ids"] = self._merged_stash_ids(scene_id, endpoint or self.stashdb_endpoint, stashdb_id)
-        studio = scraped.get("studio")
+        studio = scraped.get("studio") if not (fo and fo.get("has_studio")) else None
         if studio and studio.get("stored_id"):
             update["studio_id"] = studio["stored_id"]
         elif studio and studio.get("name"):
@@ -1428,7 +1452,8 @@ class StashClient:
             # solely by stash-box id, so stored_id came back empty and the
             # imported scene got no studio). Only a single, unambiguous
             # name/alias match is used.
-            studio_id = self.find_studio_id_by_name(studio["name"])
+            matches = self._studio_ids_by_name(studio["name"])
+            studio_id = next(iter(matches)) if len(matches) == 1 else None
             if studio_id:
                 update["studio_id"] = studio_id
                 # Teach the local studio this stash-box's id too, so
@@ -1442,8 +1467,15 @@ class StashClient:
                                                  studio["remote_site_id"])
                     except Exception:
                         logger.exception("retag_scene: couldn't add stash-box id to studio %s", studio_id)
-        performer_ids = [p["stored_id"] for p in (scraped.get("performers") or []) if p.get("stored_id")]
-        if create_missing_performers:
+            elif not matches and create_missing_studios and studio.get("remote_site_id"):
+                # v0.338.0: a studio the provider knows and Stash does not is created (carrying the provider's id), like a missing performer; never when
+                # the name matches several local studios (ambiguous: better none than a duplicate)
+                try:
+                    update["studio_id"] = self.create_studio(studio["name"], endpoint or self.stashdb_endpoint, studio["remote_site_id"])
+                except Exception:
+                    logger.exception("retag_scene: couldn't create the studio %r", studio.get("name"))
+        performer_ids = [p["stored_id"] for p in (scraped.get("performers") or []) if p.get("stored_id")] if not (fo and fo.get("has_performers")) else []
+        if create_missing_performers and not (fo and fo.get("has_performers")):
             for p in (scraped.get("performers") or []):
                 if p.get("stored_id"):
                     continue
@@ -1454,9 +1486,24 @@ class StashClient:
         if performer_ids:
             update["performer_ids"] = performer_ids
         tag_ids = [t["stored_id"] for t in (scraped.get("tags") or []) if t.get("stored_id")]
-        if tag_ids:
+        if tag_ids and not (fo and fo.get("has_tags")):
             update["tag_ids"] = tag_ids
-        data = self._graphql(SCENE_UPDATE_MUTATION, {"input": update})
+        if fo:
+            for key, missing in (("title", fo.get("title_is_auto")), ("date", not fo.get("date")), ("details", not fo.get("details"))):
+                if not missing:
+                    del update[key]
+        # v0.338.0: the provider's cover (Stash's cover_image takes a URL); it used to keep the frame Stash generates. A cover that cannot be fetched must not
+        # cost the rest of the update: tried once more without it.
+        if scraped.get("image") and (not fo or fo.get("title_is_auto")):
+            update["cover_image"] = scraped["image"]
+        try:
+            data = self._graphql(SCENE_UPDATE_MUTATION, {"input": update})
+        except Exception:
+            if "cover_image" not in update:
+                raise
+            logger.warning("retag_scene: scene %s could not take the cover %r, updating without it", scene_id, update["cover_image"], exc_info=True)
+            del update["cover_image"]
+            data = self._graphql(SCENE_UPDATE_MUTATION, {"input": update})
         return data["sceneUpdate"]
 
     def _merged_stash_ids(self, scene_id, endpoint, stash_id):
@@ -1548,11 +1595,15 @@ class StashClient:
         return (data.get("findStudio") or {}).get("stash_ids") or []
 
     def find_studio_id_by_name(self, name):
-        """Local studio whose name or one of its aliases equals `name`
+        """Local studio whose name or alias equals `name` (see _studio_ids_by_name), or None when there is no match OR more than one."""
+        ids = self._studio_ids_by_name(name)
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    def _studio_ids_by_name(self, name):
+        """The ids of the local studios whose name or one of their aliases equals `name`
         ignoring case, spaces and punctuation ("IntimatePOV" == "Intimate
-        POV"), or None when there's no match OR more than one (ambiguous
-        -- better no studio than a wrong one). Uses Stash's own
-        MATCHES_REGEX filter so it doesn't have to list every studio."""
+        POV"): none, one, or several (ambiguous -- better no studio than a wrong one).
+        Uses Stash's own MATCHES_REGEX filter so it doesn't have to list every studio."""
         chars = [c for c in (name or "").lower() if c.isalnum()]
         if not chars:
             return None
@@ -1564,7 +1615,7 @@ class StashClient:
                 "filter": {field: {"value": pattern, "modifier": "MATCHES_REGEX"}},
             })
             ids.update(s["id"] for s in data["findStudios"]["studios"])
-        return ids.pop() if len(ids) == 1 else None
+        return ids
 
     def list_library_paths(self):
         """Stash's own configured top-level library directories --

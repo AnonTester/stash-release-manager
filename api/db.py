@@ -1096,6 +1096,10 @@ class Database:
             conn.execute("ALTER TABLE upgrade_candidate ADD COLUMN provider_duration REAL")
         if "is_vr" not in cols:
             conn.execute("ALTER TABLE upgrade_candidate ADD COLUMN is_vr INTEGER")
+        if "file_id" not in cols:  # v0.339.1: the Stash file id and oshash of the file to replace: a file is recognised by what it is, not by its name
+            conn.execute("ALTER TABLE upgrade_candidate ADD COLUMN file_id TEXT")
+        if "cur_oshash" not in cols:
+            conn.execute("ALTER TABLE upgrade_candidate ADD COLUMN cur_oshash TEXT")
 
     def _migrate_torrent_health(self, conn):
         """v0.231.0: what the torrent monitor (torrent_health.py) knows about each running torrent download. One row per client + torrent hash.

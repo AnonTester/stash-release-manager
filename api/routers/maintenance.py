@@ -24,6 +24,7 @@ import time
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import file_handling
 import history
 import fingerprint_provider
 import shared_fingerprint
@@ -35,6 +36,7 @@ import own_ids
 import quality_profile_repo
 import release_repo
 import library_rename
+import metadata_repair
 import take_over
 import upgrades
 import vr_check
@@ -103,6 +105,28 @@ def _add_scene_info(candidates):
         c["studio_name"], c["scene_date"] = info.get((c.get("provider"), c.get("provider_scene_id")), (None, None))
 
 
+def _add_live_state(candidates):
+    """What is true NOW (v0.339.1), not what the last search wrote down: `in_pipeline` = a download for the scene runs at this moment (the release is on the wishlist
+    with a download job); `scene_gone` = the Stash scene of the entry does not exist any more (its file went with it), so there is nothing to search an upgrade for.
+    Finished / dismissed entries are left out; when Stash cannot be asked nothing is flagged."""
+    open_rows = [c for c in candidates if c.get("status") in ("wanted", "review", "check", "grabbed", "wishlist")]
+    if not open_rows:
+        return
+    with _db.connect() as conn:
+        running = {(r["provider"], r["scene_stashdb_id"]) for r in conn.execute(
+            "SELECT provider, scene_stashdb_id FROM release WHERE status = 'sent_to_whisparr' AND download_job_id IS NOT NULL")}
+    for c in open_rows:
+        c["in_pipeline"] = (c.get("provider"), c.get("provider_scene_id")) in running
+    try:
+        alive = _get_stash_client().existing_scene_ids([c["scene_id"] for c in open_rows])
+    except Exception:
+        logger.warning("upgrade list: Stash could not be asked which scenes still exist", exc_info=True)
+        return
+    for c in open_rows:
+        if c["status"] != "grabbed":  # a grabbed upgrade is being imported: its scene is looked after by the import
+            c["scene_gone"] = str(c["scene_id"]) not in alive
+
+
 def _public_upgrade(cand):
     """An upgrade row for the browser: its stored review candidate (a JSON string in the table) without the download / magnet links, which carry
     the indexer's API key. Accept uses the candidate stored on the server."""
@@ -122,6 +146,7 @@ def upgrades_list():
     from routers.settings import get_setting_value
     candidates = [_public_upgrade(c) for c in upgrades.list_candidates(_db, ("wanted", "grabbed", "review", "done", "dismissed", "wishlist", "check"))]
     _add_scene_info(candidates)
+    _add_live_state(candidates)
     return {
         "candidates": candidates,
         "enabled": get_setting_value(_db, "upgrade_search_enabled", "false") == "true",
@@ -134,6 +159,18 @@ def upgrades_list():
     }
 
 
+# declared before /upgrades/{cand_id}, which would take "leftovers" for an id
+@router.get("/upgrades/leftovers")
+def upgrades_leftovers():
+    """Old files of finished upgrades that were not recycled (upgrades.leftover_old_files(), v0.339.1). Changes nothing."""
+    return {"items": upgrades.leftover_old_files(_db, _get_stash_client(), _to_local)}
+
+
+@router.post("/upgrades/leftovers/recycle")
+def upgrades_leftovers_recycle(body: dict):
+    return upgrades.recycle_leftover_files(_db, _get_stash_client(), _to_local, _recycle, body.get("paths") or [])
+
+
 @router.get("/upgrades/{cand_id}")
 def upgrades_get(cand_id: int):
     """One candidate in the shape of its entry in the list (the page redraws a row after an action without fetching the whole list)."""
@@ -142,6 +179,7 @@ def upgrades_get(cand_id: int):
         return {"not_found": True}
     cand = _public_upgrade(cand)
     _add_scene_info([cand])
+    _add_live_state([cand])
     return {"candidate": cand}
 
 
@@ -352,12 +390,29 @@ def duration_check_readd(scene_id: str, search: bool = True):
 
 # --- Organize the library: rename / move (2026-09-28, library_organize.py) ---
 
+@router.post("/renamer-override")
+def renamer_override(body: dict):
+    """The tick box of the safety check (v0.338.0): "on" stores the renamers that are enabled right now as confirmed (permanent, until revoked), anything
+    else revokes it. Bound to the plugin ids: a renamer enabled later warns again."""
+    import datetime
+    from routers.settings import set_setting_value
+    importer = _importer()
+    put = lambda key, value: set_setting_value(importer.db, key, value)  # noqa: E731
+    if body.get("on"):
+        stored = renamer_check.confirm_override(importer.stash, put, datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
+        history.event("info", "settings", "Renamer override confirmed for: " + (", ".join(stored.get("ids") or []) or "(no other renamer is enabled)"))
+    else:
+        renamer_check.revoke_override(put)
+        history.event("info", "settings", "Renamer override revoked")
+    return {"ok": True, "override": renamer_check.override_of(importer.setting)}
+
+
 @router.get("/sanity")
-def sanity(renamers: bool = False):
+def sanity():
     """The safety check for the moving/renaming functions (renamer_check.py): other renaming plugins in Stash, target folders inside a Stash
     library, formats that give every scene one name, Whisparr scope, files moved again. Read-only."""
     importer = _importer()
-    return renamer_check.sanity(importer.stash, importer.setting, importer.db, show_renamers=renamers)
+    return renamer_check.sanity(importer.stash, importer.setting, importer.db)
 
 
 @router.get("/organize/studios")
@@ -506,8 +561,7 @@ def coupling_check():
 @router.post("/organize/apply")
 def organize_apply(body: dict):
     kinds = [k for k in (body.get("kinds") or ["rename", "move"]) if k in ("rename", "move", "check")]
-    return _organizer().apply(body.get("studio_id"), body.get("file_ids") or [], kinds=kinds, force=bool(body.get("force")),
-                              ignore_renamers=bool(body.get("ignore_renamers")))
+    return _organizer().apply(body.get("studio_id"), body.get("file_ids") or [], kinds=kinds, force=bool(body.get("force")))
 
 
 @router.post("/organize/check-file")
@@ -550,8 +604,7 @@ def organize_movies_plan():
 @router.post("/organize/movies/apply")
 def organize_movies_apply(body: dict):
     kinds = [k for k in (body.get("kinds") or ["rename", "move"]) if k in ("rename", "move")]
-    return _organizer().movies_apply(body.get("file_ids") or [], kinds=kinds, force=bool(body.get("force")),
-                                     ignore_renamers=bool(body.get("ignore_renamers")))
+    return _organizer().movies_apply(body.get("file_ids") or [], kinds=kinds, force=bool(body.get("force")))
 
 
 # --- Folder import: the source folders of the setting import_sources (2026-09-29, library_import.py) ---
@@ -714,8 +767,7 @@ def import_apply(body: dict):
     root = (body.get("root") or "").rstrip("/")
     if root not in importer.roots():
         raise HTTPException(status_code=400, detail="not an import source")
-    return importer.apply(root, body.get("scene_ids") or [], picks=body.get("picks") or {}, force=bool(body.get("force")),
-                          ignore_renamers=bool(body.get("ignore_renamers")), trust=body.get("trust") or [])
+    return importer.apply(root, body.get("scene_ids") or [], picks=body.get("picks") or {}, force=bool(body.get("force")), trust=body.get("trust") or [])
 
 
 def _keep_unorganized_list_current(importer, scene_id):
@@ -743,8 +795,7 @@ def import_resolve(body: dict):
         raise HTTPException(status_code=400, detail="not an import source")
     if body.get("scene_id") is None or body.get("action") not in ("keep", "replace"):
         raise HTTPException(status_code=400, detail="scene_id and action (keep | replace) are required")
-    return importer.resolve_held(root, body["scene_id"], body["action"], force=bool(body.get("force")),
-                                 ignore_renamers=bool(body.get("ignore_renamers")))
+    return importer.resolve_held(root, body["scene_id"], body["action"], force=bool(body.get("force")))
 
 
 @router.post("/import/reject")
@@ -1117,8 +1168,24 @@ def unknown_quality():
     return {"items": library_rename.proposals(_db, _get_stash_client())}
 
 
+# --- Incomplete metadata (v0.338.0, metadata_repair.py): scenes with a provider id whose title is still the file name / no studio / no date ---
+
+@router.get("/incomplete-metadata")
+def incomplete_metadata():
+    return {"items": metadata_repair.scan(_get_stash_client())}
+
+
+@router.post("/incomplete-metadata/repair")
+def incomplete_metadata_repair(body: dict):
+    ids = [str(i) for i in (body.get("scene_ids") or [])][:200]  # bounded: a repair is one provider call per scene
+    return metadata_repair.repair(_get_stash_client(), ids)
+
+
 @router.post("/unknown-quality/apply")
 def unknown_quality_apply(body: dict):
+    off = file_handling.refusal(_importer().setting)  # v0.339.0: renames files
+    if off:
+        return off
     return library_rename.apply(_db, _get_stash_client(), _to_local, body.get("paths") or [])
 
 

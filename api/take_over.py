@@ -203,7 +203,7 @@ def _rename(stash, organizer, scene_id, data, choice):
         name = _name_for(organizer, scene, data, choice)
         if name["item"] is None:
             return {"rename_problem": name["reason"]}
-        blocked = organizer.renamer_guard(False) or organizer.queue_guard(False)
+        blocked = organizer.move_guard() or organizer.queue_guard(False)
         if blocked:
             return {"rename_problem": blocked["error"]}
         if os.path.exists(organizer.to_local(name["item"]["new_path"])):

@@ -21,6 +21,7 @@ import os
 import re
 import time
 
+import file_identity
 import history
 import quality_detect
 
@@ -36,7 +37,7 @@ _PATTERNS = [
 _FIND_QUERY = """
 query($f: FindFilterType, $s: SceneFilterType) {
   findScenes(filter: $f, scene_filter: $s) {
-    scenes { id title tags { name } stash_ids { endpoint stash_id } files { id path width height } }
+    scenes { id title tags { name } stash_ids { endpoint stash_id } files { id path width height size fingerprints { type value } } }
   }
 }
 """
@@ -90,6 +91,7 @@ def proposals(db, stash_client):
                 "scene_id": scene["id"], "title": scene.get("title") or "", "path": file["path"],
                 "new_path": f"{folder}/{new_name}", "width": file.get("width"), "height": file.get("height"),
                 "is_vr": is_vr, "source_from_release": bool(release_name),
+                "file_ref": file_identity.make_ref(file),  # v0.339.1: what the file IS (Stash file id, size, hash): checked again before it is renamed
             })
     return sorted(result, key=lambda r: r["path"].lower())
 
@@ -106,11 +108,11 @@ def apply(db, stash_client, to_local, paths):
         if os.path.exists(new_local):
             skipped.append({**item, "reason": "a file with the new name already exists"})
             continue
-        try:
-            os.rename(old_local, new_local)
+        done = file_identity.rename_checked(old_local, new_local, item.get("file_ref"))
+        if done["ok"]:
             renamed.append(item)
-        except OSError as e:
-            failed.append({**item, "reason": str(e)})
+        else:
+            failed.append({**item, "reason": done["why"]})
     folders = sorted({i["new_path"].rsplit("/", 1)[0] for i in renamed})
     if folders:
         job = stash_client.scan_paths(folders)

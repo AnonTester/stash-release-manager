@@ -12,8 +12,11 @@ Checks (all read-only):
 - Whisparr scope "Full Whisparr" (Whisparr names the files itself) while the Organized hook is on;
 - files that were moved by us and then found somewhere else again (History: "Moved again by something else", last 7 days).
 """
+import json
 import logging
 import re
+
+import file_handling
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +56,27 @@ def active_renamers(stash):
         return []
 
 
+def override_of(setting):
+    """The stored, permanent confirmation (v0.338.0): {"ids": [renamer ids], "confirmed_at": "..."}; {} when there is none or it is unreadable.
+    It is bound to the plugin ids that were enabled when the user confirmed: another renamer that is enabled later warns again."""
+    try:
+        data = json.loads(setting("renamer_override") or "{}")
+    except (ValueError, TypeError):
+        return {}
+    ids = [str(i) for i in data.get("ids") or []] if isinstance(data, dict) else []
+    return {"ids": ids, "confirmed_at": str(data.get("confirmed_at") or "")} if ids else {}
+
+
+def blocking(stash, setting):
+    """The enabled renamers the user has NOT confirmed: the ones that hold back every function that moves files itself."""
+    covered = set(override_of(setting).get("ids") or [])
+    return [r for r in active_renamers(stash) if r["id"] not in covered]
+
+
 def conflict_text(active):
     names = ", ".join(r["name"] for r in active)
-    return (f"Another plugin that renames or moves files is enabled in Stash ({names}). After every move Stash updates the scene, that triggers "
-            "the other renamer, and the files would be moved back and forth. Disable it in Stash (Settings > Plugins) or use only one of the two.")
+    return (f"{names} also renames files in Stash: the two would move the same files back and forth. Disable it in Stash, or tick \"I know the risk\" in "
+            "Settings > Import & Naming > Safety check.")
 
 
 def _first_folder(fmt):
@@ -64,12 +84,13 @@ def _first_folder(fmt):
     return first if first and "{" not in first and "<" not in first else ""
 
 
-def sanity(stash, setting, db=None, show_renamers=False):
-    """{ok, hook, renamers, issues: [{level: error|warning|info|ok, text}]} -- see the module docstring.
-    Other renamers are only REPORTED while the Organized hook is on (two renamers at work at once is the conflict) -- or when `show_renamers`
-    is set, which the plugin does after a manual move was held back by the guard (v0.202.2)."""
+def sanity(stash, setting, db=None):
+    """{ok, hook, renamers, override, issues: [{level: error|warning|info|ok, text}]} -- see the module docstring.
+    Other enabled renamers are always reported (v0.338.0; before, only while the hook was on): they hold back Import folder, Organize library and the
+    Organized hook, unless the user confirmed them permanently (`override`, stored on the server, so the hook can honour it too)."""
     issues = []
     hook = (setting("organized_hook") or "off").strip()
+    override = override_of(setting)
 
     # 1. other renamers
     try:
@@ -79,12 +100,15 @@ def sanity(stash, setting, db=None, show_renamers=False):
         issues.append({"level": "warning", "text": f"Stash's plugin list could not be read ({e}): other renaming plugins were not looked for."})
     else:
         active = [r for r in renamers if r["enabled"]]
-        if hook == "on" or show_renamers:
-            if active:
-                issues.append({"level": "error" if hook == "on" else "warning", "text": conflict_text(active)
-                               + (" The Organized hook is on: it is held back (preview only) as long as this is the case." if hook == "on" else "")})
-            else:
-                issues.append({"level": "ok", "text": "No other enabled plugin that renames or moves files was found in Stash."})
+        open_ones = [r for r in active if r["id"] not in (override.get("ids") or [])]
+        if open_ones:
+            issues.append({"level": "error" if hook == "on" else "warning", "text": conflict_text(open_ones)
+                           + (" The Organized hook is on: it is held back (preview only) as long as this is the case." if hook == "on" else "")})
+        elif active:
+            issues.append({"level": "info", "text": f"{', '.join(r['name'] for r in active)} is enabled in Stash; you confirmed that files may be moved anyway"
+                                                    + (f" ({override['confirmed_at']})." if override.get("confirmed_at") else ".")})
+        else:
+            issues.append({"level": "ok", "text": "No other enabled plugin that renames or moves files was found in Stash."})
 
     # 2. target folders inside a Stash library path
     root = (setting("whisparr_root_folder_path") or "/data").rstrip("/")
@@ -105,6 +129,18 @@ def sanity(stash, setting, db=None, show_renamers=False):
                                                        "(note upper/lower case) or change the folder format."})
         else:
             issues.append({"level": "ok", "text": f"The {label} folder ({path}) is inside a Stash library."})
+
+    # 2b. file handling (v0.339.0): off = downloads stay in the inbox, which has to be inside a Stash library
+    handling = {"mode": file_handling.mode(setting), "answered": file_handling.answered(setting), "inbox": file_handling.inbox_remote(setting),
+                "default_inbox": file_handling.default_inbox(setting), "upgrade_placement": file_handling.upgrade_placement(setting)}
+    if handling["mode"] == "off":
+        issues.append({"level": "warning", "text": "File handling is off: downloads stay in the inbox, and Import folder and Organize library only make plans (Apply is refused)."})
+        inbox = handling["inbox"]
+        if libraries is not None and not any(inbox == lib or inbox.startswith(lib + "/") for lib in libraries):
+            issues.append({"level": "warning", "text": f"The inbox ({inbox}) is not inside any Stash library path ({', '.join(libraries) or 'none'}): Stash would not see the downloads. "
+                                                       "Add it as a library folder in Stash or choose another inbox folder."})
+        elif libraries is not None:
+            issues.append({"level": "ok", "text": f"The inbox ({inbox}) is inside a Stash library."})
 
     # 3. formats that give every scene the same name
     if not re.search(r"\{(Scene Title|Release Date)\}", setting("scene_naming_format") or ""):
@@ -133,4 +169,17 @@ def sanity(stash, setting, db=None, show_renamers=False):
                                                           "(see History, 'Moved again by something else'): another tool is renaming them. Find it before moving more."})
         except Exception:
             logger.exception("renamer check: couldn't read the History")
-    return {"ok": not any(i["level"] == "error" for i in issues), "hook": hook, "renamers": renamers, "issues": issues}
+    return {"ok": not any(i["level"] == "error" for i in issues), "hook": hook, "renamers": renamers, "issues": issues, "file_handling": handling,
+            "override": {**override, "covers": bool(override) and not [r for r in renamers if r["enabled"] and r["id"] not in override["ids"]]}}
+
+
+def confirm_override(stash, db_set, confirmed_at):
+    """The user ticked "I know": the ids of the renamers enabled right now are stored (permanently, until revoked). Returns the stored dict."""
+    ids = [r["id"] for r in active_renamers(stash)]
+    value = {"ids": ids, "confirmed_at": confirmed_at}
+    db_set("renamer_override", json.dumps(value) if ids else "")
+    return value if ids else {}
+
+
+def revoke_override(db_set):
+    db_set("renamer_override", "")

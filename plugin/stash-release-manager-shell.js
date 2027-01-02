@@ -158,6 +158,7 @@
         } else {
           const s = r.stash || {};
           Object.assign(health, { sidecar: true, stash: !!s.ok, tips: { sidecar: 'Sidecar reachable', stash: s.ok ? 'Stash reachable' : (s.error || 'Stash not reachable from the sidecar') } });
+          if (SRW.askFileHandling) SRW.askFileHandling().catch(() => {}); // v0.339.0: the one-time question, once per page load
           runOp('sidecar_health').then((h) => {
             if (h && h.version) {
               health.version = h.version;

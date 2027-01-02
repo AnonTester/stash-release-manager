@@ -19,6 +19,8 @@ import subprocess
 import download_client_repo
 import film_names
 import download_jobs
+import file_handling
+import file_identity
 import file_importer
 import film_repo
 import film_whisparr
@@ -91,7 +93,27 @@ def import_downloaded(db, stash_client, film, job, cfg):
             return {"id": film["id"], "status": "unreadable"}
     base = folder_name(film)  # (for the History line; the paths come from the movie templates)
     targets, folders = [], []
+    inbox_folder = None
+    if cfg.get("setting") is not None and not file_handling.enabled(cfg["setting"]):
+        # v0.339.0: file handling is off -- the film is not named or placed by this sidecar: one inbox folder named after the release, files under their own names
+        inbox = file_handling.inbox_local(cfg["setting"], cfg["local_media_mount"])
+        if inbox is None:
+            msg = f"the inbox folder ({file_handling.inbox_remote(cfg['setting'])}) is not below the library root: set it in Settings > Import & Naming > File handling"
+            film_repo.update(db, film["id"], import_error=msg)
+            history.event("error", "movies", f"{film['title']}: not imported, {msg}")
+            return {"id": film["id"], "status": "failed"}
+        release_title = film.get("grabbed_title") or film["title"]
+        inbox_folder = file_handling.unique_folder(inbox, release_title, film["title"])
     for index, source in enumerate(videos, 1):
+        if inbox_folder is not None:
+            target = os.path.join(inbox_folder, file_handling.file_name_for(os.path.basename(source), film.get("grabbed_title")))
+            if inbox_folder not in folders:
+                folders.append(inbox_folder)
+            file_importer._move_file(source, target, cfg["use_hardlinks"], keep_source=keep_source)
+            file_importer._copy_subtitles(out, source, target, cfg["use_hardlinks"], keep_source)
+            file_importer._apply_permissions(target, cfg["set_permissions"], cfg["chmod_folder"], cfg["chown_group"])
+            targets.append(_to_remote(target, cfg))
+            continue
         quality = quality_detect.detect_quality(source, film.get("grabbed_title") or os.path.basename(source))
         tokens = film_names.movie_tokens(_safe(film["title"]), film.get("year"), index if len(videos) > 1 else None, quality,
                                          film.get("studio_name") or "", cfg.get("naming_options"))
@@ -232,6 +254,7 @@ def _finish_upgrade(db, stash_client, film, scene, new_path, file_tools, force=F
         raise RuntimeError("no recycle tool for an upgrade")
     new_scene_id = scene["id"]
     old_scene_id, old_path = target["scene_id"], target["path"]
+    old_ref = file_identity.ref_for_path(stash_client, old_scene_id, old_path)  # v0.339.1: id + size + hash of the owned file, before the merge
     if str(new_scene_id) != str(old_scene_id):
         stash_client.merge_scene_into(new_scene_id, old_scene_id)
     files = stash_client.scene_files(old_scene_id) or []
@@ -239,7 +262,15 @@ def _finish_upgrade(db, stash_client, film, scene, new_path, file_tools, force=F
     if new_file:
         stash_client.set_primary_file(old_scene_id, new_file["id"])
     if old_path != new_path:
-        recycle(old_path)
+        if old_ref:  # found by what it is, not by its name: a rename plugin may have renamed it on disk while Stash lists the old name
+            loc = file_identity.locate(old_ref, to_local, stash_client, extra_dirs=[os.path.dirname(to_local(old_path))])
+            if not loc["ok"]:
+                msg = f"the old file could not be found and confirmed on disk ({loc['why']}); it was not recycled"
+                history.event("warning", "movies", f"{film['title']}: {msg}")
+                raise RuntimeError(msg)
+            recycle(old_path, {"ref": old_ref, "local": loc["local"]})
+        else:
+            recycle(old_path)
         try:
             stash_client.clean_paths([old_path.rsplit("/", 1)[0]])
         except Exception:  # noqa: BLE001
@@ -448,8 +479,16 @@ def discard(db, stash_client, film, recycle, to_local, dismiss=False):
             removed_scenes.append(str(sc["id"]))
         local = to_local(path)
         if os.path.exists(local):
-            recycle(local)
-            recycled.append(os.path.basename(local))
+            ref = file_identity.make_ref(next((f for f in (sc or {}).get("files") or [] if f["path"] == path), {})) if sc is not None else None
+            try:
+                if ref and ref["fingerprints"]:
+                    recycle(local, {"ref": ref})
+                else:
+                    recycle(local)
+                recycled.append(os.path.basename(local))
+            except file_identity.RecycleRefused as e:
+                logger.warning("film discard: %s", e)
+                missing.append(os.path.basename(local) + " (not confirmed as the file Stash has: left where it is)")
         else:
             missing.append(os.path.basename(local))
     folders = sorted({os.path.dirname(p) for p in paths})

@@ -80,7 +80,7 @@ di.queue_guard = lambda force: None
 di.to_local = lambda p: p
 di._scenes_in = lambda root: [{"id": "5", "title": "T", "files": [{"path": f}]}, {"id": "6", "title": "U", "files": [{"path": f}, {"path": f}]}]
 di._backup_scene = lambda sid, why: "/b.json"
-di.recycle = lambda p: log.append(("recycle", p))
+di.recycle = lambda p, ref=None: log.append(("recycle", p))
 di._cleanup_dirs = lambda dirs: log.append(("clean", dirs))
 class St:
     def destroy_scene(self, sid, delete_file=True): log.append(("destroy", sid, delete_file))
