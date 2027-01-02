@@ -33,7 +33,8 @@ query { findScenes(filter: {per_page: -1}, scene_filter: {groups: {modifier: IS_
 """
 _PERFORMERS_QUERY = """
 query { findPerformers(filter: {per_page: -1}, performer_filter: {scene_count: {value: 0, modifier: EQUALS}}) {
-  performers { id name disambiguation favorite image_path scene_count tags { id name } } } }
+  performers { id name disambiguation favorite image_path scene_count tags { id name }
+    birthdate country ethnicity hair_color eye_color height_cm measurements details } } }
 """
 _ALL_GROUPS_QUERY = """
 query { findGroups(filter: {per_page: -1}) { groups { id name date scene_count front_image_path } } }
@@ -47,6 +48,15 @@ def has_cover(group):
     """Does the group have a front cover of its own? (Stash answers with a stand-in picture otherwise: "...frontimage?default=true")"""
     path = group.get("front_image_path") or ""
     return bool(path) and "default=true" not in path
+
+
+_PERSON_FIELDS = ("birthdate", "country", "ethnicity", "hair_color", "eye_color", "height_cm", "measurements", "details")
+
+
+def is_scraped(performer):
+    """Was this performer scraped? Stash keeps no note of it, so it is read from the data about the person: a scene scrape leaves a name (and an id,
+    a link, at most one field), a scrape of the performer fills several (v0.337.1)."""
+    return sum(1 for f in _PERSON_FIELDS if performer.get(f)) >= 2
 
 
 def _same_url(url):
@@ -536,7 +546,7 @@ class Movies:
             tags = [t["name"] for t in p["tags"]]
             rows.append({"id": p["id"], "name": p["name"], "disambiguation": p.get("disambiguation") or "",
                          "favorite": p["favorite"], "image_path": _local_path(p.get("image_path")),
-                         "on_watchlist": (wl_name in tags) if tag_mode else bool(p["favorite"])})
+                         "on_watchlist": (wl_name in tags) if tag_mode else bool(p["favorite"]), "scraped": is_scraped(p)})
         rows.sort(key=lambda r: r["name"].lower())
         return rows
 

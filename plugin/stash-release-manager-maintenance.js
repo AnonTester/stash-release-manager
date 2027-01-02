@@ -4153,6 +4153,9 @@
     const { el, confirmInline } = window.SRW;
     let performers = [];
     let hideWatchlist = false;
+    let onlyUnscraped = false; // v0.337.1
+    const isShown = (p) => !(hideWatchlist && p.on_watchlist) && !(onlyUnscraped && p.scraped !== false);
+    const dropHidden = () => performers.filter((p) => !isShown(p)).forEach((p) => selected.delete(p.id)); // what is not shown is not deleted with the rest
     const wk = window.SRW.watchKind(watchSource); // the watchlist (eye) or Stash's favorites (heart), as Settings says
     // Several cards at once (v0.243.20, tester's hint): a checkbox per card, "select this page", "select all N matching" (the search and the hide switch
     // count), a bulk bar like the one of Upgrade wanted. Removing from the watchlist and deleting go one performer after the other.
@@ -4161,7 +4164,7 @@
     let perfView = null;
     const shownPerformers = () => {
       const q = ((perfView && perfView.state.search) || '').trim().toLowerCase();
-      return performers.filter((p) => !(hideWatchlist && p.on_watchlist) && (!q || p.name.toLowerCase().includes(q)));
+      return performers.filter((p) => isShown(p) && (!q || p.name.toLowerCase().includes(q)));
     };
     const wkWord = watchSource === 'tag' ? 'watchlist' : 'favorites';
     const perfStatus = el('span', { className: 'srw-key-status' });
@@ -4243,18 +4246,20 @@
     perfView = window.SRW.buildFilteredPagedList({
       filters: ['search'], perPage: 48, showFilterBarFrom: -1, emptyText: 'No performers without scenes.', bulkBar: bulk.node,
       extraFilters: {
-        label: 'Hide',
-        nodes: (changed) => [el('label', { className: 'srw-provider-filter-item', title: 'They are meant to have no scene yet' }, [
+        label: 'Performers',
+        nodes: (changed) => [el('label', { className: 'srw-provider-filter-item', title: 'Nearly nothing is known about the person: at most one of birthdate, country, ethnicity, hair, eyes, height, measurements and details is set' }, [
+          el('input', { type: 'checkbox', checked: onlyUnscraped, onChange: (e) => { onlyUnscraped = e.target.checked; dropHidden(); changed(); } }), ' only the ones not scraped yet']),
+        el('label', { className: 'srw-provider-filter-item', title: 'They are meant to have no scene yet' }, [
           el('input', { type: 'checkbox', checked: hideWatchlist, onChange: (e) => {
             hideWatchlist = e.target.checked;
-            if (hideWatchlist) performers.filter((p) => p.on_watchlist).forEach((p) => selected.delete(p.id)); // what is not shown is not deleted with the rest
+            dropHidden();
             changed();
-          } }), ` the ones on the ${wkWord}`])],
-        describe: (add) => { if (hideWatchlist) add(`Without the ${wkWord}`, () => { hideWatchlist = false; }); },
-        clear: () => { hideWatchlist = false; },
+          } }), ` without the ones on the ${wkWord}`])],
+        describe: (add) => { if (onlyUnscraped) add('Not scraped yet', () => { onlyUnscraped = false; }); if (hideWatchlist) add(`Without the ${wkWord}`, () => { hideWatchlist = false; }); },
+        clear: () => { hideWatchlist = false; onlyUnscraped = false; },
       },
       onTotal: (n) => { if (!n) { pageRows = []; bulk.update(); } },
-      fetchPage: window.SRW.localPageFetcher(() => performers.filter((p) => !(hideWatchlist && p.on_watchlist)), { text: (x) => x.name }),
+      fetchPage: window.SRW.localPageFetcher(() => performers.filter(isShown), { text: (x) => x.name }),
       reuseRows: true, rowSig: (x) => (selected.has(x.id) ? '1' : '0'),
       renderItems: (page) => { pageRows = page; setTimeout(() => bulk.update(), 0); return el('div', { className: 'srw-search-grid' }, page.map(buildCard)); },
     });
@@ -4273,7 +4278,7 @@
       return { ok, errors };
     }
     function updateSummary() {
-      summary.textContent = `${performers.length} performer(s) without scenes, ${performers.filter((p) => p.on_watchlist).length} of them on the ${wkWord} (marked with ${watchSource === 'tag' ? 'an eye' : 'a heart'}).`;
+      summary.textContent = `${performers.length} performer(s) without scenes, ${performers.filter((p) => p.scraped === false).length} of them not scraped yet, ${performers.filter((p) => p.on_watchlist).length} on the ${wkWord} (marked with ${watchSource === 'tag' ? 'an eye' : 'a heart'}).`;
     }
     async function loadPerformers() {
       const r = await window.SRW.runOp('movies_performers_empty');
